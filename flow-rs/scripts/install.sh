@@ -5,7 +5,7 @@ set -eu
 
 INSTALL_DIR="${FLOW_INSTALL_DIR:-$HOME/.local/bin}"
 SRC_BIN="${1:-$(dirname "$0")/../target/release/flow}"
-REPO="${FLOW_REPO:-}"
+REPO="${FLOW_REPO:-prism-universe/flow-lang}"
 VERSION="${FLOW_VERSION:-}"
 
 mkdir -p "$INSTALL_DIR"

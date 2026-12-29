@@ -1,17 +1,21 @@
 # Flow single-binary installer for Windows (PowerShell)
-# Supports local build install OR remote GitHub Release download with SHA-256 verification.
+# Supports both local build install and remote GitHub Release download (with SHA-256 verification).
 param(
     [string]$InstallDir = "$env:LOCALAPPDATA\flow\bin",
-    [string]$BinaryPath = (Join-Path $PSScriptRoot "..\target\release\flow.exe"),
-    [string]$Repo = $env:FLOW_REPO,      # e.g. "yourname/flow"
-    [string]$Version = $env:FLOW_VERSION # e.g. "v0.5.0" (defaults to latest)
+    [string]$BinaryPath = "",
+    [string]$Repo = $(if ($env:FLOW_REPO) { $env:FLOW_REPO } else { "prism-universe/flow-lang" }),
+    [string]$Version = $env:FLOW_VERSION
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $BinaryPath -and $PSScriptRoot) {
+    $BinaryPath = Join-Path $PSScriptRoot "..\target\release\flow.exe"
+}
+
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 $dest = Join-Path $InstallDir "flow.exe"
 
-if (Test-Path $BinaryPath) {
+if ($BinaryPath -and (Test-Path $BinaryPath)) {
     Copy-Item -Path $BinaryPath -Destination $dest -Force
     Write-Host "Installed local flow.exe to $dest"
 } elseif ($Repo) {
@@ -39,13 +43,17 @@ if (Test-Path $BinaryPath) {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }
 } else {
-    throw "No local flow.exe found at $BinaryPath and no -Repo specified. Build with 'cargo build --release' or pass -Repo 'owner/repo'."
+    throw "No local flow.exe found and no -Repo specified."
 }
 
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($userPath -notlike "*$InstallDir*") {
     [Environment]::SetEnvironmentVariable("Path", "$userPath;$InstallDir", "User")
-    Write-Host "Added $InstallDir to User PATH. Restart your terminal to run 'flow'."
+    $env:Path = "$env:Path;$InstallDir"
+    Write-Host "Added $InstallDir to User PATH (and current session)."
 } else {
+    if ($env:Path -notlike "*$InstallDir*") {
+        $env:Path = "$env:Path;$InstallDir"
+    }
     Write-Host "$InstallDir is already on User PATH."
 }
