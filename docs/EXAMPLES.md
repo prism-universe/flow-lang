@@ -142,7 +142,7 @@ match map_get(updated, "grace") {
 
 ## 6. Safe CSV/File Pipeline with `flow.toml` Sandboxing
 
-See the full runnable project in [flow-rs/examples/ai_pipeline/](file:///g:/Python/Compiler/flow-rs/examples/ai_pipeline/main.fl):
+See the full runnable project in [`flow-rs/examples/ai_pipeline/`](../flow-rs/examples/ai_pipeline/main.fl):
 - `flow.toml` grants only `allow_read = ["./data"]` and `max_steps = 500000`.
 - `main.fl` reads `./data/orders.csv`, parses rows with `std/csv`, validates each row into a typed `ParseOutcome` enum, summarizes valid totals (`valid=3 total=430`), and includes a built-in `test` block!
 

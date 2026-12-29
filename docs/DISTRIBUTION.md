@@ -33,12 +33,12 @@ flow --version
 ### Remote GitHub Release Install (Once Published)
 - **Windows (PowerShell):**
   ```powershell
-  $env:FLOW_REPO = "YOUR_USER/flow"
-  irm https://raw.githubusercontent.com/YOUR_USER/flow/main/flow-rs/scripts/install.ps1 | iex
+  $env:FLOW_REPO = "prism-universe/flow-lang"
+  irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
   ```
 - **Linux / macOS:**
   ```sh
-  FLOW_REPO="YOUR_USER/flow" curl -fsSL https://raw.githubusercontent.com/YOUR_USER/flow/main/flow-rs/scripts/install.sh | sh
+  FLOW_REPO="prism-universe/flow-lang" curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
   ```
 
 Both installers verify the archive's **SHA-256 checksum** against `SHA256SUMS.txt` before copying the binary onto `PATH`.

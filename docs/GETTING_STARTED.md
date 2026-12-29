@@ -7,15 +7,23 @@ A complete guide to installing, configuring, writing, testing, and sandboxing **
 ## 1. Build & Install
 
 ### Prerequisites
-- Rust toolchain (`rustc` + `cargo`, stable). On this workspace, Rust lives in `E:\Dev\cargo` and `E:\Dev\rustup`.
+- Rust toolchain (`rustc` + `cargo`, stable).
 
 ### Build the Native Binary
-```powershell
-$env:CARGO_HOME="E:\Dev\cargo"
-$env:RUSTUP_HOME="E:\Dev\rustup"
-$env:PATH="E:\Dev\cargo\bin;$env:PATH"
+```sh
 cargo build --release --manifest-path flow-rs/Cargo.toml
 ```
+
+### One-Line Prebuilt Install (Recommended)
+- **Windows (PowerShell):**
+  ```powershell
+  $env:FLOW_REPO = "prism-universe/flow-lang"
+  irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
+  ```
+- **Linux / macOS:**
+  ```sh
+  FLOW_REPO="prism-universe/flow-lang" curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
+  ```
 
 ### Install onto `PATH`
 - **Windows (PowerShell):**

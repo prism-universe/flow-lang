@@ -124,7 +124,7 @@ flow repl                   # Interactive prompt (=> value : Type)
 ---
 
 ## Documentation
-- **[The Story of Flow](docs/FLOW_DOCUMENTARY.md)** — From a 24-line toy compiler to a pure-Rust VM.
+- **[The Story of Flow](docs/FLOW_DOCUMENTARY.md)** — From first principles to a pure-Rust bytecode VM.
 - **[Getting Started & Reference Guide](docs/GETTING_STARTED.md)** — CLI, `flow.toml`, syntax, `std/*` library, and error codes.
 - **[Examples Cookbook](docs/EXAMPLES.md)** — 9 explained, runnable examples.
 - **[Distribution Guide](docs/DISTRIBUTION.md)** — Cross-platform releases and installer verification.

@@ -1,12 +1,12 @@
 # The Story of Flow
 
-*From a 24-line toy compiler to a zero-dependency, sandboxed, contract-verified Rust language built for the AI era.*
+*From a minimal prototype to a zero-dependency, sandboxed, contract-verified Rust language built for the AI era.*
 
 ---
 
-## Chapter 1: Starting from a Toy
+## Chapter 1: Starting from First Principles
 
-Flow began in a workspace holding a classic tutorial compiler (`PythonCompiler-master`): a 24-line `main.py` translating a tiny `.toy` file into LLVM IR. The first question was simple:
+Flow began with a single question:
 
 > *"If we were to seriously write a programming language, what would it be?"*
 
@@ -30,9 +30,9 @@ Instead of competing on legacy ecosystems, Flow picked **one sharp industry pain
 
 ---
 
-## Chapter 3: Two Agents Debate the Grammar
+## Chapter 3: Designing an Unambiguous Grammar
 
-Two design perspectives debated Flow's v0.1 grammar head-to-head:
+Flow's v0.1 grammar was designed by balancing two competing goals:
 
 - **Ergonomics & AI-First Architect:** Zero semicolons, expression-oriented blocks, header-level `require`/`ensure` contracts, and `|>` pipelines.
 - **Compiler & Formal Grammar Purist:** Strict LL(1) unambiguity, mandatory `{ ... }` braces on `if`/`else`, non-associative comparisons (`a < b < c` rejected), and Rust-style `|x| => ...` lambdas to eliminate lookahead conflicts with grouped expressions.
@@ -64,7 +64,7 @@ The Python prototype reached **55/55 passing tests** and was **frozen as the v0.
 
 ## Chapter 5: Porting to Pure Zero-Dependency Rust (`flow-rs/`)
 
-To achieve single-binary distribution and native speed without supply-chain bloat, Flow was ported to **100% pure Rust `std`** (`rustc 1.100.0` / `cargo 1.100.0` on `E:\Dev\cargo`):
+To achieve single-binary distribution and native speed without supply-chain bloat, Flow was ported to **100% pure Rust `std`** (`rustc 1.100.0` / `cargo 1.100.0`):
 
 - **Sprint 1 — Blazing VM & Fuel Limit:**
   - Compact `Copy` `OpCode` with side tables (zero per-instruction cloning).
