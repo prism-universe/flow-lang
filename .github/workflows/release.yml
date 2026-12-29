@@ -14,19 +14,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: x86_64-pc-windows-msvc
+          - artifact: windows
+            targets: x86_64-pc-windows-msvc
             os: windows-latest
             bin: flow.exe
             archive: zip
-          - target: x86_64-unknown-linux-gnu
+          - artifact: linux
+            targets: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             bin: flow
             archive: tar.gz
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            bin: flow
-            archive: tar.gz
-          - target: x86_64-apple-darwin
+          - artifact: macos
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             os: macos-latest
             bin: flow
             archive: tar.gz
@@ -36,31 +35,36 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
-      - name: Build zero-dependency release binary
-        run: cargo build --release --target ${{ matrix.target }} --manifest-path flow-rs/Cargo.toml
-
-      - name: Package (Unix)
+      - name: Build & Package (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          PKG="flow-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir -p "dist/$PKG"
-          cp "flow-rs/target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/$PKG/"
-          cp README.md "dist/$PKG/"
-          cp LICENSE "dist/$PKG/"
-          cp -r docs "dist/$PKG/"
-          tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
-          rm -rf "dist/$PKG"
+          set -euo pipefail
+          IFS=',' read -ra TARGETS <<< "${{ matrix.targets }}"
+          for TARGET in "${TARGETS[@]}"; do
+            cargo build --release --target "$TARGET" --manifest-path flow-rs/Cargo.toml
+            PKG="flow-${GITHUB_REF_NAME}-${TARGET}"
+            mkdir -p "dist/$PKG"
+            cp "flow-rs/target/${TARGET}/release/${{ matrix.bin }}" "dist/$PKG/"
+            cp README.md "dist/$PKG/"
+            cp LICENSE "dist/$PKG/"
+            cp -r docs "dist/$PKG/"
+            tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
+            rm -rf "dist/$PKG"
+          done
 
-      - name: Package (Windows)
+      - name: Build & Package (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          $pkg = "flow-${{ github.ref_name }}-${{ matrix.target }}"
+          $target = "${{ matrix.targets }}"
+          cargo build --release --target $target --manifest-path flow-rs/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pkg = "flow-${{ github.ref_name }}-$target"
           New-Item -ItemType Directory -Path "dist/$pkg" -Force | Out-Null
-          Copy-Item "flow-rs/target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/$pkg/"
+          Copy-Item "flow-rs/target/$target/release/${{ matrix.bin }}" "dist/$pkg/"
           Copy-Item "README.md" "dist/$pkg/"
           Copy-Item "LICENSE" "dist/$pkg/"
           Copy-Item "docs" "dist/$pkg/docs" -Recurse
@@ -69,8 +73,9 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.target }}
+          name: dist-${{ matrix.artifact }}
           path: dist/*
+          if-no-files-found: error
 
   release:
     needs: build
