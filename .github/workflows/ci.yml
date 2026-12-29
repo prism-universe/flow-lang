@@ -1,0 +1,31 @@
+name: Flow CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build flow-rs (release, zero deps)
+        run: cargo build --release --manifest-path flow-rs/Cargo.toml
+      - name: Run ai_pipeline example & tests
+        working-directory: flow-rs/examples/ai_pipeline
+        run: |
+          ../../target/release/flow run main.fl
+          ../../target/release/flow test main.fl
+          ../../target/release/flow inspect --json main.fl
+
+  test-python-oracle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run frozen Python v0.5 oracle test suite
+        run: python -m unittest discover -s flow/tests -v

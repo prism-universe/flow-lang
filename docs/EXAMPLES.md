@@ -1,0 +1,218 @@
+# Flow Examples Cookbook
+
+A curated progression of Flow programs with concise explanations—from first pipeline to proven contracts, ADTs, sandboxing, and polyglot interop.
+
+---
+
+## 1. Hello Pipeline (No Semicolons, No Boilerplate)
+
+```text
+fn shout(name: String) -> String {
+  "HELLO, " + name + "!"
+}
+
+"world"
+  |> shout()
+  |> print()
+```
+**What it shows:**
+- No `main()` wrapper and no semicolons.
+- `|>` passes the left-hand value as the first argument of the right-hand call.
+- Multi-line pipelines work naturally with `|>` at the start of each line.
+
+---
+
+## 2. Statically Proven Contracts (`abs_val` & `clamp`)
+
+```text
+fn abs_val(x: Int) -> Int
+  ensure result >= 0
+{
+  if x < 0 { -x } else { x }
+}
+
+fn clamp(x: Int) -> Int
+  ensure result >= 0 && result <= 100
+{
+  if x < 0 { 0 } else if x > 100 { 100 } else { x }
+}
+
+print(abs_val(-42))
+print(clamp(150))
+```
+**What it shows:**
+- Running `flow inspect --json` marks **both** `ensure` postconditions as `"status": "proven"` at compile time via interval/sign analysis—zero external solver required.
+- If a caller violates `require` with known constants or narrowed ranges, `flow check` rejects it immediately with `C001`.
+
+---
+
+## 3. Immutable Records, `Result<T, E>`, and `?` Error Propagation
+
+```text
+type User {
+  name: String
+  balance: Float
+}
+
+fn charge(u: User, amount: Float) -> Result<Float, String>
+  require amount >= 0.0
+{
+  if u.balance < amount {
+    Err("Insufficient funds for " + u.name)
+  } else {
+    Ok(u.balance - amount)
+  }
+}
+
+fn checkout(u: User, price: Float) -> Result<String, String> {
+  let remaining = charge(u, price)?
+  Ok(u.name + " paid " + str(price) + ", left: " + str(remaining))
+}
+
+let alice = User { name: "Alice", balance: 50.0 }
+match checkout(alice, 39.99) {
+  Ok(msg) => print(msg)
+  Err(e) => print("Rejected: " + e)
+}
+```
+**What it shows:**
+- Zero `null`, zero exceptions—every failure path is in the return type.
+- `?` unwraps `Ok(v)` or early-returns `Err(e)` (unwinding any partial stack operands cleanly).
+- `match` forces both `Ok` and `Err` to be handled.
+
+---
+
+## 4. Generic ADTs (`enum Option<T>`) & Recursive Data (`JsonValue`)
+
+```text
+enum Option<T> {
+  Some(T)
+  None
+}
+
+enum JsonValue {
+  JNull
+  JNum(Float)
+  JStr(String)
+  JArr(List<JsonValue>)
+}
+
+fn count_nodes(v: JsonValue) -> Int {
+  match v {
+    JNull => 1
+    JNum(_) => 1
+    JStr(_) => 1
+    JArr(xs) => 1 + (xs |> map(count_nodes) |> reduce(0, |a, b| => a + b))
+  }
+}
+
+let doc = JArr([JNull, JStr("hi"), JArr([JNum(1.0), JNum(2.0)])])
+print("Nodes: " + str(count_nodes(doc)))
+```
+**What it shows:**
+- Generic enums (`Option<T>`) and recursive enums (`JArr(List<JsonValue>)`) share one uniform type-erased bytecode representation (`MAKE_VARIANT`, `CHECK_TAG`, `UNWRAP_PAYLOAD`).
+- Forgetting any variant produces `T014: Non-exhaustive match; missing variants: ...`.
+
+---
+
+## 5. Immutable Key-Value Maps (`std/map`)
+
+```text
+import "std/map"
+
+let base: Map<String, Int> = map_new() |> map_set("ada", 10)
+let updated = base
+  |> map_set("grace", 25)
+  |> map_set("linus", 40)
+  |> map_remove("ada")
+
+print("base len: " + str(map_len(base)))
+print("updated keys: " + str(map_keys(updated)))
+match map_get(updated, "grace") {
+  Ok(score) => print("grace = " + str(score))
+  Err(e) => print("missing: " + e)
+}
+```
+**What it shows:**
+- `std/map` is backed by a deterministic sorted `BTreeMap`.
+- Every operation returns a new immutable map—`base` stays `1` entry!
+- `map_get` returns `Result<V, String>`, preventing missing-key crashes.
+
+---
+
+## 6. Safe CSV/File Pipeline with `flow.toml` Sandboxing
+
+See the full runnable project in [flow-rs/examples/ai_pipeline/](file:///g:/Python/Compiler/flow-rs/examples/ai_pipeline/main.fl):
+- `flow.toml` grants only `allow_read = ["./data"]` and `max_steps = 500000`.
+- `main.fl` reads `./data/orders.csv`, parses rows with `std/csv`, validates each row into a typed `ParseOutcome` enum, summarizes valid totals (`valid=3 total=430`), and includes a built-in `test` block!
+
+Run it:
+```powershell
+cd flow-rs/examples/ai_pipeline
+flow run main.fl
+flow test main.fl
+flow inspect --json main.fl
+```
+
+---
+
+## 7. Polyglot Interop (`extern "cmd:..."`)
+
+```text
+extern "cmd:python worker.py" fn py_analyze(text: String) -> Result<String, String>
+  require len_str(text) > 0
+
+print(match py_analyze("hello") {
+  Ok(out) => out
+  Err(e) => "blocked or failed: " + e
+})
+```
+**What it shows:**
+- With zero flags (`flow run`), Flow denies the call and returns `Err("Permission denied: ffi.call is disabled ...")`.
+- With `flow run --allow-ffi="cmd:*"`, Flow serializes `["hello"]` to `stdin`, runs `worker.py`, validates the return value, and prints `py:HELLO:5`.
+
+---
+
+## 8. Built-In Tests & Contracts
+
+```text
+fn safe_div(a: Int, b: Int) -> Result<Int, String> {
+  if b == 0 {
+    Err("division by zero")
+  } else {
+    Ok(a / b)
+  }
+}
+
+test "divides positive ints" {
+  match safe_div(20, 4) {
+    Ok(v) => assert(v == 5, "expected 5")
+    Err(e) => assert(false, e)
+  }
+}
+
+test "rejects division by zero" {
+  match safe_div(1, 0) {
+    Ok(_) => assert(false, "should fail")
+    Err(_) => assert(true, "ok")
+  }
+}
+```
+Run with `flow test <file.fl>` — each `test` block executes in isolation on a fresh VM in `< 1 ms`.
+
+---
+
+## 9. Higher-Order Functions & Lexical Closures
+
+```text
+fn make_adder(base: Int) -> (Int) -> Int {
+  |x| => base + x
+}
+
+let add10 = make_adder(10)
+let nums = [1, 2, 3] |> map(add10)
+print(nums)  // [11, 12, 13]
+```
+**What it shows:**
+- First-class functions with immutable upvalue capture.
+- Works identically even if `base` is later shadowed in an outer scope.

@@ -1,0 +1,642 @@
+//! Zero-dependency constant + flow-sensitive interval/sign static contract prover for Flow.
+
+use std::collections::HashMap;
+
+use crate::ast::*;
+use crate::error::{FlowError, SourceSpan};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StaticVal {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    List(Vec<StaticVal>),
+    Record(HashMap<String, StaticVal>),
+    Unknown,
+}
+
+impl StaticVal {
+    fn display_short(&self) -> String {
+        match self {
+            StaticVal::Int(i) => i.to_string(),
+            StaticVal::Float(f) => f.to_string(),
+            StaticVal::Str(s) => s.clone(),
+            StaticVal::Bool(b) => b.to_string(),
+            _ => "<value>".to_string(),
+        }
+    }
+}
+
+/// Integer interval abstraction [min, max] with optional non-zero fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IntRange {
+    pub min: Option<i64>, // None = -inf
+    pub max: Option<i64>, // None = +inf
+    pub not_zero: bool,
+}
+
+impl IntRange {
+    pub const fn top() -> Self {
+        Self { min: None, max: None, not_zero: false }
+    }
+
+    pub const fn exact(v: i64) -> Self {
+        Self { min: Some(v), max: Some(v), not_zero: v != 0 }
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.min == Some(0) && self.max == Some(0)
+    }
+
+    pub fn definitely_non_zero(&self) -> bool {
+        if self.not_zero {
+            return true;
+        }
+        matches!(self.min, Some(lo) if lo > 0) || matches!(self.max, Some(hi) if hi < 0)
+    }
+
+    fn with_bounds(min: Option<i64>, max: Option<i64>, mut not_zero: bool) -> Self {
+        if matches!(min, Some(lo) if lo > 0) || matches!(max, Some(hi) if hi < 0) {
+            not_zero = true;
+        }
+        Self { min, max, not_zero }
+    }
+
+    pub fn intersect(&self, other: &Self) -> Self {
+        let min = match (self.min, other.min) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        let max = match (self.max, other.max) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
+        Self::with_bounds(min, max, self.not_zero || other.not_zero)
+    }
+
+    pub fn join(&self, other: &Self) -> Self {
+        let min = match (self.min, other.min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            _ => None,
+        };
+        let max = match (self.max, other.max) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            _ => None,
+        };
+        Self::with_bounds(min, max, self.definitely_non_zero() && other.definitely_non_zero())
+    }
+
+    pub fn neg(&self) -> Self {
+        let min = self.max.and_then(|v| v.checked_neg());
+        let max = self.min.and_then(|v| v.checked_neg());
+        Self::with_bounds(min, max, self.definitely_non_zero())
+    }
+
+    pub fn add(&self, other: &Self) -> Self {
+        let min = match (self.min, other.min) {
+            (Some(a), Some(b)) => a.checked_add(b),
+            _ => None,
+        };
+        let max = match (self.max, other.max) {
+            (Some(a), Some(b)) => a.checked_add(b),
+            _ => None,
+        };
+        Self::with_bounds(min, max, false)
+    }
+
+    pub fn sub(&self, other: &Self) -> Self {
+        self.add(&other.neg())
+    }
+
+    pub fn mul(&self, other: &Self) -> Self {
+        if let (Some(a1), Some(a2), Some(b1), Some(b2)) = (self.min, self.max, other.min, other.max) {
+            let prods = [
+                a1.checked_mul(b1),
+                a1.checked_mul(b2),
+                a2.checked_mul(b1),
+                a2.checked_mul(b2),
+            ];
+            if prods.iter().all(|p| p.is_some()) {
+                let ps: Vec<i64> = prods.into_iter().map(|p| p.unwrap()).collect();
+                let lo = *ps.iter().min().unwrap();
+                let hi = *ps.iter().max().unwrap();
+                return Self::with_bounds(Some(lo), Some(hi), self.definitely_non_zero() && other.definitely_non_zero());
+            }
+        }
+        Self::with_bounds(None, None, self.definitely_non_zero() && other.definitely_non_zero())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ContractProof {
+    pub fn_name: String,
+    pub kind: String,
+    pub status: &'static str, // "proven" | "runtime" | "violated"
+}
+
+pub fn eval_range_expr(expr: &Expr, env: &HashMap<String, IntRange>) -> IntRange {
+    match expr {
+        Expr::Int { value, .. } => IntRange::exact(*value),
+        Expr::Ident { name, .. } => env.get(name).copied().unwrap_or_else(IntRange::top),
+        Expr::Unary { op, operand, .. } if op == "-" => eval_range_expr(operand, env).neg(),
+        Expr::Binary { op, left, right, .. } => {
+            let l = eval_range_expr(left, env);
+            let r = eval_range_expr(right, env);
+            match op.as_str() {
+                "+" => l.add(&r),
+                "-" => l.sub(&r),
+                "*" => l.mul(&r),
+                _ => IntRange::top(),
+            }
+        }
+        Expr::If { cond, then_block, else_branch, .. } => {
+            if let Some(b) = prove_bool(cond, env) {
+                if b {
+                    return eval_range_block(then_block, env);
+                }
+                return match else_branch {
+                    Some(ElseBranch::Block(blk)) => eval_range_block(blk, env),
+                    Some(ElseBranch::If(e)) => eval_range_expr(e, env),
+                    None => IntRange::top(),
+                };
+            }
+            let mut then_env = env.clone();
+            narrow_env(cond, true, &mut then_env);
+            let tr = eval_range_block(then_block, &then_env);
+            let er = match else_branch {
+                Some(ElseBranch::Block(blk)) => {
+                    let mut else_env = env.clone();
+                    narrow_env(cond, false, &mut else_env);
+                    eval_range_block(blk, &else_env)
+                }
+                Some(ElseBranch::If(e)) => {
+                    let mut else_env = env.clone();
+                    narrow_env(cond, false, &mut else_env);
+                    eval_range_expr(e, &else_env)
+                }
+                None => IntRange::top(),
+            };
+            tr.join(&er)
+        }
+        Expr::Block(b) => eval_range_block(b, env),
+        _ => IntRange::top(),
+    }
+}
+
+pub fn eval_range_block(block: &Block, parent: &HashMap<String, IntRange>) -> IntRange {
+    let mut env = parent.clone();
+    let mut last = IntRange::top();
+    for item in &block.items {
+        match item {
+            BlockItem::Let(l) => {
+                let r = eval_range_expr(&l.value, &env);
+                env.insert(l.name.clone(), r);
+                last = IntRange::top();
+            }
+            BlockItem::Expr(e) => last = eval_range_expr(e, &env),
+        }
+    }
+    last
+}
+
+fn invert_cmp(op: &str) -> Option<&'static str> {
+    match op {
+        "<" => Some(">="),
+        "<=" => Some(">"),
+        ">" => Some("<="),
+        ">=" => Some("<"),
+        "==" => Some("!="),
+        "!=" => Some("=="),
+        _ => None,
+    }
+}
+
+fn flip_cmp(op: &str) -> Option<&'static str> {
+    match op {
+        "<" => Some(">"),
+        "<=" => Some(">="),
+        ">" => Some("<"),
+        ">=" => Some("<="),
+        "==" => Some("=="),
+        "!=" => Some("!="),
+        _ => None,
+    }
+}
+
+/// Apply flow-sensitive integer interval narrowing from a boolean guard.
+pub fn narrow_env(expr: &Expr, truth: bool, env: &mut HashMap<String, IntRange>) {
+    match expr {
+        Expr::Unary { op, operand, .. } if op == "!" => narrow_env(operand, !truth, env),
+        Expr::Binary { op, left, right, .. } => {
+            if op == "&&" && truth {
+                narrow_env(left, true, env);
+                narrow_env(right, true, env);
+                return;
+            }
+            if op == "||" && !truth {
+                narrow_env(left, false, env);
+                narrow_env(right, false, env);
+                return;
+            }
+            let eff_op = if truth {
+                op.as_str()
+            } else {
+                match invert_cmp(op) {
+                    Some(inv) => inv,
+                    None => return,
+                }
+            };
+            // Ident <op> IntExpr
+            if let Expr::Ident { name, .. } = left.as_ref() {
+                let rhs = eval_range_expr(right, env);
+                let cur = env.get(name).copied().unwrap_or_else(IntRange::top);
+                let narrowed = apply_cmp_constraint(cur, eff_op, rhs);
+                env.insert(name.clone(), narrowed);
+            }
+            // IntExpr <op> Ident
+            if let Expr::Ident { name, .. } = right.as_ref() {
+                if let Some(flipped) = flip_cmp(eff_op) {
+                    let lhs = eval_range_expr(left, env);
+                    let cur = env.get(name).copied().unwrap_or_else(IntRange::top);
+                    let narrowed = apply_cmp_constraint(cur, flipped, lhs);
+                    env.insert(name.clone(), narrowed);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_cmp_constraint(cur: IntRange, op: &str, rhs: IntRange) -> IntRange {
+    let constr = match op {
+        "<" => IntRange::with_bounds(None, rhs.max.and_then(|v| v.checked_sub(1)), false),
+        "<=" => IntRange::with_bounds(None, rhs.max, false),
+        ">" => IntRange::with_bounds(rhs.min.and_then(|v| v.checked_add(1)), None, false),
+        ">=" => IntRange::with_bounds(rhs.min, None, false),
+        "==" => rhs,
+        "!=" if rhs.is_zero() => IntRange::with_bounds(None, None, true),
+        _ => IntRange::top(),
+    };
+    cur.intersect(&constr)
+}
+
+/// Three-valued static prover for boolean contract expressions over IntRange intervals.
+pub fn prove_bool(expr: &Expr, env: &HashMap<String, IntRange>) -> Option<bool> {
+    match expr {
+        Expr::Bool { value, .. } => Some(*value),
+        Expr::Unary { op, operand, .. } if op == "!" => prove_bool(operand, env).map(|b| !b),
+        Expr::Binary { op, left, right, .. } => {
+            if op == "&&" {
+                let l = prove_bool(left, env);
+                if l == Some(false) {
+                    return Some(false);
+                }
+                let r = prove_bool(right, env);
+                if r == Some(false) {
+                    return Some(false);
+                }
+                return if l == Some(true) && r == Some(true) { Some(true) } else { None };
+            }
+            if op == "||" {
+                let l = prove_bool(left, env);
+                if l == Some(true) {
+                    return Some(true);
+                }
+                let r = prove_bool(right, env);
+                if r == Some(true) {
+                    return Some(true);
+                }
+                return if l == Some(false) && r == Some(false) { Some(false) } else { None };
+            }
+            let l = eval_range_expr(left, env);
+            let r = eval_range_expr(right, env);
+            match op.as_str() {
+                "<" => {
+                    if let (Some(lm), Some(rm)) = (l.max, r.min) {
+                        if lm < rm {
+                            return Some(true);
+                        }
+                    }
+                    if let (Some(lm), Some(rm)) = (l.min, r.max) {
+                        if lm >= rm {
+                            return Some(false);
+                        }
+                    }
+                    None
+                }
+                "<=" => {
+                    if let (Some(lm), Some(rm)) = (l.max, r.min) {
+                        if lm <= rm {
+                            return Some(true);
+                        }
+                    }
+                    if let (Some(lm), Some(rm)) = (l.min, r.max) {
+                        if lm > rm {
+                            return Some(false);
+                        }
+                    }
+                    None
+                }
+                ">" => {
+                    if let (Some(lm), Some(rm)) = (l.min, r.max) {
+                        if lm > rm {
+                            return Some(true);
+                        }
+                    }
+                    if let (Some(lm), Some(rm)) = (l.max, r.min) {
+                        if lm <= rm {
+                            return Some(false);
+                        }
+                    }
+                    None
+                }
+                ">=" => {
+                    if let (Some(lm), Some(rm)) = (l.min, r.max) {
+                        if lm >= rm {
+                            return Some(true);
+                        }
+                    }
+                    if let (Some(lm), Some(rm)) = (l.max, r.min) {
+                        if lm < rm {
+                            return Some(false);
+                        }
+                    }
+                    None
+                }
+                "==" => {
+                    if l.min == l.max && r.min == r.max && l.min.is_some() && r.min.is_some() {
+                        return Some(l.min == r.min);
+                    }
+                    if matches!((l.max, r.min), (Some(a), Some(b)) if a < b)
+                        || matches!((r.max, l.min), (Some(a), Some(b)) if a < b)
+                    {
+                        return Some(false);
+                    }
+                    if (l.is_zero() && r.definitely_non_zero()) || (r.is_zero() && l.definitely_non_zero()) {
+                        return Some(false);
+                    }
+                    None
+                }
+                "!=" => {
+                    if l.min == l.max && r.min == r.max && l.min.is_some() && r.min.is_some() {
+                        return Some(l.min != r.min);
+                    }
+                    if matches!((l.max, r.min), (Some(a), Some(b)) if a < b)
+                        || matches!((r.max, l.min), (Some(a), Some(b)) if a < b)
+                    {
+                        return Some(true);
+                    }
+                    if (l.is_zero() && r.definitely_non_zero()) || (r.is_zero() && l.definitely_non_zero()) {
+                        return Some(true);
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub fn try_eval_static(expr: &Expr, env: &HashMap<String, StaticVal>) -> StaticVal {
+    match expr {
+        Expr::Int { value, .. } => StaticVal::Int(*value),
+        Expr::Float { value, .. } => StaticVal::Float(*value),
+        Expr::Str { value, .. } => StaticVal::Str(value.clone()),
+        Expr::Bool { value, .. } => StaticVal::Bool(*value),
+        Expr::Ident { name, .. } => env.get(name).cloned().unwrap_or(StaticVal::Unknown),
+        Expr::List { elements, .. } => {
+            let mut vals = Vec::with_capacity(elements.len());
+            for el in elements {
+                let v = try_eval_static(el, env);
+                if v == StaticVal::Unknown {
+                    return StaticVal::Unknown;
+                }
+                vals.push(v);
+            }
+            StaticVal::List(vals)
+        }
+        Expr::RecordLit { fields, .. } => {
+            let mut map = HashMap::new();
+            for f in fields {
+                let v = try_eval_static(&f.value, env);
+                if v == StaticVal::Unknown {
+                    return StaticVal::Unknown;
+                }
+                map.insert(f.name.clone(), v);
+            }
+            StaticVal::Record(map)
+        }
+        Expr::Field { target, field, .. } => match try_eval_static(target, env) {
+            StaticVal::Record(m) => m.get(field).cloned().unwrap_or(StaticVal::Unknown),
+            _ => StaticVal::Unknown,
+        },
+        Expr::Index { target, index, .. } => match (try_eval_static(target, env), try_eval_static(index, env)) {
+            (StaticVal::List(xs), StaticVal::Int(i)) if i >= 0 && (i as usize) < xs.len() => xs[i as usize].clone(),
+            _ => StaticVal::Unknown,
+        },
+        Expr::Unary { op, operand, .. } => match (op.as_str(), try_eval_static(operand, env)) {
+            ("!", StaticVal::Bool(b)) => StaticVal::Bool(!b),
+            ("-", StaticVal::Int(i)) => StaticVal::Int(-i),
+            ("-", StaticVal::Float(f)) => StaticVal::Float(-f),
+            _ => StaticVal::Unknown,
+        },
+        Expr::Binary { op, left, right, .. } => {
+            if op == "&&" {
+                let l = try_eval_static(left, env);
+                if l == StaticVal::Bool(false) {
+                    return StaticVal::Bool(false);
+                }
+                let r = try_eval_static(right, env);
+                if r == StaticVal::Bool(false) {
+                    return StaticVal::Bool(false);
+                }
+                return if l == StaticVal::Bool(true) && r == StaticVal::Bool(true) {
+                    StaticVal::Bool(true)
+                } else {
+                    StaticVal::Unknown
+                };
+            }
+            if op == "||" {
+                let l = try_eval_static(left, env);
+                if l == StaticVal::Bool(true) {
+                    return StaticVal::Bool(true);
+                }
+                let r = try_eval_static(right, env);
+                if r == StaticVal::Bool(true) {
+                    return StaticVal::Bool(true);
+                }
+                return if l == StaticVal::Bool(false) && r == StaticVal::Bool(false) {
+                    StaticVal::Bool(false)
+                } else {
+                    StaticVal::Unknown
+                };
+            }
+            let l = try_eval_static(left, env);
+            let r = try_eval_static(right, env);
+            match (op.as_str(), l, r) {
+                ("+", StaticVal::Int(a), StaticVal::Int(b)) => StaticVal::Int(a + b),
+                ("+", StaticVal::Float(a), StaticVal::Float(b)) => StaticVal::Float(a + b),
+                ("+", StaticVal::Str(a), StaticVal::Str(b)) => StaticVal::Str(format!("{}{}", a, b)),
+                ("-", StaticVal::Int(a), StaticVal::Int(b)) => StaticVal::Int(a - b),
+                ("-", StaticVal::Float(a), StaticVal::Float(b)) => StaticVal::Float(a - b),
+                ("*", StaticVal::Int(a), StaticVal::Int(b)) => StaticVal::Int(a * b),
+                ("*", StaticVal::Float(a), StaticVal::Float(b)) => StaticVal::Float(a * b),
+                ("/", StaticVal::Int(a), StaticVal::Int(b)) if b != 0 => StaticVal::Int(a.div_euclid(b)),
+                ("/", StaticVal::Float(a), StaticVal::Float(b)) if b != 0.0 => StaticVal::Float(a / b),
+                ("%", StaticVal::Int(a), StaticVal::Int(b)) if b != 0 => StaticVal::Int(a.rem_euclid(b)),
+                ("==", a, b) if a != StaticVal::Unknown && b != StaticVal::Unknown => StaticVal::Bool(a == b),
+                ("!=", a, b) if a != StaticVal::Unknown && b != StaticVal::Unknown => StaticVal::Bool(a != b),
+                ("<", StaticVal::Int(a), StaticVal::Int(b)) => StaticVal::Bool(a < b),
+                ("<", StaticVal::Float(a), StaticVal::Float(b)) => StaticVal::Bool(a < b),
+                ("<=", StaticVal::Int(a), StaticVal::Int(b)) => StaticVal::Bool(a <= b),
+                ("<=", StaticVal::Float(a), StaticVal::Float(b)) => StaticVal::Bool(a <= b),
+                (">", StaticVal::Int(a), StaticVal::Int(b)) => StaticVal::Bool(a > b),
+                (">", StaticVal::Float(a), StaticVal::Float(b)) => StaticVal::Bool(a > b),
+                (">=", StaticVal::Int(a), StaticVal::Int(b)) => StaticVal::Bool(a >= b),
+                (">=", StaticVal::Float(a), StaticVal::Float(b)) => StaticVal::Bool(a >= b),
+                _ => StaticVal::Unknown,
+            }
+        }
+        Expr::If { cond, then_block, else_branch, .. } => match try_eval_static(cond, env) {
+            StaticVal::Bool(true) => try_eval_block(then_block, env),
+            StaticVal::Bool(false) => match else_branch {
+                Some(ElseBranch::Block(b)) => try_eval_block(b, env),
+                Some(ElseBranch::If(e)) => try_eval_static(e, env),
+                None => StaticVal::Unknown,
+            },
+            _ => StaticVal::Unknown,
+        },
+        Expr::Block(b) => try_eval_block(b, env),
+        _ => StaticVal::Unknown,
+    }
+}
+
+pub fn try_eval_block(block: &Block, parent: &HashMap<String, StaticVal>) -> StaticVal {
+    let mut env = parent.clone();
+    let mut last = StaticVal::Unknown;
+    for item in &block.items {
+        match item {
+            BlockItem::Let(l) => {
+                let v = try_eval_static(&l.value, &env);
+                if v != StaticVal::Unknown {
+                    env.insert(l.name.clone(), v);
+                } else {
+                    env.remove(&l.name);
+                }
+                last = StaticVal::Unknown;
+            }
+            BlockItem::Expr(e) => last = try_eval_static(e, &env),
+        }
+    }
+    last
+}
+
+pub fn verify_static_call_contracts(
+    fn_decl: &FnDecl,
+    args: &[&Expr],
+    static_env: &HashMap<String, StaticVal>,
+    range_env: &HashMap<String, IntRange>,
+    call_span: &SourceSpan,
+) -> Result<(), FlowError> {
+    if !fn_decl.contracts.iter().any(|c| c.kind == "require") {
+        return Ok(());
+    }
+    let mut call_env = HashMap::new();
+    let mut call_ranges = HashMap::new();
+    for (p, arg) in fn_decl.params.iter().zip(args.iter()) {
+        let v = try_eval_static(arg, static_env);
+        if v != StaticVal::Unknown {
+            call_env.insert(p.name.clone(), v);
+        }
+        call_ranges.insert(p.name.clone(), eval_range_expr(arg, range_env));
+    }
+    for c in &fn_decl.contracts {
+        if c.kind != "require" {
+            continue;
+        }
+        let violated = try_eval_static(&c.expr, &call_env) == StaticVal::Bool(false)
+            || prove_bool(&c.expr, &call_ranges) == Some(false);
+        if violated {
+            return Err(FlowError::new(
+                "ContractViolation",
+                "C001",
+                format!("Static contract violation: precondition failed in call to '{}'", fn_decl.name),
+                Some(call_span.clone()),
+            )
+            .with_hint(format!(
+                "Precondition at {}:{}:{} is statically false for these arguments.",
+                c.span.file, c.span.line, c.span.col
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn verify_static_ensure_contracts(fn_decl: &FnDecl) -> Result<Vec<ContractProof>, FlowError> {
+    let mut proofs = Vec::new();
+    let mut range_env = HashMap::new();
+    for c in &fn_decl.contracts {
+        if c.kind == "require" {
+            narrow_env(&c.expr, true, &mut range_env);
+            proofs.push(ContractProof {
+                fn_name: fn_decl.name.clone(),
+                kind: "require".to_string(),
+                status: "runtime",
+            });
+        }
+    }
+
+    let const_res = try_eval_block(&fn_decl.body, &HashMap::new());
+    let range_res = eval_range_block(&fn_decl.body, &range_env);
+    range_env.insert("result".to_string(), range_res);
+
+    let mut const_env = HashMap::new();
+    if const_res != StaticVal::Unknown {
+        const_env.insert("result".to_string(), const_res.clone());
+    }
+
+    for c in &fn_decl.contracts {
+        if c.kind != "ensure" {
+            continue;
+        }
+        if const_res != StaticVal::Unknown && try_eval_static(&c.expr, &const_env) == StaticVal::Bool(false) {
+            return Err(FlowError::new(
+                "ContractViolation",
+                "C002",
+                format!(
+                    "Static contract violation: postcondition in '{}' is always false (result = {})",
+                    fn_decl.name,
+                    const_res.display_short()
+                ),
+                Some(c.span.clone()),
+            )
+            .with_hint("Fix the function body or weaken the 'ensure' contract."));
+        }
+        match prove_bool(&c.expr, &range_env) {
+            Some(true) => proofs.push(ContractProof {
+                fn_name: fn_decl.name.clone(),
+                kind: "ensure".to_string(),
+                status: "proven",
+            }),
+            Some(false) => {
+                return Err(FlowError::new(
+                    "ContractViolation",
+                    "C002",
+                    format!("Static contract violation: postcondition in '{}' is always false by interval analysis", fn_decl.name),
+                    Some(c.span.clone()),
+                )
+                .with_hint("Fix the function body or weaken the 'ensure' contract."));
+            }
+            None => proofs.push(ContractProof {
+                fn_name: fn_decl.name.clone(),
+                kind: "ensure".to_string(),
+                status: "runtime",
+            }),
+        }
+    }
+    Ok(proofs)
+}

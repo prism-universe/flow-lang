@@ -1,0 +1,201 @@
+# Flow Getting Started & Reference Guide
+
+A complete guide to installing, configuring, writing, testing, and sandboxing **Flow (`flow-rs`)**.
+
+---
+
+## 1. Build & Install
+
+### Prerequisites
+- Rust toolchain (`rustc` + `cargo`, stable). On this workspace, Rust lives in `E:\Dev\cargo` and `E:\Dev\rustup`.
+
+### Build the Native Binary
+```powershell
+$env:CARGO_HOME="E:\Dev\cargo"
+$env:RUSTUP_HOME="E:\Dev\rustup"
+$env:PATH="E:\Dev\cargo\bin;$env:PATH"
+cargo build --release --manifest-path flow-rs/Cargo.toml
+```
+
+### Install onto `PATH`
+- **Windows (PowerShell):**
+  ```powershell
+  .\flow-rs\scripts\install.ps1
+  ```
+- **Linux / macOS:**
+  ```sh
+  ./flow-rs/scripts/install.sh
+  ```
+
+Verify:
+```powershell
+flow --help
+```
+
+---
+
+## 2. Your First Flow Project
+
+```powershell
+flow init my-app
+cd my-app
+flow run main.fl
+flow test tests/basic.fl
+flow fmt main.fl --write
+flow inspect --json main.fl
+```
+
+`flow init` creates:
+- `flow.toml` — declarative sandbox policy and fuel limit
+- `main.fl` — starter program
+- `tests/basic.fl` — starter built-in test block
+
+### Example `flow.toml`
+```toml
+[project]
+name = "my-app"
+version = "0.1.0"
+
+[sandbox]
+# Deny-by-default unless listed below:
+allow_read = ["./data"]
+allow_write = []
+allow_net = []
+allow_env = []
+allow_ffi = []
+max_steps = 500000
+```
+
+---
+
+## 3. CLI Command Reference
+
+| Command | Purpose |
+| :--- | :--- |
+| `flow run <file.fl> [flags]` | Execute a Flow script (deny-by-default sandbox; auto-loads sibling `flow.toml`). |
+| `flow check <file.fl> [--json]` | Type-check, verify static contracts, and emit capability manifest. |
+| `flow inspect --json <file.fl>` | Emit full schema: types, enums, functions, externs, tests, `std_modules`, `required_capabilities`, `required_ffi`, and `contract_proofs`. |
+| `flow test <file.fl> [flags]` | Run all `test "name" { ... }` blocks in isolation with timing. |
+| `flow fmt <file.fl> [--write]` | Format source to canonical Flow style. |
+| `flow repl` | Interactive REPL printing `=> value : Type`. |
+| `flow dis <file.fl>` | Disassemble compiled bytecode and nested closures. |
+| `flow lsp` | Start stdio JSON-RPC Language Server for editor diagnostics. |
+| `flow add <pkg.fl> [--trust]` | Statically inspect, SHA-256 hash, lock in `flow.lock`, and block capability escalation unless `--trust`. |
+| `flow init [dir]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`). |
+
+### Sandbox & Execution Flags (`flow run` / `flow test`)
+- `--allow-all` — Grant all capabilities (for trusted local scripts only)
+- `--allow-read=<dir>` — Allow reading strictly inside `<dir>` (canonicalized against `../` traversal)
+- `--allow-write=<dir>` — Allow writing strictly inside `<dir>`
+- `--allow-net=<host>` — Allow HTTP to matching host pattern (e.g., `api.example.com` or `*`)
+- `--allow-env=<key>` — Allow reading matching environment variable pattern
+- `--allow-ffi=<target>` — Allow `extern` target pattern (e.g., `cmd:python*` or `*`)
+- `--no-fs` — Explicitly disable filesystem access
+- `--max-steps=<N>` — Instruction fuel limit (`R007` when exceeded)
+- `--json` — Emit structured JSON diagnostics on errors
+
+---
+
+## 4. Language Reference
+
+### Core Rules
+- **No semicolons:** Separate statements with newlines.
+- **Expression-oriented:** Blocks `{ ... }`, `if / else`, and `match` evaluate to their final expression.
+- **No `null`, no exceptions, no implicit coercions:** `1 + 2.0` is a compile-time `T002` error.
+- **Non-associative comparisons:** Write `a < b && b < c` instead of `a < b < c` (`P004`).
+- **Immutable bindings:** `let x = ...` is immutable; shadowing creates a fresh slot without mutating existing closures.
+- **Unit value:** Written `()` (not `Unit`, which is the type name).
+
+### Types
+- Primitives: `Int`, `Float`, `String`, `Bool`, `Unit`
+- Collections: `List<T>`, `Map<String, V>` (requires `import "std/map"`)
+- Sum types: built-in `Result<T, E>` (`Ok(v)`, `Err(e)`) and user-defined `enum`
+- Records: user-defined `type Name { field: Type }`
+- Functions: `(T1, T2) -> R`
+
+### Functions & Contracts
+```text
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  require lo <= hi
+  ensure result >= lo && result <= hi
+{
+  if x < lo { lo } else if x > hi { hi } else { x }
+}
+```
+- `require` runs before the body (and is checked statically on constant/interval-known calls → `C001`).
+- `ensure` binds `result` to the return value, runs on **both** normal and early `?` returns, and is checked statically by Flow's interval prover (`"status": "proven"` or `"runtime"` or `C002`).
+- `?` is **forbidden** inside `require`/`ensure` (`T013`).
+
+### Pipelines (`|>`) & Lambdas (`|x| => ...`)
+```text
+let total = [10, 20, 30, 40]
+  |> filter(|n| => n > 15)
+  |> map(|n| => n * 2)
+  |> reduce(0, |acc, n| => acc + n)
+```
+- `a |> f(b)` strictly desugars to `f(a, b)` (left-hand value becomes the **first** argument).
+- Multi-line pipelines (`|>` at start of a new line) are natively supported.
+- Zero-parameter lambdas use `|| => expr`.
+- `?` has higher precedence than `|>`, so wrap a pipeline before propagating: `(" 42 " |> trim() |> to_int())?`.
+
+### Records (`type`) & Generic ADTs (`enum`)
+```text
+type User {
+  name: String
+  age: Int
+}
+
+enum Option<T> {
+  Some(T)
+  None
+}
+```
+- Field access: `user.name` (compiled to O(1) dense array index in `flow-rs`).
+- Exhaustive `match`: missing variants fail at compile time with exact names (`T014`).
+- Nested patterns supported: `Some(Ok(v))`, `Some(Err(_))`, `None`.
+- Forward references and recursive `List<Node>` / `List<JsonValue>` work; direct infinite value cycles (`type Loop { s: Loop }`) are rejected (`T017`).
+
+### Modules & Standard Library
+Import local files with `import "./helpers.fl"` (diamond imports deduplicated; cycles caught as `M002`).
+
+| Module | Key Functions | Capability |
+| :--- | :--- | :--- |
+| *(core globals)* | `print`, `str`, `len`, `len_str`, `range`, `push`, `concat`, `map`, `filter`, `reduce`, `assert` | pure |
+| `std/math` | `abs_int`, `abs_float`, `min_int`, `max_int`, `sqrt`, `pow`, `floor`, `ceil`, `round` | pure |
+| `std/list` | `sort_int`, `sort_str`, `reverse`, `take`, `drop`, `unique_int`, `unique_str`, `any`, `all` | pure |
+| `std/map` | `map_new`, `map_set`, `map_get`, `map_has`, `map_remove`, `map_keys`, `map_len`, `map_merge` | pure |
+| `std/str` | `split`, `join`, `trim`, `starts_with`, `contains`, `replace`, `to_upper`, `to_lower`, `to_int`, `to_float` | pure |
+| `std/json` | `json_valid`, `json_get_str`, `json_get_int`, `json_get_float`, `json_get_bool` | pure |
+| `std/csv` | `csv_parse` | pure |
+| `std/hash` | `sha256` | pure |
+| `std/time` | `unix_time_ms` | pure |
+| `std/fs` | `read_file`, `write_file` | `fs.read`, `fs.write` |
+| `std/env` | `env_get` | `env.read` |
+| `std/http` | `http_get`, `http_post` *(pure-std stub in `flow-rs`; capability-gated)* | `net.http` |
+
+*(Note: `std/regex` is included in the Python v0.5 oracle; in `flow-rs`, it is reserved for the opt-in `--features regex` Cargo profile.)*
+
+### Polyglot Subprocess Interop (`extern "cmd:..."`)
+```text
+extern "cmd:python worker.py" fn py_score(text: String) -> Result<String, String>
+  require len_str(text) > 0
+```
+- Arguments are serialized as a JSON array to `stdin`; `stdout` is strictly parsed/validated against the return type.
+- Requires `--allow-ffi="cmd:*"` (or matching entry in `flow.toml`).
+- Closures are disallowed across `extern fn` boundaries (`T019`).
+
+---
+
+## 5. Common Diagnostic Codes
+
+| Code | Category | Meaning |
+| :--- | :--- | :--- |
+| `E001–E004` | `LexError` | Invalid char, unterminated comment/string, bad escape |
+| `P001–P007` | `ParseError` | Missing newline (`P001`), chained comparison (`P004`), bad pattern (`P007`) |
+| `M001–M002` | `ImportError` | Module not found (`M001`), circular import (`M002`) |
+| `T001–T005` | `TypeError` | Unknown type, mismatch, arity, duplicate decl, non-Bool contract |
+| `T007` | `TypeError` | Undefined identifier (includes `"replacement": "()"` for `Unit` and `std/*` hints) |
+| `T012–T014` | `TypeError` | Inference failure, invalid `?`, non-exhaustive `match` (lists missing variants) |
+| `T017–T019` | `TypeError` | Direct record cycle, unknown variant, closure across `extern fn` |
+| `C001–C002` | `ContractViolation` | `require` (`C001`) or `ensure` (`C002`) violated (static or runtime) |
+| `R001–R007` | `RuntimeError` | Div/mod zero (`R001`), OOB (`R002`), assert (`R003`), stack/re-entry depth (`R005`), extern (`R006`), fuel limit (`R007`) |

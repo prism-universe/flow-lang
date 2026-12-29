@@ -1,0 +1,57 @@
+// Flow v0.1 Demo: Typed pipelines + built-in contracts + zero boilerplate
+
+fn discount(price: Float, pct: Float) -> Float
+  require price >= 0.0
+  require pct >= 0.0 && pct <= 1.0
+  ensure result >= 0.0 && result <= price
+{
+  price * (1.0 - pct)
+}
+
+fn factorial(n: Int) -> Int
+  require n >= 0
+  ensure result >= 1
+{
+  if n <= 1 {
+    1
+  } else {
+    n * factorial(n - 1)
+  }
+}
+
+let discounted = [100.0, 250.0, 40.0, 180.0]
+  |> filter(|p| => p > 50.0)
+  |> map(|p| => discount(p, 0.2))
+
+print("Discounted prices (> 50):")
+print(discounted)
+
+let total = discounted |> reduce(0.0, |acc, p| => acc + p)
+print("Total: " + str(total))
+print("5! = " + str(factorial(5)))
+
+// v0.2: Immutable Records + Result<T, E> + ? + Exhaustive Match
+type Order {
+  id: Int
+  amount: Float
+  coupon: Float
+}
+
+fn validate_order(o: Order) -> Result<Float, String> {
+  if o.amount <= 0.0 {
+    Err("Order amount must be positive")
+  } else {
+    Ok(discount(o.amount, o.coupon))
+  }
+}
+
+fn checkout(o: Order) -> Result<String, String> {
+  let final_amt = validate_order(o)?
+  Ok("Order #" + str(o.id) + " charged " + str(final_amt))
+}
+
+let msg = match checkout(Order { id: 42, amount: 200.0, coupon: 0.1 }) {
+  Ok(text) => text
+  Err(err) => "Failed: " + err
+}
+print(msg)

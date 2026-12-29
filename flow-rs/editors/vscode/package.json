@@ -1,0 +1,25 @@
+{
+  "name": "flow-lang",
+  "displayName": "Flow Language",
+  "description": "Syntax highlighting and live contract/type diagnostics for Flow (.fl)",
+  "version": "0.5.0",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "flow",
+        "aliases": ["Flow", "flow"],
+        "extensions": [".fl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "flow",
+        "scopeName": "source.flow",
+        "path": "./syntaxes/flow.tmLanguage.json"
+      }
+    ]
+  }
+}

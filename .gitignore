@@ -1,0 +1,19 @@
+# Rust build artifacts
+flow-rs/target/
+
+# Python cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Flow local package cache
+.flow_pkgs/
+
+# Original reference tutorial folder (excluded from Flow repo)
+PythonCompiler-master/
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.tmp
+*.swp

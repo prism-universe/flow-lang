@@ -1,0 +1,1200 @@
+//! Static type checker, generic ADT verifier, exhaustiveness checker & static contracts.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::ast::*;
+use crate::contracts::{
+    eval_range_expr, narrow_env, try_eval_static, verify_static_call_contracts,
+    verify_static_ensure_contracts, ContractProof, IntRange, StaticVal,
+};
+use crate::error::{FlowError, SourceSpan};
+use crate::stdlib::{builtin_sig, is_core_builtin, std_module_for_builtin, std_module_names};
+use crate::types::FlowType;
+
+#[derive(Debug, Clone)]
+pub struct VariantInfo {
+    pub enum_name: String,
+    pub tag_index: usize,
+    pub name: String,
+    pub payload_type: Option<FlowType>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumInfo {
+    pub name: String,
+    pub type_params: Vec<String>,
+    pub variants: Vec<VariantInfo>,
+    pub variant_map: HashMap<String, VariantInfo>,
+}
+
+pub fn builtin_result_enum() -> EnumInfo {
+    let ok_v = VariantInfo {
+        enum_name: "Result".to_string(),
+        tag_index: 0,
+        name: "Ok".to_string(),
+        payload_type: Some(FlowType::Var("T".to_string())),
+    };
+    let err_v = VariantInfo {
+        enum_name: "Result".to_string(),
+        tag_index: 1,
+        name: "Err".to_string(),
+        payload_type: Some(FlowType::Var("E".to_string())),
+    };
+    let mut vmap = HashMap::new();
+    vmap.insert("Ok".to_string(), ok_v.clone());
+    vmap.insert("Err".to_string(), err_v.clone());
+    EnumInfo {
+        name: "Result".to_string(),
+        type_params: vec!["T".to_string(), "E".to_string()],
+        variants: vec![ok_v, err_v],
+        variant_map: vmap,
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct ExternSpec {
+    pub name: String,
+    pub binding: Option<String>,
+    pub param_types: Vec<FlowType>,
+    pub ret_type: FlowType,
+}
+
+#[derive(Clone)]
+struct TypeEnv {
+    scopes: Vec<HashMap<String, FlowType>>,
+}
+
+impl TypeEnv {
+    fn new() -> Self {
+        Self { scopes: vec![HashMap::new()] }
+    }
+    fn push(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+    fn pop(&mut self) {
+        self.scopes.pop();
+    }
+    fn define(&mut self, name: impl Into<String>, ty: FlowType) {
+        self.scopes.last_mut().unwrap().insert(name.into(), ty);
+    }
+    fn lookup(&self, name: &str) -> Option<&FlowType> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(t) = scope.get(name) {
+                return Some(t);
+            }
+        }
+        None
+    }
+}
+
+fn match_type_vars(pattern: &FlowType, actual: &FlowType, mapping: &mut HashMap<String, FlowType>, span: &SourceSpan) -> Result<(), FlowError> {
+    match (pattern, actual) {
+        (FlowType::Var(name), act) => {
+            if let Some(existing) = mapping.get(name) {
+                if existing != act {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T002",
+                        format!("Type mismatch: expected {}, got {}", existing, act),
+                        Some(span.clone()),
+                    ));
+                }
+            } else {
+                mapping.insert(name.clone(), act.clone());
+            }
+            Ok(())
+        }
+        (FlowType::List(pe), FlowType::List(ae)) => match_type_vars(pe, ae, mapping, span),
+        (FlowType::Map(pv), FlowType::Map(av)) => match_type_vars(pv, av, mapping, span),
+        (FlowType::Enum { name: pn, type_args: pa }, FlowType::Enum { name: an, type_args: aa }) => {
+            if pn != an || pa.len() != aa.len() {
+                return Err(FlowError::new(
+                    "TypeError",
+                    "T002",
+                    format!("Type mismatch: expected {}, got {}", pattern, actual),
+                    Some(span.clone()),
+                ));
+            }
+            for (p, a) in pa.iter().zip(aa.iter()) {
+                match_type_vars(p, a, mapping, span)?;
+            }
+            Ok(())
+        }
+        (FlowType::Fn { params: pp, ret: pr }, FlowType::Fn { params: ap, ret: ar }) => {
+            if pp.len() != ap.len() {
+                return Err(FlowError::new(
+                    "TypeError",
+                    "T003",
+                    format!("Expected function with {} parameter(s), got {}", pp.len(), ap.len()),
+                    Some(span.clone()),
+                ));
+            }
+            for (p, a) in pp.iter().zip(ap.iter()) {
+                match_type_vars(p, a, mapping, span)?;
+            }
+            match_type_vars(pr, ar, mapping, span)
+        }
+        _ => {
+            if pattern != actual {
+                Err(FlowError::new(
+                    "TypeError",
+                    "T002",
+                    format!("Type mismatch: expected {}, got {}", pattern, actual),
+                    Some(span.clone()),
+                ))
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+pub struct TypeChecker {
+    env: TypeEnv,
+    pub fn_sigs: HashMap<String, (Vec<FlowType>, FlowType)>,
+    fn_decls: HashMap<String, FnDecl>,
+    pub extern_specs: HashMap<String, ExternSpec>,
+    pub record_types: HashSet<String>,
+    pub record_fields: HashMap<String, HashMap<String, FlowType>>,
+    pub enum_defs: HashMap<String, EnumInfo>,
+    pub variant_infos: HashMap<String, VariantInfo>,
+    enabled_builtins: HashSet<String>,
+    pub imported_std_modules: Vec<String>,
+    pub last_expr_type: Option<FlowType>,
+    current_fn_ret: Option<FlowType>,
+    static_env: HashMap<String, StaticVal>,
+    range_env: HashMap<String, IntRange>,
+    pub contract_proofs: Vec<ContractProof>,
+}
+
+impl TypeChecker {
+    pub fn new() -> Self {
+        let res = builtin_result_enum();
+        let mut enum_defs = HashMap::new();
+        let variant_infos = res.variant_map.clone();
+        enum_defs.insert("Result".to_string(), res);
+        let mut enabled_builtins = HashSet::new();
+        for name in crate::stdlib::CORE_BUILTIN_NAMES {
+            enabled_builtins.insert((*name).to_string());
+        }
+        Self {
+            env: TypeEnv::new(),
+            fn_sigs: HashMap::new(),
+            fn_decls: HashMap::new(),
+            extern_specs: HashMap::new(),
+            record_types: HashSet::new(),
+            record_fields: HashMap::new(),
+            enum_defs,
+            variant_infos,
+            enabled_builtins,
+            imported_std_modules: Vec::new(),
+            last_expr_type: None,
+            current_fn_ret: None,
+            static_env: HashMap::new(),
+            range_env: HashMap::new(),
+            contract_proofs: Vec::new(),
+        }
+    }
+
+    pub fn check(&mut self, program: &Program) -> Result<(), FlowError> {
+        // Pass 0: activate imported std/* modules
+        for item in &program.items {
+            if let TopItem::Import(imp) = item {
+                if let Some(names) = std_module_names(&imp.path) {
+                    self.imported_std_modules.push(imp.path.clone());
+                    for n in names {
+                        self.enabled_builtins.insert((*n).to_string());
+                    }
+                }
+            }
+        }
+
+        let reserved = ["Int", "Float", "String", "Bool", "Unit", "List", "Result", "Ok", "Err"];
+        let mut type_decls = Vec::new();
+        let mut enum_decls = Vec::new();
+
+        // Pass 1a: pre-register record & enum names
+        for item in &program.items {
+            match item {
+                TopItem::Type(td) => {
+                    if self.record_types.contains(&td.name) || self.enum_defs.contains_key(&td.name) || reserved.contains(&td.name.as_str()) {
+                        return Err(FlowError::new("TypeError", "T004", format!("Duplicate or reserved type name {:?}", td.name), Some(td.span.clone())));
+                    }
+                    self.record_types.insert(td.name.clone());
+                    type_decls.push(td.clone());
+                }
+                TopItem::Enum(ed) => {
+                    if self.record_types.contains(&ed.name) || self.enum_defs.contains_key(&ed.name) || reserved.contains(&ed.name.as_str()) {
+                        return Err(FlowError::new("TypeError", "T004", format!("Duplicate or reserved type name {:?}", ed.name), Some(ed.span.clone())));
+                    }
+                    let tp_set: HashSet<&String> = ed.type_params.iter().collect();
+                    if tp_set.len() != ed.type_params.len() {
+                        return Err(FlowError::new("TypeError", "T004", format!("Duplicate type parameter in enum {:?}", ed.name), Some(ed.span.clone())));
+                    }
+                    self.enum_defs.insert(ed.name.clone(), EnumInfo {
+                        name: ed.name.clone(),
+                        type_params: ed.type_params.clone(),
+                        variants: Vec::new(),
+                        variant_map: HashMap::new(),
+                    });
+                    enum_decls.push(ed.clone());
+                }
+                _ => {}
+            }
+        }
+
+        // Pass 1b: resolve record fields
+        for td in &type_decls {
+            let mut fields = HashMap::new();
+            for f in &td.fields {
+                if fields.contains_key(&f.name) {
+                    return Err(FlowError::new("TypeError", "T004", format!("Duplicate field {:?} in type {:?}", f.name, td.name), Some(f.span.clone())));
+                }
+                fields.insert(f.name.clone(), self.resolve_type(&f.type_ann, &HashSet::new())?);
+            }
+            self.record_fields.insert(td.name.clone(), fields);
+        }
+
+        // Pass 1c: resolve enum variants
+        for ed in &enum_decls {
+            let tp_scope: HashSet<String> = ed.type_params.iter().cloned().collect();
+            let mut variants = Vec::new();
+            let mut vmap = HashMap::new();
+            for (tag_idx, v) in ed.variants.iter().enumerate() {
+                if vmap.contains_key(&v.name) || self.variant_infos.contains_key(&v.name) {
+                    return Err(FlowError::new("TypeError", "T004", format!("Duplicate variant name {:?}", v.name), Some(v.span.clone())));
+                }
+                let pt = match &v.payload_type {
+                    Some(node) => Some(self.resolve_type(node, &tp_scope)?),
+                    None => None,
+                };
+                let vi = VariantInfo {
+                    enum_name: ed.name.clone(),
+                    tag_index: tag_idx,
+                    name: v.name.clone(),
+                    payload_type: pt,
+                };
+                variants.push(vi.clone());
+                vmap.insert(v.name.clone(), vi.clone());
+                self.variant_infos.insert(v.name.clone(), vi);
+            }
+            if variants.is_empty() {
+                return Err(FlowError::new("TypeError", "T004", format!("Enum {:?} must declare at least one variant", ed.name), Some(ed.span.clone())));
+            }
+            self.enum_defs.insert(ed.name.clone(), EnumInfo {
+                name: ed.name.clone(),
+                type_params: ed.type_params.clone(),
+                variants,
+                variant_map: vmap,
+            });
+        }
+
+        // Pass 1d: reject direct non-indirected record cycles
+        for td in &type_decls {
+            self.check_direct_record_cycle(&td.name, &mut HashSet::new(), &td.span)?;
+        }
+
+        // Pass 2: register top-level fn and extern fn signatures
+        for item in &program.items {
+            match item {
+                TopItem::Fn(f) => {
+                    if self.fn_sigs.contains_key(&f.name) || self.enabled_builtins.contains(&f.name) || self.variant_infos.contains_key(&f.name) {
+                        return Err(FlowError::new("TypeError", "T004", format!("Duplicate function definition {:?}", f.name), Some(f.span.clone())));
+                    }
+                    let mut ptypes = Vec::new();
+                    for p in &f.params {
+                        ptypes.push(self.resolve_type(&p.type_ann, &HashSet::new())?);
+                    }
+                    let ret = match &f.ret_type {
+                        Some(n) => self.resolve_type(n, &HashSet::new())?,
+                        None => FlowType::Unit,
+                    };
+                    self.env.define(&f.name, FlowType::Fn { params: ptypes.clone(), ret: Box::new(ret.clone()) });
+                    self.fn_sigs.insert(f.name.clone(), (ptypes, ret));
+                    self.fn_decls.insert(f.name.clone(), f.clone());
+                }
+                TopItem::ExternFn(ext) => {
+                    if self.fn_sigs.contains_key(&ext.name) || self.enabled_builtins.contains(&ext.name) || self.variant_infos.contains_key(&ext.name) {
+                        return Err(FlowError::new("TypeError", "T004", format!("Duplicate extern function definition {:?}", ext.name), Some(ext.span.clone())));
+                    }
+                    let mut ptypes = Vec::new();
+                    for p in &ext.params {
+                        let pt = self.resolve_type(&p.type_ann, &HashSet::new())?;
+                        if self.contains_fn_type(&pt) {
+                            return Err(FlowError::new("TypeError", "T019", format!("Closures cannot cross extern fn boundary (parameter '{}' of '{}')", p.name, ext.name), Some(p.span.clone())));
+                        }
+                        ptypes.push(pt);
+                    }
+                    let ret = self.resolve_type(&ext.ret_type, &HashSet::new())?;
+                    if self.contains_fn_type(&ret) {
+                        return Err(FlowError::new("TypeError", "T019", format!("Closures cannot cross extern fn boundary (return type of '{}')", ext.name), Some(ext.ret_type.span().clone())));
+                    }
+                    self.env.define(&ext.name, FlowType::Fn { params: ptypes.clone(), ret: Box::new(ret.clone()) });
+                    self.fn_sigs.insert(ext.name.clone(), (ptypes.clone(), ret.clone()));
+                    self.extern_specs.insert(ext.name.clone(), ExternSpec {
+                        name: ext.name.clone(),
+                        binding: ext.binding.clone(),
+                        param_types: ptypes,
+                        ret_type: ret,
+                    });
+                }
+                _ => {}
+            }
+        }
+
+        // Pass 3: type-check items
+        for item in &program.items {
+            match item {
+                TopItem::Type(_) | TopItem::Enum(_) | TopItem::Import(_) => {}
+                TopItem::ExternFn(ext) => self.check_extern_contracts(ext)?,
+                TopItem::Fn(f) => self.check_fn_decl(f)?,
+                TopItem::Test(t) => {
+                    self.check_block(&t.body, None)?;
+                }
+                TopItem::Let(l) => {
+                    self.check_let_decl(l)?;
+                    self.last_expr_type = Some(FlowType::Unit);
+                }
+                TopItem::Expr(e) => {
+                    let ty = self.check_expr(e, None)?;
+                    self.last_expr_type = Some(ty);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn contains_fn_type(&self, ty: &FlowType) -> bool {
+        match ty {
+            FlowType::Fn { .. } => true,
+            FlowType::List(el) => self.contains_fn_type(el),
+            FlowType::Map(v) => self.contains_fn_type(v),
+            FlowType::Enum { type_args, .. } => type_args.iter().any(|a| self.contains_fn_type(a)),
+            FlowType::Record(name) => self
+                .record_fields
+                .get(name)
+                .map(|m| m.values().any(|ft| self.contains_fn_type(ft)))
+                .unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    fn check_direct_record_cycle(&self, name: &str, visiting: &mut HashSet<String>, span: &SourceSpan) -> Result<(), FlowError> {
+        if visiting.contains(name) {
+            return Err(FlowError::new(
+                "TypeError",
+                "T017",
+                format!("Direct recursive cycle in record type {:?}", name),
+                Some(span.clone()),
+            )
+            .with_hint("Wrap recursive references in List<T> or Result<T, E>."));
+        }
+        visiting.insert(name.to_string());
+        if let Some(fields) = self.record_fields.get(name) {
+            for fty in fields.values() {
+                if let FlowType::Record(rname) = fty {
+                    self.check_direct_record_cycle(rname, visiting, span)?;
+                }
+            }
+        }
+        visiting.remove(name);
+        Ok(())
+    }
+
+    pub fn resolve_type(&self, node: &TypeNode, tp_scope: &HashSet<String>) -> Result<FlowType, FlowError> {
+        match node {
+            TypeNode::Fn { params, ret, .. } => {
+                let mut ps = Vec::new();
+                for p in params {
+                    ps.push(self.resolve_type(p, tp_scope)?);
+                }
+                Ok(FlowType::Fn {
+                    params: ps,
+                    ret: Box::new(self.resolve_type(ret, tp_scope)?),
+                })
+            }
+            TypeNode::Named { name, args, span } => {
+                if tp_scope.contains(name) && args.is_empty() {
+                    return Ok(FlowType::Var(name.clone()));
+                }
+                match name.as_str() {
+                    "Int" if args.is_empty() => Ok(FlowType::Int),
+                    "Float" if args.is_empty() => Ok(FlowType::Float),
+                    "String" if args.is_empty() => Ok(FlowType::Str),
+                    "Bool" if args.is_empty() => Ok(FlowType::Bool),
+                    "Unit" if args.is_empty() => Ok(FlowType::Unit),
+                    "List" => {
+                        if args.len() != 1 {
+                            return Err(FlowError::new("TypeError", "T003", format!("Type 'List' expects 1 type argument, got {}", args.len()), Some(span.clone())));
+                        }
+                        Ok(FlowType::List(Box::new(self.resolve_type(&args[0], tp_scope)?)))
+                    }
+                    "Map" => {
+                        if args.len() != 2 {
+                            return Err(FlowError::new("TypeError", "T003", format!("Type 'Map' expects 2 type arguments: Map<String, V>, got {}", args.len()), Some(span.clone())));
+                        }
+                        let kt = self.resolve_type(&args[0], tp_scope)?;
+                        if kt != FlowType::Str {
+                            return Err(FlowError::new("TypeError", "T002", format!("Map key type must be String in v0.5, got {}", kt), Some(args[0].span().clone())));
+                        }
+                        Ok(FlowType::Map(Box::new(self.resolve_type(&args[1], tp_scope)?)))
+                    }
+                    _ if self.enum_defs.contains_key(name) => {
+                        let edef = &self.enum_defs[name];
+                        if args.len() != edef.type_params.len() {
+                            return Err(FlowError::new("TypeError", "T003", format!("Type '{}' expects {} type argument(s), got {}", name, edef.type_params.len(), args.len()), Some(span.clone())));
+                        }
+                        let mut rargs = Vec::new();
+                        for a in args {
+                            rargs.push(self.resolve_type(a, tp_scope)?);
+                        }
+                        Ok(FlowType::Enum { name: name.clone(), type_args: rargs })
+                    }
+                    _ if self.record_types.contains(name) => {
+                        if !args.is_empty() {
+                            return Err(FlowError::new("TypeError", "T003", format!("Record type '{}' takes no type arguments", name), Some(span.clone())));
+                        }
+                        Ok(FlowType::Record(name.clone()))
+                    }
+                    _ => Err(FlowError::new("TypeError", "T001", format!("Unknown type {:?}", name), Some(span.clone()))),
+                }
+            }
+        }
+    }
+
+    fn check_extern_contracts(&mut self, ext: &ExternFnDecl) -> Result<(), FlowError> {
+        let (ptypes, ret) = self.fn_sigs[&ext.name].clone();
+        self.env.push();
+        for (p, ty) in ext.params.iter().zip(ptypes.iter()) {
+            self.env.define(&p.name, ty.clone());
+        }
+        let saved_ret = self.current_fn_ret.take();
+        let res = (|| -> Result<(), FlowError> {
+            for c in &ext.contracts {
+                self.env.push();
+                if c.kind == "ensure" {
+                    self.env.define("result", ret.clone());
+                }
+                let ct = self.check_expr(&c.expr, Some(&FlowType::Bool))?;
+                self.env.pop();
+                if ct != FlowType::Bool {
+                    return Err(FlowError::new("TypeError", "T005", format!("Contract '{}' must evaluate to Bool, got {}", c.kind, ct), Some(c.expr.span().clone())));
+                }
+            }
+            Ok(())
+        })();
+        self.env.pop();
+        self.current_fn_ret = saved_ret;
+        res
+    }
+
+    fn check_fn_decl(&mut self, f: &FnDecl) -> Result<(), FlowError> {
+        let (ptypes, ret) = self.fn_sigs[&f.name].clone();
+        self.env.push();
+        for (p, ty) in f.params.iter().zip(ptypes.iter()) {
+            self.env.define(&p.name, ty.clone());
+        }
+        let saved_ret = self.current_fn_ret.take();
+        let saved_static = std::mem::take(&mut self.static_env);
+        let saved_ranges = std::mem::take(&mut self.range_env);
+        let res = (|| -> Result<(), FlowError> {
+            for c in &f.contracts {
+                self.env.push();
+                if c.kind == "ensure" {
+                    self.env.define("result", ret.clone());
+                }
+                let ct = self.check_expr(&c.expr, Some(&FlowType::Bool))?;
+                self.env.pop();
+                if ct != FlowType::Bool {
+                    return Err(FlowError::new("TypeError", "T005", format!("Contract '{}' must evaluate to Bool, got {}", c.kind, ct), Some(c.expr.span().clone())));
+                }
+                if c.kind == "require" {
+                    narrow_env(&c.expr, true, &mut self.range_env);
+                }
+            }
+            self.current_fn_ret = Some(ret.clone());
+            let body_ty = self.check_block(&f.body, Some(&ret))?;
+            if body_ty != ret {
+                let mut err = FlowError::new("TypeError", "T002", format!("Function '{}' must return {}, got {}", f.name, ret, body_ty), Some(f.body.span.clone()));
+                if f.ret_type.is_none() {
+                    err = err.with_hint(format!("Add '-> {}' to the function signature of '{}'.", body_ty, f.name));
+                }
+                return Err(err);
+            }
+            let proofs = verify_static_ensure_contracts(f)?;
+            self.contract_proofs.extend(proofs);
+            Ok(())
+        })();
+        self.env.pop();
+        self.current_fn_ret = saved_ret;
+        self.static_env = saved_static;
+        self.range_env = saved_ranges;
+        res
+    }
+
+    fn check_let_decl(&mut self, decl: &LetDecl) -> Result<(), FlowError> {
+        let expected = match &decl.type_ann {
+            Some(n) => Some(self.resolve_type(n, &HashSet::new())?),
+            None => None,
+        };
+        let val_ty = self.check_expr(&decl.value, expected.as_ref())?;
+        if let Some(exp) = &expected {
+            if &val_ty != exp {
+                return Err(FlowError::new("TypeError", "T002", format!("Cannot bind {} to '{}: {}'", val_ty, decl.name, exp), Some(decl.value.span().clone())));
+            }
+        }
+        self.env.define(&decl.name, expected.unwrap_or(val_ty));
+        let sv = try_eval_static(&decl.value, &self.static_env);
+        if sv != StaticVal::Unknown {
+            self.static_env.insert(decl.name.clone(), sv);
+        } else {
+            self.static_env.remove(&decl.name);
+        }
+        let rng = eval_range_expr(&decl.value, &self.range_env);
+        self.range_env.insert(decl.name.clone(), rng);
+        Ok(())
+    }
+
+    fn check_block(&mut self, block: &Block, expected: Option<&FlowType>) -> Result<FlowType, FlowError> {
+        self.env.push();
+        let saved_static = self.static_env.clone();
+        let saved_ranges = self.range_env.clone();
+        let res = (|| -> Result<FlowType, FlowError> {
+            let mut last = FlowType::Unit;
+            let len = block.items.len();
+            for (idx, item) in block.items.iter().enumerate() {
+                let is_last = idx + 1 == len;
+                match item {
+                    BlockItem::Let(l) => {
+                        self.check_let_decl(l)?;
+                        if is_last {
+                            last = FlowType::Unit;
+                        }
+                    }
+                    BlockItem::Expr(e) => {
+                        let t = self.check_expr(e, if is_last { expected } else { None })?;
+                        if is_last {
+                            last = t;
+                        }
+                    }
+                }
+            }
+            Ok(last)
+        })();
+        self.env.pop();
+        self.static_env = saved_static;
+        self.range_env = saved_ranges;
+        res
+    }
+
+    fn check_expr(&mut self, expr: &Expr, expected: Option<&FlowType>) -> Result<FlowType, FlowError> {
+        match expr {
+            Expr::Int { .. } => Ok(FlowType::Int),
+            Expr::Float { .. } => Ok(FlowType::Float),
+            Expr::Str { .. } => Ok(FlowType::Str),
+            Expr::Bool { .. } => Ok(FlowType::Bool),
+            Expr::Unit { .. } => Ok(FlowType::Unit),
+            Expr::Ident { name, span } => {
+                if let Some(t) = self.env.lookup(name) {
+                    return Ok(t.clone());
+                }
+                if self.variant_infos.contains_key(name) {
+                    return self.check_nullary_variant(name, expected, span);
+                }
+                if self.enabled_builtins.contains(name) {
+                    let sig = builtin_sig(name).unwrap();
+                    if sig.type_params.is_empty() {
+                        return Ok(FlowType::Fn { params: sig.params, ret: Box::new(sig.ret) });
+                    }
+                    return Err(FlowError::new("TypeError", "T006", format!("Polymorphic builtin '{}' must be called directly", name), Some(span.clone())));
+                }
+                if let Some(mod_name) = std_module_for_builtin(name) {
+                    return Err(FlowError::new("TypeError", "T007", format!("Builtin '{}' requires importing {:?}", name, mod_name), Some(span.clone()))
+                        .with_hint(format!("Add `import \"{}\"` at the top of your file.", mod_name)));
+                }
+                let hint = if name == "Unit" {
+                    "Use '()' for the Unit value."
+                } else {
+                    "Check spelling or declare it with 'let' before use."
+                };
+                let mut err = FlowError::new("TypeError", "T007", format!("Undefined identifier '{}'", name), Some(span.clone())).with_hint(hint);
+                if name == "Unit" {
+                    err = err.with_replacement("()");
+                }
+                Err(err)
+            }
+            Expr::List { elements, span } => {
+                if elements.is_empty() {
+                    if let Some(FlowType::List(el)) = expected {
+                        if !el.has_unresolved_var() {
+                            return Ok(FlowType::List(el.clone()));
+                        }
+                    }
+                    return Err(FlowError::new("TypeError", "T008", "Cannot infer element type of empty list '[]'", Some(span.clone()))
+                        .with_hint("Add a type annotation, e.g. 'let xs: List<Int> = []'."));
+                }
+                let el_exp = match expected {
+                    Some(FlowType::List(el)) => Some(el.as_ref()),
+                    _ => None,
+                };
+                let first_ty = self.check_expr(&elements[0], el_exp)?;
+                for el in &elements[1..] {
+                    let t = self.check_expr(el, Some(&first_ty))?;
+                    if t != first_ty {
+                        return Err(FlowError::new("TypeError", "T002", format!("List elements must share one type: expected {}, got {}", first_ty, t), Some(el.span().clone())));
+                    }
+                }
+                Ok(FlowType::List(Box::new(first_ty)))
+            }
+            Expr::Unary { op, operand, span } => {
+                let ot = self.check_expr(operand, None)?;
+                if op == "!" {
+                    if ot != FlowType::Bool {
+                        return Err(FlowError::new("TypeError", "T002", format!("Operator '!' requires Bool, got {}", ot), Some(span.clone())));
+                    }
+                    Ok(FlowType::Bool)
+                } else {
+                    if !matches!(ot, FlowType::Int | FlowType::Float) {
+                        return Err(FlowError::new("TypeError", "T002", format!("Unary '-' requires Int or Float, got {}", ot), Some(span.clone())));
+                    }
+                    Ok(ot)
+                }
+            }
+            Expr::Binary { op, left, right, span } => self.check_binary(op, left, right, span),
+            Expr::Block(b) => self.check_block(b, expected),
+            Expr::If { cond, then_block, else_branch, span } => {
+                let ct = self.check_expr(cond, Some(&FlowType::Bool))?;
+                if ct != FlowType::Bool {
+                    return Err(FlowError::new("TypeError", "T002", format!("'if' condition must be Bool, got {}", ct), Some(cond.span().clone())));
+                }
+                let saved_r = self.range_env.clone();
+                narrow_env(cond, true, &mut self.range_env);
+                let tt_res = self.check_block(then_block, expected);
+                self.range_env = saved_r.clone();
+                let tt = tt_res?;
+                let Some(eb) = else_branch else {
+                    if tt != FlowType::Unit {
+                        return Err(FlowError::new("TypeError", "T009", format!("'if' without 'else' must have Unit body, got {}", tt), Some(then_block.span.clone()))
+                            .with_hint("Add an 'else { ... }' branch when returning a value."));
+                    }
+                    return Ok(FlowType::Unit);
+                };
+                narrow_env(cond, false, &mut self.range_env);
+                let et_res = match eb {
+                    ElseBranch::Block(b) => self.check_block(b, Some(&tt)),
+                    ElseBranch::If(e) => self.check_expr(e, Some(&tt)),
+                };
+                self.range_env = saved_r;
+                let et = et_res?;
+                if tt != et {
+                    return Err(FlowError::new("TypeError", "T002", format!("'if' and 'else' branches must have the same type: {} vs {}", tt, et), Some(span.clone())));
+                }
+                Ok(tt)
+            }
+            Expr::Lambda { params, ret_type, body, span } => self.check_lambda(params, ret_type.as_ref(), body, expected, span),
+            Expr::Index { target, index, span: _ } => {
+                let tt = self.check_expr(target, None)?;
+                let FlowType::List(el) = tt else {
+                    return Err(FlowError::new("TypeError", "T002", format!("Cannot index into non-list type {}", tt), Some(target.span().clone())));
+                };
+                let it = self.check_expr(index, Some(&FlowType::Int))?;
+                if it != FlowType::Int {
+                    return Err(FlowError::new("TypeError", "T002", format!("List index must be Int, got {}", it), Some(index.span().clone())));
+                }
+                Ok(*el)
+            }
+            Expr::Call { callee, args, span } => {
+                let refs: Vec<&Expr> = args.iter().collect();
+                self.check_call(callee, &refs, span, expected)
+            }
+            Expr::Pipe { left, target, span } => match target.as_ref() {
+                Expr::Call { callee, args, .. } => {
+                    let mut all: Vec<&Expr> = Vec::with_capacity(args.len() + 1);
+                    all.push(left.as_ref());
+                    for a in args {
+                        all.push(a);
+                    }
+                    self.check_call(callee, &all, span, expected)
+                }
+                other => self.check_call(other, &[left.as_ref()], span, expected),
+            },
+            Expr::RecordLit { type_name, fields, span } => self.check_record_lit(type_name, fields, span),
+            Expr::Field { target, field, span } => {
+                let tt = self.check_expr(target, None)?;
+                let FlowType::Record(rname) = tt else {
+                    return Err(FlowError::new("TypeError", "T002", format!("Cannot access field '.{}' on non-record type {}", field, tt), Some(span.clone())));
+                };
+                self.record_fields
+                    .get(&rname)
+                    .and_then(|m| m.get(field))
+                    .cloned()
+                    .ok_or_else(|| FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", rname, field), Some(span.clone())))
+            }
+            Expr::Try { expr: inner, span } => {
+                let Some(FlowType::Enum { name: rname, type_args: rargs }) = &self.current_fn_ret else {
+                    return Err(FlowError::new("TypeError", "T013", "Operator '?' can only be used inside a function returning Result<T, E>", Some(span.clone())));
+                };
+                if rname != "Result" {
+                    return Err(FlowError::new("TypeError", "T013", "Operator '?' can only be used inside a function returning Result<T, E>", Some(span.clone())));
+                }
+                let expected_err = rargs[1].clone();
+                let it = self.check_expr(inner, None)?;
+                let FlowType::Enum { name: iname, type_args: iargs } = it else {
+                    return Err(FlowError::new("TypeError", "T013", format!("Operator '?' requires a Result<T, E> value, got {}", it), Some(inner.span().clone())));
+                };
+                if iname != "Result" {
+                    return Err(FlowError::new("TypeError", "T013", format!("Operator '?' requires a Result<T, E> value, got {}", FlowType::Enum { name: iname, type_args: iargs }), Some(inner.span().clone())));
+                }
+                if iargs[1] != expected_err {
+                    return Err(FlowError::new("TypeError", "T002", format!("Error type mismatch in '?': got {}, enclosing function expects {}", iargs[1], expected_err), Some(span.clone())));
+                }
+                Ok(iargs[0].clone())
+            }
+            Expr::Match { subject, arms, span } => self.check_match(subject, arms, expected, span),
+        }
+    }
+
+    fn check_binary(&mut self, op: &str, left: &Expr, right: &Expr, span: &SourceSpan) -> Result<FlowType, FlowError> {
+        let lt = self.check_expr(left, None)?;
+        let rt = self.check_expr(right, None)?;
+        match op {
+            "&&" | "||" => {
+                if lt != FlowType::Bool || rt != FlowType::Bool {
+                    return Err(FlowError::new("TypeError", "T002", format!("Operator '{}' requires Bool operands, got {} and {}", op, lt, rt), Some(span.clone())));
+                }
+                Ok(FlowType::Bool)
+            }
+            "==" | "!=" => {
+                if lt != rt {
+                    return Err(FlowError::new("TypeError", "T002", format!("Cannot compare different types {} and {} with '{}'", lt, rt, op), Some(span.clone())));
+                }
+                Ok(FlowType::Bool)
+            }
+            "<" | "<=" | ">" | ">=" => {
+                if lt != rt || !matches!(lt, FlowType::Int | FlowType::Float) {
+                    return Err(FlowError::new("TypeError", "T002", format!("Operator '{}' requires matching Int or Float operands, got {} and {}", op, lt, rt), Some(span.clone())));
+                }
+                Ok(FlowType::Bool)
+            }
+            "+" => {
+                if lt == rt && matches!(lt, FlowType::Int | FlowType::Float | FlowType::Str) {
+                    Ok(lt)
+                } else {
+                    Err(FlowError::new("TypeError", "T002", format!("Operator '+' cannot be applied to {} and {}", lt, rt), Some(span.clone()))
+                        .with_hint("Flow has no implicit conversions; use matching types."))
+                }
+            }
+            "-" | "*" | "/" => {
+                if lt == rt && matches!(lt, FlowType::Int | FlowType::Float) {
+                    Ok(lt)
+                } else {
+                    Err(FlowError::new("TypeError", "T002", format!("Operator '{}' requires matching Int or Float operands, got {} and {}", op, lt, rt), Some(span.clone()))
+                        .with_hint("Flow has no implicit Int/Float conversion; use Float literals like '2.0'."))
+                }
+            }
+            "%" => {
+                if lt == FlowType::Int && rt == FlowType::Int {
+                    Ok(FlowType::Int)
+                } else {
+                    Err(FlowError::new("TypeError", "T002", format!("Operator '%' requires Int operands, got {} and {}", lt, rt), Some(span.clone())))
+                }
+            }
+            _ => Err(FlowError::new("TypeError", "T999", format!("Unknown binary operator {:?}", op), Some(span.clone()))),
+        }
+    }
+
+    fn check_lambda(
+        &mut self,
+        params: &[LambdaParam],
+        ret_type: Option<&TypeNode>,
+        body: &ArmBody,
+        expected: Option<&FlowType>,
+        span: &SourceSpan,
+    ) -> Result<FlowType, FlowError> {
+        let exp_fn = match expected {
+            Some(FlowType::Fn { params: ep, ret: er }) => Some((ep, er.as_ref())),
+            _ => None,
+        };
+        if let Some((ep, _)) = exp_fn {
+            if ep.len() != params.len() {
+                return Err(FlowError::new("TypeError", "T003", format!("Lambda expects {} parameter(s), got {}", ep.len(), params.len()), Some(span.clone())));
+            }
+        }
+        self.env.push();
+        let mut ptypes = Vec::new();
+        for (idx, p) in params.iter().enumerate() {
+            let pty = if let Some(ann) = &p.type_ann {
+                let t = self.resolve_type(ann, &HashSet::new())?;
+                if let Some((ep, _)) = exp_fn {
+                    if t != ep[idx] {
+                        self.env.pop();
+                        return Err(FlowError::new("TypeError", "T002", format!("Lambda parameter '{}' annotated as {}, expected {}", p.name, t, ep[idx]), Some(p.span.clone())));
+                    }
+                }
+                t
+            } else if let Some((ep, _)) = exp_fn {
+                if !ep[idx].has_unresolved_var() {
+                    ep[idx].clone()
+                } else {
+                    self.env.pop();
+                    return Err(FlowError::new("TypeError", "T010", format!("Cannot infer type of lambda parameter '{}'", p.name), Some(p.span.clone()))
+                        .with_hint(format!("Add a type annotation, e.g. '|{}: Int| => ...'.", p.name)));
+                }
+            } else {
+                self.env.pop();
+                return Err(FlowError::new("TypeError", "T010", format!("Cannot infer type of lambda parameter '{}'", p.name), Some(p.span.clone()))
+                    .with_hint(format!("Add a type annotation, e.g. '|{}: Int| => ...'.", p.name)));
+            };
+            self.env.define(&p.name, pty.clone());
+            ptypes.push(pty);
+        }
+        let exp_ret = if let Some(rn) = ret_type {
+            Some(self.resolve_type(rn, &HashSet::new())?)
+        } else {
+            exp_fn.and_then(|(_, er)| if er.has_unresolved_var() { None } else { Some(er.clone()) })
+        };
+        let saved_fn_ret = self.current_fn_ret.take();
+        self.current_fn_ret = exp_ret.clone();
+        let body_res = match body {
+            ArmBody::Block(b) => self.check_block(b, exp_ret.as_ref()),
+            ArmBody::Expr(e) => self.check_expr(e, exp_ret.as_ref()),
+        };
+        self.current_fn_ret = saved_fn_ret;
+        self.env.pop();
+        let body_ty = body_res?;
+        if let Some(rn) = ret_type {
+            let declared = self.resolve_type(rn, &HashSet::new())?;
+            if body_ty != declared {
+                return Err(FlowError::new("TypeError", "T002", format!("Lambda body returns {}, declared {}", body_ty, declared), Some(body.span().clone())));
+            }
+            return Ok(FlowType::Fn { params: ptypes, ret: Box::new(declared) });
+        }
+        Ok(FlowType::Fn { params: ptypes, ret: Box::new(body_ty) })
+    }
+
+    fn check_nullary_variant(&self, name: &str, expected: Option<&FlowType>, span: &SourceSpan) -> Result<FlowType, FlowError> {
+        let vi = &self.variant_infos[name];
+        let edef = &self.enum_defs[&vi.enum_name];
+        if let Some(pt) = &vi.payload_type {
+            return Err(FlowError::new("TypeError", "T003", format!("Variant '{}' requires a payload argument of type {}", name, pt), Some(span.clone())));
+        }
+        if edef.type_params.is_empty() {
+            return Ok(FlowType::Enum { name: edef.name.clone(), type_args: Vec::new() });
+        }
+        if let Some(exp @ FlowType::Enum { name: ename, .. }) = expected {
+            if ename == &edef.name && !exp.has_unresolved_var() {
+                return Ok(exp.clone());
+            }
+        }
+        Err(FlowError::new("TypeError", "T012", format!("Cannot infer type arguments for variant '{}' of enum {}", name, edef.name), Some(span.clone()))
+            .with_hint(format!("Provide a type annotation or return type for {}<...>.", edef.name)))
+    }
+
+    fn check_variant_call(&mut self, name: &str, args: &[&Expr], span: &SourceSpan, expected: Option<&FlowType>) -> Result<FlowType, FlowError> {
+        let vi = self.variant_infos[name].clone();
+        let edef = self.enum_defs[&vi.enum_name].clone();
+        let Some(payload_pat) = vi.payload_type else {
+            return Err(FlowError::new("TypeError", "T003", format!("Nullary variant '{}' takes no arguments", name), Some(span.clone())));
+        };
+        if args.len() != 1 {
+            return Err(FlowError::new("TypeError", "T003", format!("Variant '{}' expects 1 argument, got {}", name, args.len()), Some(span.clone())));
+        }
+        let mut mapping = HashMap::new();
+        if let Some(FlowType::Enum { name: ename, type_args }) = expected {
+            if ename == &edef.name {
+                for (tp, ta) in edef.type_params.iter().zip(type_args.iter()) {
+                    if !ta.has_unresolved_var() {
+                        mapping.insert(tp.clone(), ta.clone());
+                    }
+                }
+            }
+        }
+        let p_exp = payload_pat.substitute(&mapping);
+        let arg_ty = self.check_expr(args[0], Some(&p_exp))?;
+        match_type_vars(&payload_pat, &arg_ty, &mut mapping, args[0].span())?;
+        let mut resolved = Vec::new();
+        for tp in &edef.type_params {
+            let Some(t) = mapping.get(tp) else {
+                return Err(FlowError::new("TypeError", "T012", format!("Cannot infer full {}<{}> type for '{}(...)'", edef.name, edef.type_params.join(", "), name), Some(span.clone()))
+                    .with_hint(format!("Provide a {}<...> type annotation or return type.", edef.name)));
+            };
+            resolved.push(t.clone());
+        }
+        Ok(FlowType::Enum { name: edef.name, type_args: resolved })
+    }
+
+    fn check_call(&mut self, callee: &Expr, args: &[&Expr], span: &SourceSpan, expected: Option<&FlowType>) -> Result<FlowType, FlowError> {
+        if let Expr::Ident { name, .. } = callee {
+            if self.env.lookup(name).is_none() {
+                if self.variant_infos.contains_key(name) {
+                    return self.check_variant_call(name, args, span, expected);
+                }
+                if self.enabled_builtins.contains(name) {
+                    return self.check_builtin_call(name, args, span, expected);
+                }
+                if let Some(mod_name) = std_module_for_builtin(name) {
+                    return Err(FlowError::new("TypeError", "T007", format!("Builtin '{}' requires importing {:?}", name, mod_name), Some(callee.span().clone()))
+                        .with_hint(format!("Add `import \"{}\"` at the top of your file.", mod_name)));
+                }
+            }
+        }
+        if let Expr::Lambda { params, ret_type, body, span: lspan } = callee {
+            if params.len() != args.len() {
+                return Err(FlowError::new("TypeError", "T003", format!("Expected {} argument(s), got {}", params.len(), args.len()), Some(span.clone())));
+            }
+            let mut arg_types = Vec::new();
+            for a in args {
+                arg_types.push(self.check_expr(a, None)?);
+            }
+            let exp_ret = expected.cloned().unwrap_or_else(|| FlowType::Var("_lam_ret".to_string()));
+            let exp_fn = FlowType::Fn { params: arg_types, ret: Box::new(exp_ret) };
+            let lam_ty = self.check_lambda(params, ret_type.as_ref(), body, Some(&exp_fn), lspan)?;
+            if let FlowType::Fn { ret, .. } = lam_ty {
+                return Ok(*ret);
+            }
+        }
+        let callee_ty = self.check_expr(callee, None)?;
+        let FlowType::Fn { params: ptypes, ret } = callee_ty else {
+            return Err(FlowError::new("TypeError", "T011", format!("Cannot call non-function value of type {}", callee_ty), Some(callee.span().clone())));
+        };
+        if ptypes.len() != args.len() {
+            return Err(FlowError::new("TypeError", "T003", format!("Expected {} argument(s), got {}", ptypes.len(), args.len()), Some(span.clone())));
+        }
+        for (a, exp_pt) in args.iter().zip(ptypes.iter()) {
+            let at = self.check_expr(a, Some(exp_pt))?;
+            if &at != exp_pt {
+                return Err(FlowError::new("TypeError", "T002", format!("Argument type mismatch: expected {}, got {}", exp_pt, at), Some(a.span().clone())));
+            }
+        }
+        if let Expr::Ident { name, .. } = callee {
+            if let Some(fdecl) = self.fn_decls.get(name) {
+                verify_static_call_contracts(fdecl, args, &self.static_env, &self.range_env, span)?;
+            }
+        }
+        Ok(*ret)
+    }
+
+    fn check_builtin_call(&mut self, name: &str, args: &[&Expr], span: &SourceSpan, expected: Option<&FlowType>) -> Result<FlowType, FlowError> {
+        let sig = builtin_sig(name).unwrap();
+        if sig.params.len() != args.len() {
+            return Err(FlowError::new("TypeError", "T003", format!("Builtin '{}' expects {} argument(s), got {}", name, sig.params.len(), args.len()), Some(span.clone())));
+        }
+        let mut mapping = HashMap::new();
+        if let Some(exp) = expected {
+            if !exp.has_unresolved_var() && matches!((&sig.ret, exp), (FlowType::Map(_), FlowType::Map(_)) | (FlowType::List(_), FlowType::List(_))) {
+                let _ = match_type_vars(&sig.ret, exp, &mut mapping, span);
+            }
+        }
+        for (arg, pat) in args.iter().zip(sig.params.iter()) {
+            let exp_arg = pat.substitute(&mapping);
+            let at = self.check_expr(arg, Some(&exp_arg))?;
+            match_type_vars(pat, &at, &mut mapping, arg.span())?;
+        }
+        let _ = is_core_builtin;
+        let out = sig.ret.substitute(&mapping);
+        if out.has_unresolved_var() {
+            return Err(FlowError::new(
+                "TypeError",
+                "T012",
+                format!("Cannot infer type argument(s) for '{}'; add a type annotation", name),
+                Some(span.clone()),
+            ));
+        }
+        Ok(out)
+    }
+
+    fn check_record_lit(&mut self, type_name: &str, fields: &[RecordFieldInit], span: &SourceSpan) -> Result<FlowType, FlowError> {
+        if !self.record_types.contains(type_name) {
+            return Err(FlowError::new("TypeError", "T001", format!("Unknown record type {:?}", type_name), Some(span.clone())));
+        }
+        let fmap = self.record_fields[type_name].clone();
+        let mut seen = HashSet::new();
+        for f in fields {
+            if !seen.insert(f.name.clone()) {
+                return Err(FlowError::new("TypeError", "T004", format!("Duplicate field {:?} in '{}' literal", f.name, type_name), Some(f.span.clone())));
+            }
+            let Some(expected_ty) = fmap.get(&f.name) else {
+                return Err(FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", type_name, f.name), Some(f.span.clone())));
+            };
+            let vt = self.check_expr(&f.value, Some(expected_ty))?;
+            if &vt != expected_ty {
+                return Err(FlowError::new("TypeError", "T002", format!("Field '{}' expects {}, got {}", f.name, expected_ty, vt), Some(f.value.span().clone())));
+            }
+        }
+        let missing: Vec<&String> = fmap.keys().filter(|k| !seen.contains(*k)).collect();
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+            return Err(FlowError::new("TypeError", "T016", format!("Missing field(s) {} in '{}' literal", names.join(", "), type_name), Some(span.clone())));
+        }
+        Ok(FlowType::Record(type_name.to_string()))
+    }
+
+    fn is_unconditional_pat(&self, pat: &Pattern, subj_ty: &FlowType) -> bool {
+        match pat {
+            Pattern::Wildcard { .. } => true,
+            Pattern::Ident { name, .. } => {
+                if let FlowType::Enum { name: ename, .. } = subj_ty {
+                    if let Some(edef) = self.enum_defs.get(ename) {
+                        if edef.variant_map.contains_key(name) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn check_match(&mut self, subject: &Expr, arms: &[MatchArm], expected: Option<&FlowType>, span: &SourceSpan) -> Result<FlowType, FlowError> {
+        let subj_ty = self.check_expr(subject, None)?;
+        let mut arm_ty: Option<FlowType> = expected.filter(|t| !t.has_unresolved_var()).cloned();
+        let mut has_catchall = false;
+        let mut bool_cov = HashSet::new();
+        let mut cov_variants = HashSet::new();
+        let mut nested_variants: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut nested_bools: HashMap<String, HashSet<bool>> = HashMap::new();
+
+        for arm in arms {
+            self.env.push();
+            let (cv, is_catch) = self.check_pattern(&arm.pattern, &subj_ty)?;
+            if is_catch {
+                has_catchall = true;
+            } else if let Some(v) = cv {
+                cov_variants.insert(v);
+            } else if let Pattern::Literal { value: LiteralValue::Bool(b), .. } = &arm.pattern {
+                bool_cov.insert(*b);
+            } else if let (Pattern::Variant { name: vname, inner: Some(inner_pat), .. }, FlowType::Enum { name: ename, type_args }) = (&arm.pattern, &subj_ty) {
+                let edef = &self.enum_defs[ename];
+                let vi = &edef.variant_map[vname];
+                if let Some(pt) = &vi.payload_type {
+                    let map: HashMap<String, FlowType> = edef.type_params.iter().cloned().zip(type_args.iter().cloned()).collect();
+                    let inner_ty = pt.substitute(&map);
+                    match (inner_pat.as_ref(), &inner_ty) {
+                        (Pattern::Literal { value: LiteralValue::Bool(b), .. }, FlowType::Bool) => {
+                            let set = nested_bools.entry(vname.clone()).or_default();
+                            set.insert(*b);
+                            if set.len() == 2 {
+                                cov_variants.insert(vname.clone());
+                            }
+                        }
+                        (ip, FlowType::Enum { name: iname, type_args: iargs }) => {
+                            let iedef = &self.enum_defs[iname];
+                            let mut ivn = None;
+                            if let Pattern::Variant { name: ivname, inner: Some(ii), .. } = ip {
+                                if let Some(ivi) = iedef.variant_map.get(ivname) {
+                                    if let Some(ipt) = &ivi.payload_type {
+                                        let imap: HashMap<String, FlowType> = iedef.type_params.iter().cloned().zip(iargs.iter().cloned()).collect();
+                                        if self.is_unconditional_pat(ii, &ipt.substitute(&imap)) {
+                                            ivn = Some(ivname.clone());
+                                        }
+                                    }
+                                }
+                            } else if let Pattern::Ident { name: ivname, .. } = ip {
+                                if iedef.variant_map.contains_key(ivname) {
+                                    ivn = Some(ivname.clone());
+                                }
+                            }
+                            if let Some(name_ok) = ivn {
+                                let set = nested_variants.entry(vname.clone()).or_default();
+                                set.insert(name_ok);
+                                if iedef.variants.iter().all(|v| set.contains(&v.name)) {
+                                    cov_variants.insert(vname.clone());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let bt = match &arm.body {
+                ArmBody::Block(b) => self.check_block(b, arm_ty.as_ref()),
+                ArmBody::Expr(e) => self.check_expr(e, arm_ty.as_ref()),
+            };
+            self.env.pop();
+            let bt = bt?;
+            if let Some(at) = &arm_ty {
+                if &bt != at {
+                    return Err(FlowError::new("TypeError", "T002", format!("Match arms must return the same type: expected {}, got {}", at, bt), Some(arm.body.span().clone())));
+                }
+            } else {
+                arm_ty = Some(bt);
+            }
+        }
+
+        if !has_catchall {
+            if subj_ty == FlowType::Bool && bool_cov.len() == 2 {
+                // ok
+            } else if let FlowType::Enum { name: ename, .. } = &subj_ty {
+                let edef = &self.enum_defs[ename];
+                let missing: Vec<&str> = edef.variants.iter().filter(|v| !cov_variants.contains(&v.name)).map(|v| v.name.as_str()).collect();
+                if !missing.is_empty() {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T014",
+                        format!("Non-exhaustive match on type {}; missing variants: {}", subj_ty, missing.join(", ")),
+                        Some(span.clone()),
+                    )
+                    .with_hint("Cover all variants or add a '_' wildcard arm."));
+                }
+            } else {
+                return Err(FlowError::new("TypeError", "T014", format!("Non-exhaustive match on type {}", subj_ty), Some(span.clone()))
+                    .with_hint("Cover all cases or add a '_' wildcard arm."));
+            }
+        }
+        Ok(arm_ty.unwrap_or(FlowType::Unit))
+    }
+
+    fn check_pattern(&mut self, pat: &Pattern, subj_ty: &FlowType) -> Result<(Option<String>, bool), FlowError> {
+        match pat {
+            Pattern::Wildcard { .. } => Ok((None, true)),
+            Pattern::Ident { name, span } => {
+                if let FlowType::Enum { name: ename, .. } = subj_ty {
+                    if let Some(vi) = self.enum_defs[ename].variant_map.get(name) {
+                        if vi.payload_type.is_some() {
+                            return Err(FlowError::new("TypeError", "T003", format!("Variant '{}' requires a payload pattern like '{}(x)'", name, name), Some(span.clone())));
+                        }
+                        return Ok((Some(vi.name.clone()), false));
+                    }
+                }
+                self.env.define(name, subj_ty.clone());
+                Ok((None, true))
+            }
+            Pattern::Literal { value, span } => {
+                let lt = match value {
+                    LiteralValue::Bool(_) => FlowType::Bool,
+                    LiteralValue::Int(_) => FlowType::Int,
+                    LiteralValue::Float(_) => FlowType::Float,
+                    LiteralValue::Str(_) => FlowType::Str,
+                };
+                if &lt != subj_ty {
+                    return Err(FlowError::new("TypeError", "T002", format!("Pattern of type {} cannot match subject of type {}", lt, subj_ty), Some(span.clone())));
+                }
+                Ok((None, false))
+            }
+            Pattern::Variant { name, inner, span } => {
+                let FlowType::Enum { name: ename, type_args } = subj_ty else {
+                    return Err(FlowError::new("TypeError", "T002", format!("Variant pattern '{}(...)' requires an enum type, got {}", name, subj_ty), Some(span.clone())));
+                };
+                let edef = self.enum_defs[ename].clone();
+                let Some(vi) = edef.variant_map.get(name) else {
+                    return Err(FlowError::new("TypeError", "T018", format!("Enum '{}' has no variant '{}'", ename, name), Some(span.clone())));
+                };
+                let Some(pt) = &vi.payload_type else {
+                    return Err(FlowError::new("TypeError", "T003", format!("Nullary variant '{}' cannot have a payload pattern", name), Some(span.clone())));
+                };
+                let map: HashMap<String, FlowType> = edef.type_params.iter().cloned().zip(type_args.iter().cloned()).collect();
+                let inner_ty = pt.substitute(&map);
+                let inner_pat = inner.as_ref().unwrap();
+                self.check_pattern(inner_pat, &inner_ty)?;
+                let cov = if self.is_unconditional_pat(inner_pat, &inner_ty) {
+                    Some(vi.name.clone())
+                } else {
+                    None
+                };
+                Ok((cov, false))
+            }
+        }
+    }
+}

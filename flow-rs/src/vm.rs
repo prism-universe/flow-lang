@@ -1,0 +1,655 @@
+//! High-speed flat-stack bytecode VM for Flow v0.5 (zero-clone Copy opcodes, dense records, fuel limit).
+
+use std::io::Write;
+use std::rc::Rc;
+
+use crate::bytecode::{CodeObject, Constant, OpCode};
+use crate::capabilities::CapabilityPolicy;
+use crate::compiler::CompiledModule;
+use crate::error::{FlowError, SourceSpan};
+use crate::interop::{call_extern, ExternAdapterSpec};
+use crate::stdlib::call_builtin;
+
+#[derive(Debug, Clone)]
+pub struct Closure {
+    pub code: Rc<CodeObject>,
+    pub upvalues: Vec<Value>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Value {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    Unit,
+    List(Vec<Value>),
+    Map(std::collections::BTreeMap<String, Value>),
+    Record {
+        type_id: u32,
+        type_name: Rc<str>,
+        field_names: Rc<[String]>,
+        fields: Vec<Value>,
+    },
+    Variant {
+        type_id: u16,
+        tag: u16,
+        tag_name: Rc<str>,
+        payload: Box<Value>,
+    },
+    Closure(Rc<Closure>),
+    Builtin(String),
+    Extern(ExternAdapterSpec),
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Int(a), Value::Int(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Unit, Value::Unit) => true,
+            (Value::List(a), Value::List(b)) => a == b,
+            (Value::Map(a), Value::Map(b)) => a == b,
+            (Value::Record { type_id: t1, fields: f1, .. }, Value::Record { type_id: t2, fields: f2, .. }) => {
+                t1 == t2 && f1 == f2
+            }
+            (
+                Value::Variant { type_id: t1, tag: g1, payload: p1, .. },
+                Value::Variant { type_id: t2, tag: g2, payload: p2, .. },
+            ) => t1 == t2 && g1 == g2 && p1 == p2,
+            _ => false,
+        }
+    }
+}
+
+#[allow(dead_code)]
+impl Value {
+    pub fn ok(v: Value) -> Self {
+        Value::Variant {
+            type_id: 0, // Result is always enum id 0 (alphabetically before user enums? Set dynamically? Use helper tag!)
+            tag: 0,
+            tag_name: Rc::from("Ok"),
+            payload: Box::new(v),
+        }
+    }
+
+    pub fn err(msg: impl Into<String>) -> Self {
+        Value::Variant {
+            type_id: 0,
+            tag: 1,
+            tag_name: Rc::from("Err"),
+            payload: Box::new(Value::Str(msg.into())),
+        }
+    }
+
+    pub fn format_flow(&self) -> String {
+        match self {
+            Value::Unit => "()".to_string(),
+            Value::Bool(b) => if *b { "true" } else { "false" }.to_string(),
+            Value::Int(i) => i.to_string(),
+            Value::Float(f) => {
+                if f.fract() == 0.0 && f.is_finite() {
+                    format!("{:.1}", f)
+                } else {
+                    f.to_string()
+                }
+            }
+            Value::Str(s) => s.clone(),
+            Value::List(xs) => {
+                let parts: Vec<String> = xs.iter().map(|v| v.format_flow()).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            Value::Map(m) => {
+                let parts: Vec<String> = m.iter().map(|(k, v)| format!("{:?}: {}", k, v.format_flow())).collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+            Value::Record { type_name, field_names, fields, .. } => {
+                let parts: Vec<String> = field_names
+                    .iter()
+                    .zip(fields.iter())
+                    .map(|(k, v)| format!("{}: {}", k, v.format_flow()))
+                    .collect();
+                format!("{} {{ {} }}", type_name, parts.join(", "))
+            }
+            Value::Variant { tag_name, payload, .. } => {
+                if matches!(payload.as_ref(), Value::Unit) {
+                    tag_name.to_string()
+                } else {
+                    format!("{}({})", tag_name, payload.format_flow())
+                }
+            }
+            Value::Closure(c) => format!("<fn {}>", c.code.name),
+            Value::Builtin(n) => format!("<builtin {}>", n),
+            Value::Extern(e) => format!("<extern {}>", e.name),
+        }
+    }
+}
+
+struct CallFrame {
+    closure: Rc<Closure>,
+    base: usize, // index into flat VM stack where local slot 0 lives
+    ip: usize,
+    call_span: Option<SourceSpan>,
+    has_callee_slot: bool, // true when called via OpCode::Call (stack[base - 1] holds callee slot)
+}
+
+pub struct FlowVM<'a> {
+    pub stack: Vec<Value>,
+    frames: Vec<CallFrame>,
+    globals: Vec<Value>,
+    pub policy: CapabilityPolicy,
+    pub max_call_depth: usize,
+    pub max_reentry_depth: usize,
+    reentry_depth: usize,
+    pub remaining_steps: u64,
+    pub result_type_id: u16,
+    pub extern_specs: std::collections::HashMap<String, ExternAdapterSpec>,
+    pub stdout: &'a mut dyn Write,
+}
+
+impl<'a> FlowVM<'a> {
+    pub fn new(policy: CapabilityPolicy, stdout: &'a mut dyn Write) -> Self {
+        Self {
+            stack: Vec::with_capacity(256),
+            frames: Vec::with_capacity(64),
+            globals: Vec::new(),
+            policy,
+            max_call_depth: 1000,
+            max_reentry_depth: 120,
+            reentry_depth: 0,
+            remaining_steps: u64::MAX,
+            result_type_id: 0,
+            extern_specs: std::collections::HashMap::new(),
+            stdout,
+        }
+    }
+
+    pub fn set_max_steps(&mut self, steps: u64) {
+        self.remaining_steps = steps;
+    }
+
+    #[inline]
+    pub fn make_ok(&self, v: Value) -> Value {
+        Value::Variant {
+            type_id: self.result_type_id,
+            tag: 0,
+            tag_name: Rc::from("Ok"),
+            payload: Box::new(v),
+        }
+    }
+
+    #[inline]
+    pub fn make_err(&self, msg: impl Into<String>) -> Value {
+        Value::Variant {
+            type_id: self.result_type_id,
+            tag: 1,
+            tag_name: Rc::from("Err"),
+            payload: Box::new(Value::Str(msg.into())),
+        }
+    }
+
+    pub fn run(&mut self, module: &CompiledModule) -> Result<Value, FlowError> {
+        self.stack.clear();
+        self.frames.clear();
+        self.reentry_depth = 0;
+        self.globals = vec![Value::Unit; module.global_names.len()];
+        for (name, slot) in &module.builtin_slots {
+            self.globals[*slot] = Value::Builtin(name.clone());
+        }
+        for (name, slot) in &module.extern_slots {
+            if let Some(spec) = self.extern_specs.get(name) {
+                self.globals[*slot] = Value::Extern(spec.clone());
+            }
+        }
+        let main = Rc::new(Closure {
+            code: module.main_code.clone(),
+            upvalues: Vec::new(),
+        });
+        let local_count = main.code.local_count;
+        self.stack.resize(local_count, Value::Unit);
+        self.frames.push(CallFrame {
+            closure: main,
+            base: 0,
+            ip: 0,
+            call_span: None,
+            has_callee_slot: false,
+        });
+        self.dispatch(0)
+    }
+
+    pub fn call_value(&mut self, callee: Value, args: Vec<Value>, span: &SourceSpan) -> Result<Value, FlowError> {
+        match callee {
+            Value::Builtin(name) => call_builtin(self, &name, args, span),
+            Value::Closure(cl) => {
+                if self.reentry_depth >= self.max_reentry_depth {
+                    return Err(FlowError::new(
+                        "RuntimeError",
+                        "R005",
+                        format!("Maximum callback re-entry depth ({}) exceeded", self.max_reentry_depth),
+                        Some(span.clone()),
+                    )
+                    .with_hint("Avoid deeply recursive calls nested inside map/filter/reduce."));
+                }
+                if self.frames.len() >= self.max_call_depth {
+                    return Err(FlowError::new(
+                        "RuntimeError",
+                        "R005",
+                        format!("Maximum call stack depth ({}) exceeded", self.max_call_depth),
+                        Some(span.clone()),
+                    ));
+                }
+                self.reentry_depth += 1;
+                let base_depth = self.frames.len();
+                let base = self.stack.len();
+                let local_count = cl.code.local_count;
+                self.stack.extend(args);
+                if self.stack.len() < base + local_count {
+                    self.stack.resize(base + local_count, Value::Unit);
+                }
+                self.frames.push(CallFrame {
+                    closure: cl,
+                    base,
+                    ip: 0,
+                    call_span: Some(span.clone()),
+                    has_callee_slot: false,
+                });
+                let res = self.dispatch(base_depth);
+                self.reentry_depth -= 1;
+                res
+            }
+            _ => Err(FlowError::new("RuntimeError", "R999", "Attempted to call non-function value", Some(span.clone()))),
+        }
+    }
+
+    fn dispatch(&mut self, target_depth: usize) -> Result<Value, FlowError> {
+        while self.frames.len() > target_depth {
+            let frame_idx = self.frames.len() - 1;
+            let base = self.frames[frame_idx].base;
+            let ip = self.frames[frame_idx].ip;
+            self.frames[frame_idx].ip = ip + 1;
+
+            if self.remaining_steps == 0 {
+                let span = self.frames[frame_idx].closure.code.spans[ip].clone();
+                return Err(FlowError::new(
+                    "RuntimeError",
+                    "R007",
+                    "Execution budget exceeded (--max-steps)",
+                    Some(span),
+                )
+                .with_hint("Increase --max-steps or check for an infinite loop."));
+            }
+            self.remaining_steps -= 1;
+
+            let op = self.frames[frame_idx].closure.code.ops[ip]; // Copy — zero allocation!
+
+            match op {
+                OpCode::LoadLocal(s) => {
+                    let v = self.stack[base + s as usize].clone();
+                    self.stack.push(v);
+                }
+                OpCode::StoreLocal(s) => {
+                    let v = self.stack.pop().unwrap();
+                    self.stack[base + s as usize] = v;
+                }
+                OpCode::LoadConst(ci) => {
+                    let v = match &self.frames[frame_idx].closure.code.constants[ci as usize] {
+                        Constant::Int(i) => Value::Int(*i),
+                        Constant::Float(f) => Value::Float(*f),
+                        Constant::Str(s) => Value::Str(s.clone()),
+                        Constant::Bool(b) => Value::Bool(*b),
+                        Constant::Code(_) => unreachable!(),
+                    };
+                    self.stack.push(v);
+                }
+                OpCode::LoadGlobal(s) => {
+                    self.stack.push(self.globals[s as usize].clone());
+                }
+                OpCode::StoreGlobal(s) => {
+                    let v = self.stack.pop().unwrap();
+                    self.globals[s as usize] = v;
+                }
+                OpCode::LoadUpvalue(i) => {
+                    let v = self.frames[frame_idx].closure.upvalues[i as usize].clone();
+                    self.stack.push(v);
+                }
+                OpCode::LoadUnit => self.stack.push(Value::Unit),
+                OpCode::Pop => {
+                    self.stack.pop();
+                }
+                OpCode::Add => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => Value::Int(x + y),
+                        (Value::Float(x), Value::Float(y)) => Value::Float(x + y),
+                        (Value::Str(x), Value::Str(y)) => Value::Str(format!("{}{}", x, y)),
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(res);
+                }
+                OpCode::Sub => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => Value::Int(x - y),
+                        (Value::Float(x), Value::Float(y)) => Value::Float(x - y),
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(res);
+                }
+                OpCode::Mul => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    let res = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => Value::Int(x * y),
+                        (Value::Float(x), Value::Float(y)) => Value::Float(x * y),
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(res);
+                }
+                OpCode::Div => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    match (a, b) {
+                        (Value::Int(_), Value::Int(0)) => {
+                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            return Err(FlowError::new("RuntimeError", "R001", "Division by zero", Some(sp)));
+                        }
+                        (Value::Float(_), Value::Float(y)) if y == 0.0 => {
+                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            return Err(FlowError::new("RuntimeError", "R001", "Division by zero", Some(sp)));
+                        }
+                        (Value::Int(x), Value::Int(y)) => self.stack.push(Value::Int(x.div_euclid(y))),
+                        (Value::Float(x), Value::Float(y)) => self.stack.push(Value::Float(x / y)),
+                        _ => unreachable!(),
+                    }
+                }
+                OpCode::Mod => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    match (a, b) {
+                        (Value::Int(_), Value::Int(0)) => {
+                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            return Err(FlowError::new("RuntimeError", "R001", "Modulo by zero", Some(sp)));
+                        }
+                        (Value::Int(x), Value::Int(y)) => self.stack.push(Value::Int(x.rem_euclid(y))),
+                        _ => unreachable!(),
+                    }
+                }
+                OpCode::Neg => {
+                    let v = match self.stack.pop().unwrap() {
+                        Value::Int(i) => Value::Int(-i),
+                        Value::Float(f) => Value::Float(-f),
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(v);
+                }
+                OpCode::Not => {
+                    let Value::Bool(b) = self.stack.pop().unwrap() else { unreachable!() };
+                    self.stack.push(Value::Bool(!b));
+                }
+                OpCode::Eq => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    self.stack.push(Value::Bool(a == b));
+                }
+                OpCode::Neq => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    self.stack.push(Value::Bool(a != b));
+                }
+                OpCode::Lt => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    let ok = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x < y,
+                        (Value::Float(x), Value::Float(y)) => x < y,
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(Value::Bool(ok));
+                }
+                OpCode::Lte => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    let ok = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x <= y,
+                        (Value::Float(x), Value::Float(y)) => x <= y,
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(Value::Bool(ok));
+                }
+                OpCode::Gt => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    let ok = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x > y,
+                        (Value::Float(x), Value::Float(y)) => x > y,
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(Value::Bool(ok));
+                }
+                OpCode::Gte => {
+                    let b = self.stack.pop().unwrap();
+                    let a = self.stack.pop().unwrap();
+                    let ok = match (a, b) {
+                        (Value::Int(x), Value::Int(y)) => x >= y,
+                        (Value::Float(x), Value::Float(y)) => x >= y,
+                        _ => unreachable!(),
+                    };
+                    self.stack.push(Value::Bool(ok));
+                }
+                OpCode::Jump(t) => self.frames[frame_idx].ip = t as usize,
+                OpCode::JumpIfFalse(t) => {
+                    if let Value::Bool(false) = self.stack.pop().unwrap() {
+                        self.frames[frame_idx].ip = t as usize;
+                    }
+                }
+                OpCode::JumpIfTrue(t) => {
+                    if let Value::Bool(true) = self.stack.pop().unwrap() {
+                        self.frames[frame_idx].ip = t as usize;
+                    }
+                }
+                OpCode::Call(argc_u16) => {
+                    let argc = argc_u16 as usize;
+                    let arg_start = self.stack.len() - argc;
+                    let callee_idx = arg_start - 1;
+                    match &self.stack[callee_idx] {
+                        Value::Closure(cl) => {
+                            if self.frames.len() >= self.max_call_depth {
+                                let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                                return Err(FlowError::new(
+                                    "RuntimeError",
+                                    "R005",
+                                    format!("Maximum call stack depth ({}) exceeded", self.max_call_depth),
+                                    Some(sp),
+                                )
+                                .with_hint("Check for infinite recursion."));
+                            }
+                            let cl = cl.clone();
+                            let local_count = cl.code.local_count;
+                            if self.stack.len() < arg_start + local_count {
+                                self.stack.resize(arg_start + local_count, Value::Unit);
+                            }
+                            let call_span = if cl.code.contracts.is_empty() {
+                                None
+                            } else {
+                                Some(self.frames[frame_idx].closure.code.spans[ip].clone())
+                            };
+                            self.frames.push(CallFrame {
+                                closure: cl,
+                                base: arg_start,
+                                ip: 0,
+                                call_span,
+                                has_callee_slot: true,
+                            });
+                        }
+                        Value::Builtin(_) => {
+                            let args = self.stack.split_off(arg_start);
+                            let Value::Builtin(name) = self.stack.pop().unwrap() else { unreachable!() };
+                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            let val = call_builtin(self, &name, args, &sp)?;
+                            self.stack.push(val);
+                        }
+                        Value::Extern(_) => {
+                            let args = self.stack.split_off(arg_start);
+                            let Value::Extern(spec) = self.stack.pop().unwrap() else { unreachable!() };
+                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            let val = call_extern(&spec, &args, &self.policy, self.result_type_id, &sp)?;
+                            self.stack.push(val);
+                        }
+                        _ => {
+                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            return Err(FlowError::new("RuntimeError", "R999", "Attempted to call non-function value", Some(sp)));
+                        }
+                    }
+                }
+                OpCode::Return => {
+                    let res = self.stack.pop().unwrap();
+                    let popped = self.frames.pop().unwrap();
+                    let cut = if popped.has_callee_slot { popped.base - 1 } else { popped.base };
+                    self.stack.truncate(cut);
+                    if self.frames.len() == target_depth {
+                        return Ok(res);
+                    }
+                    self.stack.push(res);
+                }
+                OpCode::MakeClosure(ci) => {
+                    let sub_code = match &self.frames[frame_idx].closure.code.constants[ci as usize] {
+                        Constant::Code(c) => c.clone(),
+                        _ => unreachable!(),
+                    };
+                    let uvs = sub_code
+                        .upvalues
+                        .iter()
+                        .map(|u| {
+                            if u.is_local {
+                                self.stack[base + u.index].clone()
+                            } else {
+                                self.frames[frame_idx].closure.upvalues[u.index].clone()
+                            }
+                        })
+                        .collect();
+                    self.stack.push(Value::Closure(Rc::new(Closure { code: sub_code, upvalues: uvs })));
+                }
+                OpCode::BuildList(n) => {
+                    let start = self.stack.len() - n as usize;
+                    let elems = self.stack.split_off(start);
+                    self.stack.push(Value::List(elems));
+                }
+                OpCode::IndexList => {
+                    let Value::Int(idx) = self.stack.pop().unwrap() else { unreachable!() };
+                    let Value::List(xs) = self.stack.pop().unwrap() else { unreachable!() };
+                    if idx < 0 || (idx as usize) >= xs.len() {
+                        let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                        return Err(FlowError::new(
+                            "RuntimeError",
+                            "R002",
+                            format!("List index {} out of bounds for length {}", idx, xs.len()),
+                            Some(sp),
+                        ));
+                    }
+                    self.stack.push(xs[idx as usize].clone());
+                }
+                OpCode::BuildRecord(rm_idx) => {
+                    let meta = &self.frames[frame_idx].closure.code.records[rm_idx as usize];
+                    let type_id = meta.type_id;
+                    let type_name: Rc<str> = Rc::from(meta.type_name.as_str());
+                    let field_names: Rc<[String]> = Rc::from(meta.field_names.as_slice());
+                    let n = meta.field_order.len();
+                    let mut fields = vec![Value::Unit; n];
+                    for pos in (0..n).rev() {
+                        let val = self.stack.pop().unwrap();
+                        let target_idx = meta.field_order[pos] as usize;
+                        fields[target_idx] = val;
+                    }
+                    self.stack.push(Value::Record { type_id, type_name, field_names, fields });
+                }
+                OpCode::GetField(fidx) => {
+                    let Value::Record { fields, .. } = self.stack.pop().unwrap() else { unreachable!() };
+                    self.stack.push(fields[fidx as usize].clone());
+                }
+                OpCode::MakeVariant(vm_idx) => {
+                    let meta = &self.frames[frame_idx].closure.code.variants[vm_idx as usize];
+                    let (type_id, tag, has_payload) = (meta.type_id, meta.tag, meta.has_payload);
+                    let tag_name: Rc<str> = Rc::from(meta.tag_name.as_str());
+                    let payload = if has_payload { self.stack.pop().unwrap() } else { Value::Unit };
+                    self.stack.push(Value::Variant { type_id, tag, tag_name, payload: Box::new(payload) });
+                }
+                OpCode::CheckTag(type_id, tag) => {
+                    let v = self.stack.pop().unwrap();
+                    let matched = matches!(v, Value::Variant { type_id: tid, tag: t, .. } if tid == type_id && t == tag);
+                    self.stack.push(Value::Bool(matched));
+                }
+                OpCode::UnwrapPayload => {
+                    let Value::Variant { payload, .. } = self.stack.pop().unwrap() else { unreachable!() };
+                    self.stack.push(*payload);
+                }
+                OpCode::TryUnwrap => {
+                    let res = self.stack.pop().unwrap();
+                    let is_ok = matches!(&res, Value::Variant { tag: 0, .. });
+                    if is_ok {
+                        let Value::Variant { payload, .. } = res else { unreachable!() };
+                        self.stack.push(*payload);
+                    } else {
+                        let local_end = base + self.frames[frame_idx].closure.code.local_count;
+                        self.stack.truncate(local_end);
+                        let eip = self.frames[frame_idx].closure.code.ensure_ip;
+                        let rslot = self.frames[frame_idx].closure.code.result_slot;
+                        if let (Some(e), Some(rs)) = (eip, rslot) {
+                            self.stack[base + rs] = res;
+                            self.frames[frame_idx].ip = e;
+                        } else {
+                            let popped = self.frames.pop().unwrap();
+                            let cut = if popped.has_callee_slot { popped.base - 1 } else { popped.base };
+                            self.stack.truncate(cut);
+                            if self.frames.len() == target_depth {
+                                return Ok(res);
+                            }
+                            self.stack.push(res);
+                        }
+                    }
+                }
+                OpCode::CheckRequire(cm_idx) => {
+                    let Value::Bool(ok) = self.stack.pop().unwrap() else { unreachable!() };
+                    if !ok {
+                        let cm = &self.frames[frame_idx].closure.code.contracts[cm_idx as usize];
+                        let loc = self.frames[frame_idx]
+                            .call_span
+                            .as_ref()
+                            .map(|s| format!("{}:{}:{}", s.file, s.line, s.col))
+                            .unwrap_or_else(|| "unknown".to_string());
+                        return Err(FlowError::new(
+                            "ContractViolation",
+                            "C001",
+                            format!("Precondition failed in '{}' (called at {})", cm.fn_name, loc),
+                            Some(cm.span.clone()),
+                        )
+                        .with_hint("Caller violated a 'require' contract."));
+                    }
+                }
+                OpCode::CheckEnsure(cm_idx) => {
+                    let Value::Bool(ok) = self.stack.pop().unwrap() else { unreachable!() };
+                    if !ok {
+                        let cm = &self.frames[frame_idx].closure.code.contracts[cm_idx as usize];
+                        let res_val = self.frames[frame_idx]
+                            .closure
+                            .code
+                            .result_slot
+                            .map(|rs| self.stack[base + rs].format_flow())
+                            .unwrap_or_else(|| "()".to_string());
+                        return Err(FlowError::new(
+                            "ContractViolation",
+                            "C002",
+                            format!("Postcondition failed in '{}' (result = {})", cm.fn_name, res_val),
+                            Some(cm.span.clone()),
+                        )
+                        .with_hint("Function return value violated an 'ensure' contract."));
+                    }
+                }
+            }
+        }
+        Ok(Value::Unit)
+    }
+}

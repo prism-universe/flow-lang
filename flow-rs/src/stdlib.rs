@@ -1,0 +1,738 @@
+//! Zero-dependency standard library (`std/*`) and builtin signatures for Flow v0.5 (Rust).
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::error::{FlowError, SourceSpan};
+use crate::types::FlowType;
+use crate::vm::{FlowVM, Value};
+
+pub struct BuiltinSig {
+    pub params: Vec<FlowType>,
+    pub ret: FlowType,
+    pub type_params: Vec<&'static str>,
+}
+
+pub const CORE_BUILTIN_NAMES: &[&str] = &[
+    "print", "str", "len", "len_str", "range", "push", "concat", "map", "filter", "reduce", "assert",
+    // v0.3/v0.4 legacy globals
+    "read_file", "write_file", "split", "join", "trim", "starts_with", "contains", "to_int", "to_float",
+    "json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool",
+];
+
+pub const ALL_BUILTIN_NAMES: &[&str] = &[
+    "print", "str", "len", "len_str", "range", "push", "concat", "map", "filter", "reduce", "assert",
+    "read_file", "write_file", "split", "join", "trim", "starts_with", "contains", "to_int", "to_float",
+    "replace", "to_upper", "to_lower",
+    "json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool",
+    "abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round",
+    "sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all",
+    "sha256", "unix_time_ms", "csv_parse", "env_get", "http_get", "http_post",
+    "map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge",
+];
+
+pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
+    match module {
+        "std/fs" => Some(&["read_file", "write_file"]),
+        "std/json" => Some(&["json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool"]),
+        "std/str" => Some(&["split", "join", "trim", "starts_with", "contains", "to_int", "to_float", "replace", "to_upper", "to_lower"]),
+        "std/math" => Some(&["abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round"]),
+        "std/list" => Some(&["sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all"]),
+        "std/map" => Some(&["map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge"]),
+        "std/hash" => Some(&["sha256"]),
+        "std/time" => Some(&["unix_time_ms"]),
+        "std/csv" => Some(&["csv_parse"]),
+        "std/env" => Some(&["env_get"]),
+        "std/http" => Some(&["http_get", "http_post"]),
+        _ => None,
+    }
+}
+
+pub fn std_module_for_builtin(name: &str) -> Option<&'static str> {
+    let mods = [
+        "std/fs", "std/json", "std/str", "std/math", "std/list", "std/map", "std/hash", "std/time", "std/csv", "std/env", "std/http",
+    ];
+    for m in mods {
+        if let Some(ns) = std_module_names(m) {
+            if ns.contains(&name) {
+                return Some(m);
+            }
+        }
+    }
+    None
+}
+
+pub fn is_core_builtin(name: &str) -> bool {
+    CORE_BUILTIN_NAMES.contains(&name)
+}
+
+pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
+    use FlowType::*;
+    let ta = || Var("A".to_string());
+    let tb = || Var("B".to_string());
+    let res = |ok, err| FlowType::result(ok, err);
+    let lst = |el| List(Box::new(el));
+    let s = |params, ret, tps: Vec<&'static str>| BuiltinSig { params, ret, type_params: tps };
+    Some(match name {
+        "print" => s(vec![ta()], Unit, vec!["A"]),
+        "str" => s(vec![ta()], Str, vec!["A"]),
+        "len" => s(vec![lst(ta())], Int, vec!["A"]),
+        "len_str" => s(vec![Str], Int, vec![]),
+        "range" => s(vec![Int, Int], lst(Int), vec![]),
+        "push" => s(vec![lst(ta()), ta()], lst(ta()), vec!["A"]),
+        "concat" => s(vec![lst(ta()), lst(ta())], lst(ta()), vec!["A"]),
+        "map" => s(vec![lst(ta()), Fn { params: vec![ta()], ret: Box::new(tb()) }], lst(tb()), vec!["A", "B"]),
+        "filter" => s(vec![lst(ta()), Fn { params: vec![ta()], ret: Box::new(Bool) }], lst(ta()), vec!["A"]),
+        "reduce" => s(vec![lst(ta()), tb(), Fn { params: vec![tb(), ta()], ret: Box::new(tb()) }], tb(), vec!["A", "B"]),
+        "assert" => s(vec![Bool, Str], Unit, vec![]),
+        // std/fs
+        "read_file" => s(vec![Str], res(Str, Str), vec![]),
+        "write_file" => s(vec![Str, Str], res(Unit, Str), vec![]),
+        // std/str
+        "split" => s(vec![Str, Str], lst(Str), vec![]),
+        "join" => s(vec![lst(Str), Str], Str, vec![]),
+        "trim" => s(vec![Str], Str, vec![]),
+        "starts_with" => s(vec![Str, Str], Bool, vec![]),
+        "contains" => s(vec![Str, Str], Bool, vec![]),
+        "replace" => s(vec![Str, Str, Str], Str, vec![]),
+        "to_upper" => s(vec![Str], Str, vec![]),
+        "to_lower" => s(vec![Str], Str, vec![]),
+        "to_int" => s(vec![Str], res(Int, Str), vec![]),
+        "to_float" => s(vec![Str], res(Float, Str), vec![]),
+        // std/json
+        "json_valid" => s(vec![Str], Bool, vec![]),
+        "json_get_str" => s(vec![Str, Str], res(Str, Str), vec![]),
+        "json_get_int" => s(vec![Str, Str], res(Int, Str), vec![]),
+        "json_get_float" => s(vec![Str, Str], res(Float, Str), vec![]),
+        "json_get_bool" => s(vec![Str, Str], res(Bool, Str), vec![]),
+        // std/math
+        "abs_int" => s(vec![Int], Int, vec![]),
+        "abs_float" => s(vec![Float], Float, vec![]),
+        "min_int" => s(vec![Int, Int], Int, vec![]),
+        "max_int" => s(vec![Int, Int], Int, vec![]),
+        "sqrt" => s(vec![Float], res(Float, Str), vec![]),
+        "pow" => s(vec![Float, Float], Float, vec![]),
+        "floor" => s(vec![Float], Int, vec![]),
+        "ceil" => s(vec![Float], Int, vec![]),
+        "round" => s(vec![Float], Int, vec![]),
+        // std/list
+        "sort_int" => s(vec![lst(Int)], lst(Int), vec![]),
+        "sort_str" => s(vec![lst(Str)], lst(Str), vec![]),
+        "reverse" => s(vec![lst(ta())], lst(ta()), vec!["A"]),
+        "take" => s(vec![lst(ta()), Int], lst(ta()), vec!["A"]),
+        "drop" => s(vec![lst(ta()), Int], lst(ta()), vec!["A"]),
+        "unique_int" => s(vec![lst(Int)], lst(Int), vec![]),
+        "unique_str" => s(vec![lst(Str)], lst(Str), vec![]),
+        "any" => s(vec![lst(ta()), Fn { params: vec![ta()], ret: Box::new(Bool) }], Bool, vec!["A"]),
+        "all" => s(vec![lst(ta()), Fn { params: vec![ta()], ret: Box::new(Bool) }], Bool, vec!["A"]),
+        // std/map (immutable Map<String, V>)
+        "map_new" => s(vec![], Map(Box::new(ta())), vec!["A"]),
+        "map_set" => s(vec![Map(Box::new(ta())), Str, ta()], Map(Box::new(ta())), vec!["A"]),
+        "map_get" => s(vec![Map(Box::new(ta())), Str], res(ta(), Str), vec!["A"]),
+        "map_has" => s(vec![Map(Box::new(ta())), Str], Bool, vec!["A"]),
+        "map_remove" => s(vec![Map(Box::new(ta())), Str], Map(Box::new(ta())), vec!["A"]),
+        "map_keys" => s(vec![Map(Box::new(ta()))], lst(Str), vec!["A"]),
+        "map_len" => s(vec![Map(Box::new(ta()))], Int, vec!["A"]),
+        "map_merge" => s(vec![Map(Box::new(ta())), Map(Box::new(ta()))], Map(Box::new(ta())), vec!["A"]),
+        // std/hash, std/time, std/csv, std/env, std/http
+        "sha256" => s(vec![Str], Str, vec![]),
+        "unix_time_ms" => s(vec![], Int, vec![]),
+        "csv_parse" => s(vec![Str], res(lst(lst(Str)), Str), vec![]),
+        "env_get" => s(vec![Str], res(Str, Str), vec![]),
+        "http_get" => s(vec![Str], res(Str, Str), vec![]),
+        "http_post" => s(vec![Str, Str, Str], res(Str, Str), vec![]),
+        _ => return None,
+    })
+}
+
+pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &SourceSpan) -> Result<Value, FlowError> {
+    match name {
+        "print" => {
+            let _ = writeln!(vm.stdout, "{}", args[0].format_flow());
+            Ok(Value::Unit)
+        }
+        "str" => Ok(Value::Str(args[0].format_flow())),
+        "len" => match &args[0] {
+            Value::List(xs) => Ok(Value::Int(xs.len() as i64)),
+            _ => unreachable!(),
+        },
+        "len_str" => match &args[0] {
+            Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
+            _ => unreachable!(),
+        },
+        "range" => match (&args[0], &args[1]) {
+            (Value::Int(a), Value::Int(b)) => Ok(Value::List((*a..*b).map(Value::Int).collect())),
+            _ => unreachable!(),
+        },
+        "push" => match &args[0] {
+            Value::List(xs) => {
+                let mut out = xs.clone();
+                out.push(args[1].clone());
+                Ok(Value::List(out))
+            }
+            _ => unreachable!(),
+        },
+        "concat" => match (&args[0], &args[1]) {
+            (Value::List(a), Value::List(b)) => {
+                let mut out = a.clone();
+                out.extend(b.iter().cloned());
+                Ok(Value::List(out))
+            }
+            _ => unreachable!(),
+        },
+        "map" => {
+            let Value::List(xs) = args[0].clone() else { unreachable!() };
+            let f = args[1].clone();
+            let mut out = Vec::with_capacity(xs.len());
+            for item in xs {
+                out.push(vm.call_value(f.clone(), vec![item], span)?);
+            }
+            Ok(Value::List(out))
+        }
+        "filter" => {
+            let Value::List(xs) = args[0].clone() else { unreachable!() };
+            let f = args[1].clone();
+            let mut out = Vec::new();
+            for item in xs {
+                if let Value::Bool(true) = vm.call_value(f.clone(), vec![item.clone()], span)? {
+                    out.push(item);
+                }
+            }
+            Ok(Value::List(out))
+        }
+        "reduce" => {
+            let Value::List(xs) = args[0].clone() else { unreachable!() };
+            let mut acc = args[1].clone();
+            let f = args[2].clone();
+            for item in xs {
+                acc = vm.call_value(f.clone(), vec![acc, item], span)?;
+            }
+            Ok(acc)
+        }
+        "any" => {
+            let Value::List(xs) = args[0].clone() else { unreachable!() };
+            let f = args[1].clone();
+            for item in xs {
+                if let Value::Bool(true) = vm.call_value(f.clone(), vec![item], span)? {
+                    return Ok(Value::Bool(true));
+                }
+            }
+            Ok(Value::Bool(false))
+        }
+        "all" => {
+            let Value::List(xs) = args[0].clone() else { unreachable!() };
+            let f = args[1].clone();
+            for item in xs {
+                if let Value::Bool(false) = vm.call_value(f.clone(), vec![item], span)? {
+                    return Ok(Value::Bool(false));
+                }
+            }
+            Ok(Value::Bool(true))
+        }
+        "assert" => {
+            let Value::Bool(ok) = &args[0] else { unreachable!() };
+            let Value::Str(msg) = &args[1] else { unreachable!() };
+            if !*ok {
+                return Err(FlowError::new("AssertionError", "R003", format!("Assertion failed: {}", msg), Some(span.clone())));
+            }
+            Ok(Value::Unit)
+        }
+        "read_file" => {
+            let Value::Str(p) = &args[0] else { unreachable!() };
+            if let Some(msg) = vm.policy.check_read(p) {
+                return Ok(vm.make_err(msg));
+            }
+            match fs::read_to_string(p) {
+                Ok(s) => Ok(vm.make_ok(Value::Str(s))),
+                Err(e) => Ok(vm.make_err(e.to_string())),
+            }
+        }
+        "write_file" => {
+            let (Value::Str(p), Value::Str(content)) = (&args[0], &args[1]) else { unreachable!() };
+            if let Some(msg) = vm.policy.check_write(p) {
+                return Ok(vm.make_err(msg));
+            }
+            let path = Path::new(p);
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            match fs::write(path, content) {
+                Ok(()) => Ok(vm.make_ok(Value::Unit)),
+                Err(e) => Ok(vm.make_err(e.to_string())),
+            }
+        }
+        "split" => {
+            let (Value::Str(s), Value::Str(sep)) = (&args[0], &args[1]) else { unreachable!() };
+            let parts: Vec<Value> = if sep.is_empty() {
+                s.chars().map(|c| Value::Str(c.to_string())).collect()
+            } else {
+                s.split(sep.as_str()).map(|p| Value::Str(p.to_string())).collect()
+            };
+            Ok(Value::List(parts))
+        }
+        "join" => {
+            let (Value::List(xs), Value::Str(sep)) = (&args[0], &args[1]) else { unreachable!() };
+            let parts: Vec<String> = xs.iter().map(|v| match v { Value::Str(s) => s.clone(), _ => v.format_flow() }).collect();
+            Ok(Value::Str(parts.join(sep.as_str())))
+        }
+        "trim" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Str(s.trim().to_string()))
+        }
+        "starts_with" => {
+            let (Value::Str(s), Value::Str(pre)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Bool(s.starts_with(pre.as_str())))
+        }
+        "contains" => {
+            let (Value::Str(s), Value::Str(sub)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Bool(s.contains(sub.as_str())))
+        }
+        "replace" => {
+            let (Value::Str(s), Value::Str(a), Value::Str(b)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(Value::Str(s.replace(a.as_str(), b.as_str())))
+        }
+        "to_upper" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Str(s.to_uppercase()))
+        }
+        "to_lower" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Str(s.to_lowercase()))
+        }
+        "to_int" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            match s.trim().parse::<i64>() {
+                Ok(n) => Ok(vm.make_ok(Value::Int(n))),
+                Err(_) => Ok(vm.make_err(format!("Invalid Int: {:?}", s))),
+            }
+        }
+        "to_float" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            match s.trim().parse::<f64>() {
+                Ok(n) => Ok(vm.make_ok(Value::Float(n))),
+                Err(_) => Ok(vm.make_err(format!("Invalid Float: {:?}", s))),
+            }
+        }
+        "abs_int" => match &args[0] { Value::Int(i) => Ok(Value::Int(i.abs())), _ => unreachable!() },
+        "abs_float" => match &args[0] { Value::Float(f) => Ok(Value::Float(f.abs())), _ => unreachable!() },
+        "min_int" => match (&args[0], &args[1]) { (Value::Int(a), Value::Int(b)) => Ok(Value::Int((*a).min(*b))), _ => unreachable!() },
+        "max_int" => match (&args[0], &args[1]) { (Value::Int(a), Value::Int(b)) => Ok(Value::Int((*a).max(*b))), _ => unreachable!() },
+        "sqrt" => match &args[0] {
+            Value::Float(f) if *f < 0.0 => Ok(vm.make_err("sqrt requires non-negative Float")),
+            Value::Float(f) => Ok(vm.make_ok(Value::Float(f.sqrt()))),
+            _ => unreachable!(),
+        },
+        "pow" => match (&args[0], &args[1]) { (Value::Float(a), Value::Float(b)) => Ok(Value::Float(a.powf(*b))), _ => unreachable!() },
+        "floor" => match &args[0] { Value::Float(f) => Ok(Value::Int(f.floor() as i64)), _ => unreachable!() },
+        "ceil" => match &args[0] { Value::Float(f) => Ok(Value::Int(f.ceil() as i64)), _ => unreachable!() },
+        "round" => match &args[0] { Value::Float(f) => Ok(Value::Int(f.round() as i64)), _ => unreachable!() },
+        "sort_int" => {
+            let Value::List(xs) = &args[0] else { unreachable!() };
+            let mut ints: Vec<i64> = xs.iter().map(|v| match v { Value::Int(i) => *i, _ => unreachable!() }).collect();
+            ints.sort();
+            Ok(Value::List(ints.into_iter().map(Value::Int).collect()))
+        }
+        "sort_str" => {
+            let Value::List(xs) = &args[0] else { unreachable!() };
+            let mut strs: Vec<String> = xs.iter().map(|v| match v { Value::Str(s) => s.clone(), _ => unreachable!() }).collect();
+            strs.sort();
+            Ok(Value::List(strs.into_iter().map(Value::Str).collect()))
+        }
+        "reverse" => {
+            let Value::List(xs) = &args[0] else { unreachable!() };
+            Ok(Value::List(xs.iter().rev().cloned().collect()))
+        }
+        "take" => match (&args[0], &args[1]) {
+            (Value::List(xs), Value::Int(n)) => Ok(Value::List(xs.iter().take((*n).max(0) as usize).cloned().collect())),
+            _ => unreachable!(),
+        },
+        "drop" => match (&args[0], &args[1]) {
+            (Value::List(xs), Value::Int(n)) => Ok(Value::List(xs.iter().skip((*n).max(0) as usize).cloned().collect())),
+            _ => unreachable!(),
+        },
+        "unique_int" => {
+            let Value::List(xs) = &args[0] else { unreachable!() };
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for v in xs {
+                if let Value::Int(i) = v {
+                    if seen.insert(*i) {
+                        out.push(Value::Int(*i));
+                    }
+                }
+            }
+            Ok(Value::List(out))
+        }
+        "unique_str" => {
+            let Value::List(xs) = &args[0] else { unreachable!() };
+            let mut seen = HashSet::new();
+            let mut out = Vec::new();
+            for v in xs {
+                if let Value::Str(s) = v {
+                    if seen.insert(s.clone()) {
+                        out.push(Value::Str(s.clone()));
+                    }
+                }
+            }
+            Ok(Value::List(out))
+        }
+        "map_new" => Ok(Value::Map(std::collections::BTreeMap::new())),
+        "map_set" => {
+            let (Value::Map(m), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            let mut out = m.clone();
+            out.insert(k.clone(), args[2].clone());
+            Ok(Value::Map(out))
+        }
+        "map_get" => {
+            let (Value::Map(m), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match m.get(k) {
+                Some(v) => Ok(vm.make_ok(v.clone())),
+                None => Ok(vm.make_err(format!("Key not found in map: {:?}", k))),
+            }
+        }
+        "map_has" => {
+            let (Value::Map(m), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Bool(m.contains_key(k)))
+        }
+        "map_remove" => {
+            let (Value::Map(m), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            let mut out = m.clone();
+            out.remove(k);
+            Ok(Value::Map(out))
+        }
+        "map_keys" => {
+            let Value::Map(m) = &args[0] else { unreachable!() };
+            Ok(Value::List(m.keys().map(|k| Value::Str(k.clone())).collect()))
+        }
+        "map_len" => {
+            let Value::Map(m) = &args[0] else { unreachable!() };
+            Ok(Value::Int(m.len() as i64))
+        }
+        "map_merge" => {
+            let (Value::Map(a), Value::Map(b)) = (&args[0], &args[1]) else { unreachable!() };
+            let mut out = a.clone();
+            for (k, v) in b {
+                out.insert(k.clone(), v.clone());
+            }
+            Ok(Value::Map(out))
+        }
+        "sha256" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Str(sha256_hex(s.as_bytes())))
+        }
+        "unix_time_ms" => {
+            let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+            Ok(Value::Int(ms))
+        }
+        "csv_parse" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            let mut rows = Vec::new();
+            for line in s.lines() {
+                if line.is_empty() {
+                    continue;
+                }
+                rows.push(Value::List(line.split(',').map(|c| Value::Str(c.to_string())).collect()));
+            }
+            Ok(vm.make_ok(Value::List(rows)))
+        }
+        "env_get" => {
+            let Value::Str(k) = &args[0] else { unreachable!() };
+            if let Some(msg) = vm.policy.check_env(k) {
+                return Ok(vm.make_err(msg));
+            }
+            match std::env::var(k) {
+                Ok(v) => Ok(vm.make_ok(Value::Str(v))),
+                Err(_) => Ok(vm.make_err(format!("Environment variable not set: {:?}", k))),
+            }
+        }
+        "http_get" | "http_post" => {
+            let Value::Str(url) = &args[0] else { unreachable!() };
+            if let Some(msg) = vm.policy.check_net(url) {
+                return Ok(vm.make_err(msg));
+            }
+            Ok(vm.make_err("HTTP client not bundled in pure-std build; use host bridge or future TLS feature"))
+        }
+        "json_valid" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Bool(parse_json(s).is_ok()))
+        }
+        "json_get_str" => {
+            let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match get_json_key(s, k) {
+                Ok(JsonVal::Str(v)) => Ok(vm.make_ok(Value::Str(v))),
+                Ok(_) => Ok(vm.make_err(format!("JSON key {:?} is not a String", k))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "json_get_int" => {
+            let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match get_json_key(s, k) {
+                Ok(JsonVal::Int(v)) => Ok(vm.make_ok(Value::Int(v))),
+                Ok(_) => Ok(vm.make_err(format!("JSON key {:?} is not an Int", k))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "json_get_float" => {
+            let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match get_json_key(s, k) {
+                Ok(JsonVal::Float(v)) => Ok(vm.make_ok(Value::Float(v))),
+                Ok(JsonVal::Int(v)) => Ok(vm.make_ok(Value::Float(v as f64))),
+                Ok(_) => Ok(vm.make_err(format!("JSON key {:?} is not a Float", k))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "json_get_bool" => {
+            let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match get_json_key(s, k) {
+                Ok(JsonVal::Bool(v)) => Ok(vm.make_ok(Value::Bool(v))),
+                Ok(_) => Ok(vm.make_err(format!("JSON key {:?} is not a Bool", k))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        _ => Err(FlowError::new("RuntimeError", "R999", format!("Unknown builtin '{}'", name), Some(span.clone()))),
+    }
+}
+
+// ==================== Minimal Zero-Dep JSON Parser ====================
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+enum JsonVal {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Arr(Vec<JsonVal>),
+    Obj(HashMap<String, JsonVal>),
+}
+
+struct JsonParser {
+    chars: Vec<char>,
+    pos: usize,
+}
+
+impl JsonParser {
+    fn skip_ws(&mut self) {
+        while self.pos < self.chars.len() && matches!(self.chars[self.pos], ' ' | '\t' | '\r' | '\n') {
+            self.pos += 1;
+        }
+    }
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.pos).copied()
+    }
+    fn next(&mut self) -> Option<char> {
+        let c = self.peek()?;
+        self.pos += 1;
+        Some(c)
+    }
+    fn parse_val(&mut self) -> Result<JsonVal, String> {
+        self.skip_ws();
+        match self.peek() {
+            Some('"') => Ok(JsonVal::Str(self.parse_str()?)),
+            Some('{') => self.parse_obj(),
+            Some('[') => self.parse_arr(),
+            Some('t') => self.expect_lit("true", JsonVal::Bool(true)),
+            Some('f') => self.expect_lit("false", JsonVal::Bool(false)),
+            Some('n') => self.expect_lit("null", JsonVal::Null),
+            Some(c) if c == '-' || c.is_ascii_digit() => self.parse_num(),
+            _ => Err("Invalid JSON value".to_string()),
+        }
+    }
+    fn expect_lit(&mut self, lit: &str, val: JsonVal) -> Result<JsonVal, String> {
+        for ch in lit.chars() {
+            if self.next() != Some(ch) {
+                return Err(format!("Expected {}", lit));
+            }
+        }
+        Ok(val)
+    }
+    fn parse_str(&mut self) -> Result<String, String> {
+        self.next();
+        let mut s = String::new();
+        while let Some(c) = self.next() {
+            if c == '"' {
+                return Ok(s);
+            }
+            if c == '\\' {
+                match self.next() {
+                    Some('"') => s.push('"'),
+                    Some('\\') => s.push('\\'),
+                    Some('/') => s.push('/'),
+                    Some('n') => s.push('\n'),
+                    Some('r') => s.push('\r'),
+                    Some('t') => s.push('\t'),
+                    _ => return Err("Invalid escape in JSON string".to_string()),
+                }
+            } else {
+                s.push(c);
+            }
+        }
+        Err("Unterminated JSON string".to_string())
+    }
+    fn parse_num(&mut self) -> Result<JsonVal, String> {
+        let start = self.pos;
+        if self.peek() == Some('-') {
+            self.next();
+        }
+        while self.peek().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+            self.next();
+        }
+        let mut is_float = false;
+        if self.peek() == Some('.') {
+            is_float = true;
+            self.next();
+            while self.peek().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                self.next();
+            }
+        }
+        if matches!(self.peek(), Some('e' | 'E')) {
+            is_float = true;
+            self.next();
+            if matches!(self.peek(), Some('+' | '-')) {
+                self.next();
+            }
+            while self.peek().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                self.next();
+            }
+        }
+        let raw: String = self.chars[start..self.pos].iter().collect();
+        if is_float {
+            raw.parse::<f64>().map(JsonVal::Float).map_err(|_| "Invalid JSON float".to_string())
+        } else {
+            raw.parse::<i64>().map(JsonVal::Int).map_err(|_| "Invalid JSON int".to_string())
+        }
+    }
+    fn parse_arr(&mut self) -> Result<JsonVal, String> {
+        self.next();
+        let mut out = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(']') {
+            self.next();
+            return Ok(JsonVal::Arr(out));
+        }
+        loop {
+            out.push(self.parse_val()?);
+            self.skip_ws();
+            match self.next() {
+                Some(',') => continue,
+                Some(']') => return Ok(JsonVal::Arr(out)),
+                _ => return Err("Expected ',' or ']' in JSON array".to_string()),
+            }
+        }
+    }
+    fn parse_obj(&mut self) -> Result<JsonVal, String> {
+        self.next();
+        let mut map = HashMap::new();
+        self.skip_ws();
+        if self.peek() == Some('}') {
+            self.next();
+            return Ok(JsonVal::Obj(map));
+        }
+        loop {
+            self.skip_ws();
+            if self.peek() != Some('"') {
+                return Err("Expected string key in JSON object".to_string());
+            }
+            let key = self.parse_str()?;
+            self.skip_ws();
+            if self.next() != Some(':') {
+                return Err("Expected ':' in JSON object".to_string());
+            }
+            let val = self.parse_val()?;
+            map.insert(key, val);
+            self.skip_ws();
+            match self.next() {
+                Some(',') => continue,
+                Some('}') => return Ok(JsonVal::Obj(map)),
+                _ => return Err("Expected ',' or '}' in JSON object".to_string()),
+            }
+        }
+    }
+}
+
+fn parse_json(text: &str) -> Result<JsonVal, String> {
+    let mut p = JsonParser { chars: text.chars().collect(), pos: 0 };
+    let v = p.parse_val()?;
+    p.skip_ws();
+    if p.pos != p.chars.len() {
+        return Err("Trailing characters in JSON".to_string());
+    }
+    Ok(v)
+}
+
+fn get_json_key(text: &str, key: &str) -> Result<JsonVal, String> {
+    match parse_json(text)? {
+        JsonVal::Obj(mut map) => map.remove(key).ok_or_else(|| format!("Missing JSON key: {:?}", key)),
+        _ => Err("Expected JSON object".to_string()),
+    }
+}
+
+// ==================== Minimal Pure-Rust SHA-256 ====================
+
+const SHA256_K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) = (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|x| format!("{:08x}", x)).collect()
+}

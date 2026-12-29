@@ -1,0 +1,10 @@
+[package]
+name = "flow"
+version = "0.5.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Flow v0.5 — statically typed, contract-verified, sandboxed ADT language & bytecode VM"
+
+[[bin]]
+name = "flow"
+path = "src/main.rs"

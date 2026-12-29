@@ -1,0 +1,347 @@
+//! Capability sandboxing policy (deny-by-default) and static manifest scanner.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::ast::*;
+
+fn canonicalize_dir_or_path(raw: &str) -> PathBuf {
+    let p = Path::new(raw);
+    if let Ok(c) = std::fs::canonicalize(p) {
+        return c;
+    }
+    // Resolve non-existent target files by canonicalizing their nearest existing parent
+    let mut suffix = Vec::new();
+    let mut cur = p.to_path_buf();
+    while !cur.exists() {
+        if let Some(name) = cur.file_name() {
+            suffix.push(name.to_os_string());
+        } else {
+            break;
+        }
+        if !cur.pop() {
+            break;
+        }
+    }
+    let mut base = std::fs::canonicalize(&cur).unwrap_or(cur);
+    for part in suffix.into_iter().rev() {
+        base.push(part);
+    }
+    base
+}
+
+fn is_within(target: &Path, allowed: &Path) -> bool {
+    target.starts_with(allowed)
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn match_any(value: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pat| glob_match(pat, value))
+}
+
+fn extract_url_host(url: &str) -> Option<&str> {
+    let rest = url.split("://").nth(1)?;
+    let authority = rest.split('/').next()?.split('?').next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let host = host_port.split(':').next()?;
+    if host.is_empty() { None } else { Some(host) }
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct CapabilityPolicy {
+    pub read_allowed: bool,
+    pub write_allowed: bool,
+    pub net_allowed: bool,
+    pub env_allowed: bool,
+    pub ffi_allowed: bool,
+    read_dirs: Vec<PathBuf>,
+    write_dirs: Vec<PathBuf>,
+    pub net_hosts: Vec<String>,
+    pub env_keys: Vec<String>,
+    pub ffi_targets: Vec<String>,
+}
+
+#[allow(dead_code)]
+impl CapabilityPolicy {
+    pub fn allow_all() -> Self {
+        Self {
+            read_allowed: true,
+            write_allowed: true,
+            net_allowed: true,
+            env_allowed: true,
+            ffi_allowed: true,
+            read_dirs: Vec::new(),
+            write_dirs: Vec::new(),
+            net_hosts: Vec::new(),
+            env_keys: Vec::new(),
+            ffi_targets: Vec::new(),
+        }
+    }
+
+    pub fn deny_all() -> Self {
+        Self {
+            read_allowed: false,
+            write_allowed: false,
+            net_allowed: false,
+            env_allowed: false,
+            ffi_allowed: false,
+            read_dirs: Vec::new(),
+            write_dirs: Vec::new(),
+            net_hosts: Vec::new(),
+            env_keys: Vec::new(),
+            ffi_targets: Vec::new(),
+        }
+    }
+
+    pub fn with_dirs(
+        read_allowed: bool,
+        write_allowed: bool,
+        net_allowed: bool,
+        env_allowed: bool,
+        ffi_allowed: bool,
+        read_dirs: Vec<String>,
+        write_dirs: Vec<String>,
+        net_hosts: Vec<String>,
+        env_keys: Vec<String>,
+        ffi_targets: Vec<String>,
+    ) -> Self {
+        Self {
+            read_allowed,
+            write_allowed,
+            net_allowed,
+            env_allowed,
+            ffi_allowed,
+            read_dirs: read_dirs.iter().map(|d| canonicalize_dir_or_path(d)).collect(),
+            write_dirs: write_dirs.iter().map(|d| canonicalize_dir_or_path(d)).collect(),
+            net_hosts,
+            env_keys,
+            ffi_targets,
+        }
+    }
+
+    pub fn check_read(&self, path: &str) -> Option<String> {
+        if !self.read_allowed {
+            return Some(format!("Permission denied: fs.read is disabled for {:?}", path));
+        }
+        if !self.read_dirs.is_empty() {
+            let real = canonicalize_dir_or_path(path);
+            if !self.read_dirs.iter().any(|d| is_within(&real, d)) {
+                return Some(format!("Permission denied: fs.read not allowed for {:?}", path));
+            }
+        }
+        None
+    }
+
+    pub fn check_write(&self, path: &str) -> Option<String> {
+        if !self.write_allowed {
+            return Some(format!("Permission denied: fs.write is disabled for {:?}", path));
+        }
+        if !self.write_dirs.is_empty() {
+            let real = canonicalize_dir_or_path(path);
+            if !self.write_dirs.iter().any(|d| is_within(&real, d)) {
+                return Some(format!("Permission denied: fs.write not allowed for {:?}", path));
+            }
+        }
+        None
+    }
+
+    pub fn check_net(&self, url: &str) -> Option<String> {
+        if !self.net_allowed {
+            return Some(format!("Permission denied: net.http is disabled for {:?}", url));
+        }
+        let Some(host) = extract_url_host(url) else {
+            return Some(format!("Invalid URL (missing hostname): {:?}", url));
+        };
+        if !self.net_hosts.is_empty() && !match_any(host, &self.net_hosts) {
+            return Some(format!("Permission denied: net.http not allowed for host {:?}", host));
+        }
+        None
+    }
+
+    pub fn check_env(&self, key: &str) -> Option<String> {
+        if !self.env_allowed {
+            return Some(format!("Permission denied: env.read is disabled for {:?}", key));
+        }
+        if !self.env_keys.is_empty() && !match_any(key, &self.env_keys) {
+            return Some(format!("Permission denied: env.read not allowed for {:?}", key));
+        }
+        None
+    }
+
+    pub fn check_ffi(&self, target: &str) -> Option<String> {
+        if !self.ffi_allowed {
+            return Some(format!("Permission denied: ffi.call is disabled for {:?}", target));
+        }
+        if !self.ffi_targets.is_empty() && !match_any(target, &self.ffi_targets) {
+            return Some(format!("Permission denied: ffi.call not allowed for {:?}", target));
+        }
+        None
+    }
+}
+
+fn builtin_capability(name: &str) -> Option<&'static str> {
+    match name {
+        "read_file" => Some("fs.read"),
+        "write_file" => Some("fs.write"),
+        "http_get" | "http_post" => Some("net.http"),
+        "env_get" => Some("env.read"),
+        _ => None,
+    }
+}
+
+pub fn collect_capability_details(program: &Program) -> (Vec<String>, Vec<String>) {
+    let mut caps: HashSet<String> = HashSet::new();
+    let mut ffi_targets: HashSet<String> = HashSet::new();
+    let mut extern_map: HashMap<String, String> = HashMap::new();
+    for item in &program.items {
+        if let TopItem::ExternFn(ext) = item {
+            let tid = ext.binding.clone().unwrap_or_else(|| format!("host:{}", ext.name));
+            extern_map.insert(ext.name.clone(), tid);
+        }
+    }
+
+    let mark = |name: &str, caps: &mut HashSet<String>, ffi: &mut HashSet<String>| {
+        if let Some(c) = builtin_capability(name) {
+            caps.insert(c.to_string());
+        } else if let Some(tid) = extern_map.get(name) {
+            caps.insert("ffi.call".to_string());
+            ffi.insert(tid.clone());
+        }
+    };
+
+    fn visit_block(block: &Block, mark: &impl Fn(&str, &mut HashSet<String>, &mut HashSet<String>), caps: &mut HashSet<String>, ffi: &mut HashSet<String>) {
+        for item in &block.items {
+            match item {
+                BlockItem::Let(l) => visit_expr(&l.value, mark, caps, ffi),
+                BlockItem::Expr(e) => visit_expr(e, mark, caps, ffi),
+            }
+        }
+    }
+
+    fn visit_expr(expr: &Expr, mark: &impl Fn(&str, &mut HashSet<String>, &mut HashSet<String>), caps: &mut HashSet<String>, ffi: &mut HashSet<String>) {
+        match expr {
+            Expr::Call { callee, args, .. } => {
+                if let Expr::Ident { name, .. } = callee.as_ref() {
+                    mark(name, caps, ffi);
+                }
+                visit_expr(callee, mark, caps, ffi);
+                for a in args {
+                    visit_expr(a, mark, caps, ffi);
+                }
+            }
+            Expr::Pipe { left, target, .. } => {
+                visit_expr(left, mark, caps, ffi);
+                if let Expr::Call { callee, args, .. } = target.as_ref() {
+                    if let Expr::Ident { name, .. } = callee.as_ref() {
+                        mark(name, caps, ffi);
+                    }
+                    visit_expr(callee, mark, caps, ffi);
+                    for a in args {
+                        visit_expr(a, mark, caps, ffi);
+                    }
+                } else {
+                    if let Expr::Ident { name, .. } = target.as_ref() {
+                        mark(name, caps, ffi);
+                    }
+                    visit_expr(target, mark, caps, ffi);
+                }
+            }
+            Expr::Binary { left, right, .. } => {
+                visit_expr(left, mark, caps, ffi);
+                visit_expr(right, mark, caps, ffi);
+            }
+            Expr::Unary { operand, .. } => visit_expr(operand, mark, caps, ffi),
+            Expr::Block(b) => visit_block(b, mark, caps, ffi),
+            Expr::If { cond, then_block, else_branch, .. } => {
+                visit_expr(cond, mark, caps, ffi);
+                visit_block(then_block, mark, caps, ffi);
+                match else_branch {
+                    Some(ElseBranch::Block(b)) => visit_block(b, mark, caps, ffi),
+                    Some(ElseBranch::If(e)) => visit_expr(e, mark, caps, ffi),
+                    None => {}
+                }
+            }
+            Expr::Match { subject, arms, .. } => {
+                visit_expr(subject, mark, caps, ffi);
+                for arm in arms {
+                    match &arm.body {
+                        ArmBody::Block(b) => visit_block(b, mark, caps, ffi),
+                        ArmBody::Expr(e) => visit_expr(e, mark, caps, ffi),
+                    }
+                }
+            }
+            Expr::Lambda { body, .. } => match body.as_ref() {
+                ArmBody::Block(b) => visit_block(b, mark, caps, ffi),
+                ArmBody::Expr(e) => visit_expr(e, mark, caps, ffi),
+            },
+            Expr::List { elements, .. } => {
+                for el in elements {
+                    visit_expr(el, mark, caps, ffi);
+                }
+            }
+            Expr::RecordLit { fields, .. } => {
+                for f in fields {
+                    visit_expr(&f.value, mark, caps, ffi);
+                }
+            }
+            Expr::Field { target, .. } => visit_expr(target, mark, caps, ffi),
+            Expr::Index { target, index, .. } => {
+                visit_expr(target, mark, caps, ffi);
+                visit_expr(index, mark, caps, ffi);
+            }
+            Expr::Try { expr, .. } => visit_expr(expr, mark, caps, ffi),
+            _ => {}
+        }
+    }
+
+    for item in &program.items {
+        match item {
+            TopItem::Fn(f) => {
+                for c in &f.contracts {
+                    visit_expr(&c.expr, &mark, &mut caps, &mut ffi_targets);
+                }
+                visit_block(&f.body, &mark, &mut caps, &mut ffi_targets);
+            }
+            TopItem::Let(l) => visit_expr(&l.value, &mark, &mut caps, &mut ffi_targets),
+            TopItem::Expr(e) => visit_expr(e, &mark, &mut caps, &mut ffi_targets),
+            _ => {}
+        }
+    }
+
+    let mut cap_vec: Vec<String> = caps.into_iter().collect();
+    cap_vec.sort();
+    let mut ffi_vec: Vec<String> = ffi_targets.into_iter().collect();
+    ffi_vec.sort();
+    (cap_vec, ffi_vec)
+}
