@@ -1,69 +1,137 @@
-# Flow Language (`flow-rs`)
+<div align="center">
 
-**Flow** is a statically typed, semicolon-free, expression-oriented programming language built for **safe AI-generated code, fast human review, and deny-by-default sandboxing** — compiled to a **zero-dependency, pure-Rust native single binary (`flow.exe` / `flow`)**.
+# Flow (`flow-lang`)
+
+**The zero-dependency Rust programming language built for safe AI-generated code.**
+
+*Static interval contract proofs • Generic ADTs • Deny-by-default sandboxing • 1.51 MB single binary*
+
+[![CI](https://github.com/prism-universe/flow-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/prism-universe/flow-lang/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/prism-universe/flow-lang?label=release)](https://github.com/prism-universe/flow-lang/releases)
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+[![Deps](https://img.shields.io/badge/rust%20deps-0%20(pure%20std)-brightgreen.svg)](flow-rs/Cargo.toml)
+
+</div>
+
+---
 
 ## Why Flow?
-- **Canonical, Minimal Syntax:** No semicolons, no `null`, no exceptions, no implicit coercions, `|x| => ...` lambdas, multi-line `|>` pipelines, and `if`/`match` expressions.
-- **Built-in Contracts + Static Interval Prover:** `require` / `ensure` sit in the function header. Flow's zero-dep interval prover mathematically proves postconditions like `abs_val` / `clamp` at compile time (`"status": "proven"` in `flow inspect --json`) and catches impossible calls statically (`C001`/`C002`).
-- **Generic ADTs (`enum`) & Immutable `Map<String, V>`:** Exhaustive `match` checks with exact missing-variant diagnostics (`T014`) and `Result<T, E>` + `?` early return.
-- **Deny-by-Default Sandbox + Fuel Limit:** Zero OS access unless granted via `flow.toml` or CLI flags (`--allow-read`, `--allow-write`, `--allow-net`, `--allow-env`, `--allow-ffi`), plus `--max-steps=<N>` (`R007`) to stop infinite loops.
-- **Capability-Locked Packages (`flow add` + `flow.lock`):** Zero `postinstall` scripts, SHA-256 content-addressed hashing, and automatic blocks when a package update escalates permissions.
-- **Polyglot Interop (`extern "cmd:..."`):** Call existing Python/Node/Go scripts over JSON stdin/stdout with strict contract checking and capability gating.
 
-## Quick Start
+AI writes code fast. **Trusting it in production is the hard part.**
 
-```powershell
-# Build zero-dependency native binary
-cargo build --release --manifest-path flow-rs/Cargo.toml
+- **Python / JS** are easy for AI to write, but dangerous to run untrusted (full OS access, silent `null` crashes, no contracts).
+- **Rust / Go / Java** are safe and fast, but heavy for AI to generate and slow for humans to review.
 
-# Install onto PATH (Windows PowerShell)
-.\flow-rs\scripts\install.ps1
+**Flow owns the closed loop:**
 
-# Scaffold a new project with flow.toml, main.fl, and tests/basic.fl
-flow init my-app
-cd my-app
-
-# Run, test, format, inspect, and launch REPL
-flow run main.fl
-flow test tests/basic.fl
-flow fmt main.fl --write
-flow inspect --json main.fl
-flow repl
+```mermaid
+flowchart LR
+    AI["AI / Human Writes\nMinimal Flow (.fl)"] --> Check["flow inspect --json\n(Types + Interval Proofs\n+ Capability Manifest)"]
+    Check -->|Structured JSON Fix Patch| AI
+    Check -->|Approved| Run["flow run\n(Deny-by-Default Sandbox\n+ --max-steps Fuel Limit)"]
 ```
 
-## Example
+---
+
+## See It in 10 Seconds
 
 ```text
-import "std/map"
-
 fn clamp(x: Int) -> Int
   ensure result >= 0 && result <= 100
 {
   if x < 0 { 0 } else if x > 100 { 100 } else { x }
 }
 
-let scores: Map<String, Int> = map_new()
-  |> map_set("ada", clamp(120))
-  |> map_set("bob", clamp(-5))
-
-print(map_get(scores, "ada"))
+let valid = [120, -5, 42]
+  |> map(clamp)
+  |> print()
 ```
 
-## Documentation
-- **[The Story of Flow](docs/FLOW_DOCUMENTARY.md)** — Full documentary from toy compiler to pure-Rust VM.
-- **[Getting Started & Reference Guide](docs/GETTING_STARTED.md)** — Installation, `flow.toml`, CLI commands, syntax, stdlib, and error codes.
-- **[Examples Cookbook](docs/EXAMPLES.md)** — Explained examples from hello pipeline to ADTs, proven contracts, `std/map`, and polyglot interop.
-- **[Distribution Guide](docs/DISTRIBUTION.md)** — Cross-platform GitHub Releases, SHA-256 verified installers, and package manager next steps.
+Run `flow inspect --json app.fl` **before executing a single line**:
 
-## Repository Layout
-- `flow-rs/` — Active **pure-Rust** compiler, flat-stack VM, CLI, LSP, VS Code extension, installers, and `examples/ai_pipeline/`.
-- `flow/` — Frozen **Python v0.5** reference oracle (`55/55` tests) used for differential cross-verification.
+```json
+{
+  "ok": true,
+  "required_capabilities": [],
+  "contract_proofs": [
+    { "fn": "clamp", "kind": "ensure", "status": "proven" }
+  ]
+}
+```
+
+- **No semicolons, no `null`, no exceptions, no implicit coercions.**
+- **`clamp`'s postcondition is mathematically proven at compile time** — zero Z3 or external solvers.
+- **No hidden permissions:** if a script calls `read_file`, `flow inspect --json` reports `["fs.read"]`, and `flow run` **denies it by default** (returning `Err("Permission denied: ...")` cleanly through `Result`).
+
+---
+
+## Install in One Line
+
+### Windows (PowerShell)
+```powershell
+$env:FLOW_REPO = "prism-universe/flow-lang"
+irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
+flow --version
+```
+
+### Linux / macOS
+```sh
+FLOW_REPO="prism-universe/flow-lang" curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
+flow --version
+```
+
+*(Both installers verify the archive's **SHA-256 checksum** against `SHA256SUMS.txt` before installing.)*
+
+---
+
+## Quick Start
+
+```sh
+flow init my-app
+cd my-app
+flow run main.fl            # Auto-loads flow.toml sandbox & max_steps
+flow test tests/basic.fl    # Built-in test blocks (< 1 ms)
+flow fmt main.fl --write    # One canonical formatting style
+flow inspect --json main.fl # Schema, contract proofs & capabilities
+flow repl                   # Interactive prompt (=> value : Type)
+```
+
+---
+
+## What Makes Flow Different
+
+| Feature | Flow (`flow-rs`) |
+| :--- | :--- |
+| **Core dependencies** | **0** (100% pure Rust `std`, `1.51 MB` binary) |
+| **Contracts (`require` / `ensure`)** | Header-level, interval-proven statically, enforced at runtime (even on `?` exits) |
+| **Data modeling** | Immutable records (`type`), generic ADTs (`enum`), `Map<String, V>` (`std/map`), exhaustive `match` |
+| **Error handling** | Zero exceptions — `Result<T, E>` + `?` everywhere (including sandbox denials) |
+| **AI diagnostics** | Native `--json` errors with exact spans, hints, and `"replacement"` patches |
+| **Sandboxing** | Deny-by-default (`--allow-read/write/net/env/ffi`), canonicalized paths, `--max-steps` fuel limit (`R007`) |
+| **Packages (`flow add`)** | SHA-256 `flow.lock`, **zero `postinstall` scripts**, blocks silent capability escalation |
+| **Polyglot interop** | `extern "cmd:python worker.py"` JSON stdin/stdout bridge with strict validation |
+| **Tooling included** | `run`, `check`, `inspect`, `test`, `fmt`, `repl`, `dis`, `lsp`, `init`, `add` + VS Code grammar |
+
+---
 
 ## Benchmark (`fib(22)` = `17711`)
+
 | Engine | Time | Speedup |
 | :--- | :--- | :--- |
 | Python v0.5 Bytecode VM | `~410 ms` | `1.0x` |
 | Rust `flow.exe` (incl. Windows process spawn) | **`~35 ms`** | **`~11.5x`** |
+
+---
+
+## Documentation
+- **[The Story of Flow](docs/FLOW_DOCUMENTARY.md)** — From a 24-line toy compiler to a pure-Rust VM.
+- **[Getting Started & Reference Guide](docs/GETTING_STARTED.md)** — CLI, `flow.toml`, syntax, `std/*` library, and error codes.
+- **[Examples Cookbook](docs/EXAMPLES.md)** — 9 explained, runnable examples.
+- **[Distribution Guide](docs/DISTRIBUTION.md)** — Cross-platform releases and installer verification.
+
+## Repository Layout
+- `flow-rs/` — Active **pure-Rust** compiler, flat-stack VM, CLI, LSP, VS Code grammar, installers, and `examples/ai_pipeline/`.
+- `flow/` — Frozen **Python v0.5** reference oracle (`55/55` tests) for differential cross-verification.
 
 ## License
 Licensed under the [Apache License 2.0](LICENSE) — Copyright 2026 Mayukh Mukherjee.
