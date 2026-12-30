@@ -41,7 +41,8 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "http_get", "http_post", "http_request",
     "regex_match", "regex_find", "regex_find_all", "regex_replace",
     "db_exec", "db_query",
-    "wasm_call_i64",
+    "wasm_call_i64", "wasm_call_str",
+    "cosine_similarity", "ai_complete", "ai_json",
     "map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge",
 ];
 
@@ -67,7 +68,8 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/http" => Some(&["http_get", "http_post", "http_request"]),
         "std/regex" => Some(&["regex_match", "regex_find", "regex_find_all", "regex_replace"]),
         "std/sqlite" => Some(&["db_exec", "db_query"]),
-        "std/wasm" => Some(&["wasm_call_i64"]),
+        "std/wasm" => Some(&["wasm_call_i64", "wasm_call_str"]),
+        "std/ai" => Some(&["cosine_similarity", "ai_complete", "ai_json"]),
         _ => None,
     }
 }
@@ -76,7 +78,7 @@ pub const ALL_STD_MODULES: &[&str] = &[
     "std/fs", "std/json", "std/str", "std/math", "std/list", "std/map",
     "std/hash", "std/time", "std/base64", "std/bytes", "std/path", "std/url",
     "std/template", "std/log", "std/uuid", "std/csv", "std/env", "std/http",
-    "std/regex", "std/sqlite", "std/wasm",
+    "std/regex", "std/sqlite", "std/wasm", "std/ai",
 ];
 
 pub fn std_module_for_builtin(name: &str) -> Option<&'static str> {
@@ -221,6 +223,11 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "db_query" => s(vec![Str, Str], res(lst(lst(Str)), Str), vec![]),
         // std/wasm (--features wasm)
         "wasm_call_i64" => s(vec![Str, Str, lst(Int)], res(Int, Str), vec![]),
+        "wasm_call_str" => s(vec![Str, Str, Str], res(Str, Str), vec![]),
+        // std/ai (cosine_similarity pure; LLM calls via --features ai)
+        "cosine_similarity" => s(vec![lst(Float), lst(Float)], res(Float, Str), vec![]),
+        "ai_complete" => s(vec![Str, Str, Str, Str], res(Str, Str), vec![]),
+        "ai_json" => s(vec![Str, Str, Str, Str], res(Str, Str), vec![]),
         _ => return None,
     })
 }
@@ -738,6 +745,22 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         "wasm_call_i64" => {
             let (Value::Str(path), Value::Str(func), Value::List(xs)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
             Ok(crate::stdlib_ext::wasm_call_i64(vm, path, func, xs))
+        }
+        "wasm_call_str" => {
+            let (Value::Str(path), Value::Str(func), Value::Str(input)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::wasm_call_str(vm, path, func, input))
+        }
+        "cosine_similarity" => {
+            let (Value::List(a), Value::List(b)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_ext::cosine_similarity(vm, a, b))
+        }
+        "ai_complete" => {
+            let (Value::Str(ep), Value::Str(key), Value::Str(model), Value::Str(prompt)) = (&args[0], &args[1], &args[2], &args[3]) else { unreachable!() };
+            Ok(crate::stdlib_ext::ai_complete(vm, ep, key, model, prompt))
+        }
+        "ai_json" => {
+            let (Value::Str(ep), Value::Str(key), Value::Str(model), Value::Str(prompt)) = (&args[0], &args[1], &args[2], &args[3]) else { unreachable!() };
+            Ok(crate::stdlib_ext::ai_json(vm, ep, key, model, prompt))
         }
         "json_valid" => {
             let Value::Str(s) = &args[0] else { unreachable!() };

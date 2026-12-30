@@ -52,7 +52,7 @@ fn format_version() -> String {
 fn parse_args() -> Result<CliArgs, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.is_empty() {
-        return Err("Usage: flow <run|check|inspect|dis|fmt|init|test|repl|lsp|add|--version> [file.fl] [flags]".to_string());
+        return Err("Usage: flow <run|check|verify|fix|inspect|dis|fmt|init|test|repl|lsp|add|--version> [file.fl] [flags]".to_string());
     }
     if matches!(raw[0].as_str(), "--version" | "-V" | "version") {
         println!("{}", format_version());
@@ -60,11 +60,11 @@ fn parse_args() -> Result<CliArgs, String> {
     }
     if matches!(raw[0].as_str(), "--help" | "-h" | "help") {
         println!("flow {} — statically typed, contract-verified, sandboxed ADT language", env!("CARGO_PKG_VERSION"));
-        println!("Usage: flow <run|check|inspect|dis|fmt|init|test|repl|lsp|add> [file.fl] [flags]");
+        println!("Usage: flow <run|check|verify|fix|inspect|dis|fmt|init|test|repl|lsp|add> [file.fl] [flags]");
         std::process::exit(0);
     }
     let command = raw[0].clone();
-    if !matches!(command.as_str(), "run" | "check" | "inspect" | "dis" | "fmt" | "init" | "test" | "repl" | "lsp" | "add") {
+    if !matches!(command.as_str(), "run" | "check" | "verify" | "fix" | "inspect" | "dis" | "fmt" | "init" | "test" | "repl" | "lsp" | "add") {
         return Err(format!("Unknown command: {}", command));
     }
     let mut file = None;
@@ -414,6 +414,92 @@ fn run_repl() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn line_col_to_byte_offset(src: &str, line1: usize, col1: usize) -> Option<usize> {
+    let mut cur_line = 1usize;
+    let mut cur_col = 1usize;
+    for (idx, ch) in src.char_indices() {
+        if cur_line == line1 && cur_col == col1 {
+            return Some(idx);
+        }
+        if ch == '\n' {
+            if cur_line == line1 {
+                return Some(idx);
+            }
+            cur_line += 1;
+            cur_col = 1;
+        } else {
+            cur_col += 1;
+        }
+    }
+    if cur_line == line1 { Some(src.len()) } else { None }
+}
+
+fn apply_replacement_patch(source: &str, err: &FlowError) -> Option<String> {
+    let repl = err.replacement.as_deref()?;
+    let sp = err.span.as_ref()?;
+    let (prefix, clean) = if let Some(rest) = source.strip_prefix('\u{feff}') {
+        ("\u{feff}", rest)
+    } else {
+        ("", source)
+    };
+    let start = line_col_to_byte_offset(clean, sp.line, sp.col)?;
+    let end = line_col_to_byte_offset(clean, sp.end_line, sp.end_col.max(sp.col))?;
+    if end < start {
+        return None;
+    }
+    let mut patched = String::with_capacity(source.len() + repl.len());
+    patched.push_str(prefix);
+    patched.push_str(&clean[..start]);
+    patched.push_str(repl);
+    patched.push_str(&clean[end..]);
+    Some(patched)
+}
+
+fn build_verify_json(script_path: &str, program: &Program, checker: &TypeChecker) -> String {
+    let (caps, ffi) = collect_capability_details(program);
+    let proven_count = checker.contract_proofs.iter().filter(|p| p.status == "proven").count();
+    let runtime_count = checker.contract_proofs.iter().filter(|p| p.status == "runtime").count();
+
+    let mut allowed_caps = Vec::new();
+    if let Some(cfg) = load_flow_toml(script_path) {
+        if !cfg.allow_read.is_empty() { allowed_caps.push("fs.read".to_string()); }
+        if !cfg.allow_write.is_empty() { allowed_caps.push("fs.write".to_string()); }
+        if !cfg.allow_net.is_empty() { allowed_caps.push("net.http".to_string()); }
+        if !cfg.allow_env.is_empty() { allowed_caps.push("env.read".to_string()); }
+        if !cfg.allow_ffi.is_empty() { allowed_caps.push("ffi.call".to_string()); }
+        if !cfg.allow_db.is_empty() { allowed_caps.push("db.sqlite".to_string()); }
+        if !cfg.allow_wasm.is_empty() { allowed_caps.push("wasm.exec".to_string()); }
+    }
+    allowed_caps.sort();
+    let missing_caps: Vec<String> = caps.iter().filter(|c| !allowed_caps.contains(*c)).cloned().collect();
+    let policy_ok = missing_caps.is_empty();
+
+    let proofs_json: Vec<String> = checker
+        .contract_proofs
+        .iter()
+        .map(|p| {
+            format!(
+                "{{\"fn\":{},\"kind\":{},\"status\":{}}}",
+                json_escape(&p.fn_name),
+                json_escape(&p.kind),
+                json_escape(p.status)
+            )
+        })
+        .collect();
+
+    format!(
+        "{{\"ok\":true,\"policy_ok\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
+        if policy_ok { "true" } else { "false" },
+        json_str_array(&caps),
+        json_str_array(&allowed_caps),
+        json_str_array(&missing_caps),
+        json_str_array(&ffi),
+        proven_count,
+        runtime_count,
+        proofs_json.join(",")
+    )
+}
+
 fn print_err(err: &FlowError, source: Option<&str>, as_json: bool) {
     if as_json {
         eprintln!("{{\"ok\":false,\"error\":{}}}", err.to_json());
@@ -507,6 +593,49 @@ fn main() -> ExitCode {
         };
     }
 
+    if args.command == "fix" {
+        let mut current = source.clone();
+        let mut applied = 0usize;
+        for _ in 0..8 {
+            let check_res = load_program(&current, &file_path).and_then(|prog| {
+                let mut checker = TypeChecker::new();
+                checker.check(&prog)
+            });
+            match check_res {
+                Ok(()) => break,
+                Err(err) => {
+                    if let Some(patched) = apply_replacement_patch(&current, &err) {
+                        if patched == current {
+                            break;
+                        }
+                        current = patched;
+                        applied += 1;
+                    } else {
+                        if args.write && applied > 0 {
+                            let _ = fs::write(&file_path, &current);
+                        }
+                        print_err(&err, Some(&current), args.json);
+                        return ExitCode::from(1);
+                    }
+                }
+            }
+        }
+        if args.write && applied > 0 {
+            if let Err(e) = fs::write(&file_path, &current) {
+                eprintln!("Failed writing {}: {}", file_path, e);
+                return ExitCode::from(1);
+            }
+        }
+        if args.json {
+            println!("{{\"ok\":true,\"patches_applied\":{}}}", applied);
+        } else if args.write {
+            println!("Applied {} fix(es) to {}", applied, file_path);
+        } else {
+            print!("{}", current);
+        }
+        return ExitCode::SUCCESS;
+    }
+
     if args.command == "test" {
         return match run_tests(&args, &file_path, &source) {
             Ok(true) => ExitCode::SUCCESS,
@@ -535,6 +664,16 @@ fn main() -> ExitCode {
                             json_str_array(&ffi)
                         );
                     }
+                }
+            }
+            "verify" => {
+                if args.json {
+                    println!("{}", build_verify_json(&file_path, &program, &checker));
+                } else {
+                    let proven = checker.contract_proofs.iter().filter(|p| p.status == "proven").count();
+                    let runtime = checker.contract_proofs.iter().filter(|p| p.status == "runtime").count();
+                    let (caps, _) = collect_capability_details(&program);
+                    println!("OK: {} contract(s) proven, {} runtime, capabilities: {:?}", proven, runtime, caps);
                 }
             }
             "inspect" => {

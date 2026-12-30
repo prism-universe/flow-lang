@@ -15,6 +15,8 @@ pub fn enabled_features() -> Vec<String> {
     feats.push("sqlite".to_string());
     #[cfg(feature = "wasm")]
     feats.push("wasm".to_string());
+    #[cfg(feature = "ai")]
+    feats.push("ai".to_string());
     feats
 }
 
@@ -297,4 +299,156 @@ pub fn wasm_call_i64(vm: &FlowVM, path: &str, _func_name: &str, _args: &[Value])
         return vm.make_err(msg);
     }
     vm.make_err("Feature 'wasm' not enabled in this build. Rebuild with: cargo build --release --features wasm")
+}
+
+/// String/memory ABI: module exports `memory`, optional `alloc(i32) -> i32`,
+/// and `<func>(ptr: i32, len: i32) -> i64` packing `(out_ptr << 32) | out_len`.
+#[cfg(feature = "wasm")]
+pub fn wasm_call_str(vm: &FlowVM, path: &str, func_name: &str, input: &str) -> Value {
+    if let Some(msg) = vm.policy.check_wasm(path) {
+        return vm.make_err(msg);
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return vm.make_err(format!("Failed reading WASM module {:?}: {}", path, e)),
+    };
+    let mut config = wasmi::Config::default();
+    config.consume_fuel(true);
+    let engine = wasmi::Engine::new(&config);
+    let module = match wasmi::Module::new(&engine, &bytes) {
+        Ok(m) => m,
+        Err(e) => return vm.make_err(format!("WASM compile error: {}", e)),
+    };
+    let mut store = wasmi::Store::new(&engine, ());
+    if let Err(e) = store.set_fuel(1_000_000) {
+        return vm.make_err(format!("WASM fuel error: {}", e));
+    }
+    let linker = <wasmi::Linker<()>>::new(&engine);
+    let instance = match linker.instantiate_and_start(&mut store, &module) {
+        Ok(inst) => inst,
+        Err(e) => return vm.make_err(format!("WASM instantiate error: {}", e)),
+    };
+    let memory = match instance.get_memory(&store, "memory") {
+        Some(m) => m,
+        None => return vm.make_err("WASM module must export linear 'memory'"),
+    };
+    let in_bytes = input.as_bytes();
+    let in_ptr: i32 = match instance.get_typed_func::<i32, i32>(&store, "alloc") {
+        Ok(alloc) => match alloc.call(&mut store, in_bytes.len() as i32) {
+            Ok(p) => p,
+            Err(e) => return vm.make_err(format!("WASM alloc error: {}", e)),
+        },
+        Err(_) => 0,
+    };
+    if in_ptr < 0 {
+        return vm.make_err("WASM alloc returned negative pointer");
+    }
+    if let Err(e) = memory.write(&mut store, in_ptr as usize, in_bytes) {
+        return vm.make_err(format!("WASM memory write out of bounds: {}", e));
+    }
+    let func = match instance.get_typed_func::<(i32, i32), i64>(&store, func_name) {
+        Ok(f) => f,
+        Err(e) => return vm.make_err(format!("WASM export {:?} must have signature (i32, i32) -> i64: {}", func_name, e)),
+    };
+    let packed = match func.call(&mut store, (in_ptr, in_bytes.len() as i32)) {
+        Ok(v) => v as u64,
+        Err(e) => return vm.make_err(format!("WASM execution error: {}", e)),
+    };
+    let out_ptr = (packed >> 32) as usize;
+    let out_len = (packed & 0xffff_ffff) as usize;
+    let mut out_buf = vec![0u8; out_len];
+    if let Err(e) = memory.read(&store, out_ptr, &mut out_buf) {
+        return vm.make_err(format!("WASM memory read out of bounds: {}", e));
+    }
+    match String::from_utf8(out_buf) {
+        Ok(s) => vm.make_ok(Value::Str(s)),
+        Err(_) => vm.make_err("WASM returned non-UTF-8 bytes"),
+    }
+}
+
+#[cfg(not(feature = "wasm"))]
+pub fn wasm_call_str(vm: &FlowVM, path: &str, _func_name: &str, _input: &str) -> Value {
+    if let Some(msg) = vm.policy.check_wasm(path) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'wasm' not enabled in this build. Rebuild with: cargo build --release --features wasm")
+}
+
+// ==================== std/ai (cosine_similarity pure; LLM calls via --features ai) ====================
+
+pub fn cosine_similarity(vm: &FlowVM, a: &[Value], b: &[Value]) -> Value {
+    if a.len() != b.len() {
+        return vm.make_err(format!("Vector length mismatch: {} vs {}", a.len(), b.len()));
+    }
+    if a.is_empty() {
+        return vm.make_err("Vectors must be non-empty");
+    }
+    let mut dot = 0.0f64;
+    let mut na = 0.0f64;
+    let mut nb = 0.0f64;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let (Value::Float(fx), Value::Float(fy)) = (x, y) else {
+            return vm.make_err("cosine_similarity expects List<Float>");
+        };
+        dot += fx * fy;
+        na += fx * fx;
+        nb += fy * fy;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom == 0.0 {
+        return vm.make_err("Zero-magnitude vector in cosine_similarity");
+    }
+    vm.make_ok(Value::Float(dot / denom))
+}
+
+#[cfg(feature = "ai")]
+fn run_llm_call(vm: &FlowVM, endpoint: &str, api_key: &str, model: &str, prompt: &str, json_mode: bool) -> Value {
+    use crate::error::json_escape;
+    if let Some(msg) = vm.policy.check_net(endpoint) {
+        return vm.make_err(msg);
+    }
+    let rf = if json_mode { ",\"response_format\":{\"type\":\"json_object\"}" } else { "" };
+    let body = format!(
+        "{{\"model\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]{}}}",
+        json_escape(model),
+        json_escape(prompt),
+        rf
+    );
+    let mut req = ureq::post(endpoint).header("Content-Type", "application/json");
+    if !api_key.is_empty() {
+        req = req.header("Authorization", &format!("Bearer {}", api_key));
+    }
+    match req.send(body.as_str()) {
+        Ok(mut resp) => match resp.body_mut().read_to_string() {
+            Ok(text) => vm.make_ok(Value::Str(text)),
+            Err(e) => vm.make_err(format!("Failed reading AI response: {}", e)),
+        },
+        Err(e) => vm.make_err(format!("AI request error: {}", e)),
+    }
+}
+
+#[cfg(feature = "ai")]
+pub fn ai_complete(vm: &FlowVM, endpoint: &str, api_key: &str, model: &str, prompt: &str) -> Value {
+    run_llm_call(vm, endpoint, api_key, model, prompt, false)
+}
+
+#[cfg(not(feature = "ai"))]
+pub fn ai_complete(vm: &FlowVM, endpoint: &str, _api_key: &str, _model: &str, _prompt: &str) -> Value {
+    if let Some(msg) = vm.policy.check_net(endpoint) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'ai' not enabled in this build. Rebuild with: cargo build --release --features ai")
+}
+
+#[cfg(feature = "ai")]
+pub fn ai_json(vm: &FlowVM, endpoint: &str, api_key: &str, model: &str, prompt: &str) -> Value {
+    run_llm_call(vm, endpoint, api_key, model, prompt, true)
+}
+
+#[cfg(not(feature = "ai"))]
+pub fn ai_json(vm: &FlowVM, endpoint: &str, _api_key: &str, _model: &str, _prompt: &str) -> Value {
+    if let Some(msg) = vm.policy.check_net(endpoint) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'ai' not enabled in this build. Rebuild with: cargo build --release --features ai")
 }

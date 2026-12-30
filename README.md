@@ -100,6 +100,8 @@ cd my-app
 flow run main.fl            # Auto-loads flow.toml sandbox & max_steps
 flow test tests/basic.fl    # Built-in test blocks (< 1 ms)
 flow fmt main.fl --write    # One canonical formatting style
+flow verify --json main.fl  # Contracts, capabilities & flow.toml policy diff
+flow fix --write main.fl    # Auto-apply machine-applicable error patches
 flow inspect --json main.fl # Schema, contract proofs & capabilities
 flow repl                   # Interactive prompt (=> value : Type)
 ```
@@ -131,8 +133,9 @@ The default release build compiles with **zero external dependencies** (`1.54 MB
 cargo build --release --manifest-path flow-rs/Cargo.toml --features regex   # std/regex
 cargo build --release --manifest-path flow-rs/Cargo.toml --features http    # std/http (TLS via ureq + rustls)
 cargo build --release --manifest-path flow-rs/Cargo.toml --features sqlite  # std/sqlite (bundled SQLite3)
-cargo build --release --manifest-path flow-rs/Cargo.toml --features wasm    # std/wasm (fuel-metered wasmi)
-cargo build --release --manifest-path flow-rs/Cargo.toml --features full    # All 4 modules (9.51 MB)
+cargo build --release --manifest-path flow-rs/Cargo.toml --features wasm    # std/wasm (fuel-metered wasmi + string ABI)
+cargo build --release --manifest-path flow-rs/Cargo.toml --features ai      # std/ai (OpenAI-compatible LLM calls via ureq)
+cargo build --release --manifest-path flow-rs/Cargo.toml --features full    # All 5 modules
 ```
 
 ---

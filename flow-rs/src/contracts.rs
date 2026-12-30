@@ -1,6 +1,6 @@
 //! Zero-dependency constant + flow-sensitive interval/sign static contract prover for Flow.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::error::{FlowError, SourceSpan};
@@ -180,6 +180,39 @@ pub fn eval_range_expr(expr: &Expr, env: &HashMap<String, IntRange>) -> IntRange
                 None => IntRange::top(),
             };
             tr.join(&er)
+        }
+        Expr::Call { callee, args, .. } => {
+            if let Expr::Ident { name, .. } = callee.as_ref() {
+                if name == "len" || name == "len_str" {
+                    if let Some(a) = args.first() {
+                        match a {
+                            Expr::List { elements, .. } if name == "len" => {
+                                return IntRange::exact(elements.len() as i64);
+                            }
+                            Expr::Str { value, .. } if name == "len_str" => {
+                                return IntRange::exact(value.chars().count() as i64);
+                            }
+                            _ => {}
+                        }
+                    }
+                    return IntRange::with_bounds(Some(0), None, false);
+                }
+            }
+            IntRange::top()
+        }
+        Expr::Match { arms, .. } => {
+            let mut acc: Option<IntRange> = None;
+            for arm in arms {
+                let r = match &arm.body {
+                    ArmBody::Block(b) => eval_range_block(b, env),
+                    ArmBody::Expr(e) => eval_range_expr(e, env),
+                };
+                acc = Some(match acc {
+                    Some(prev) => prev.join(&r),
+                    None => r,
+                });
+            }
+            acc.unwrap_or_else(IntRange::top)
         }
         Expr::Block(b) => eval_range_block(b, env),
         _ => IntRange::top(),
@@ -576,12 +609,227 @@ pub fn verify_static_call_contracts(
     Ok(())
 }
 
+// ==================== Relational Symbolic Prover (Prover 2.0) ====================
+
+/// Normalized ordering facts between identifier names: `(a, op, b)` where `op` in {"<=", "<", "=="}.
+#[derive(Debug, Clone, Default)]
+struct RelEnv {
+    facts: HashSet<(String, &'static str, String)>,
+}
+
+impl RelEnv {
+    fn add(&mut self, lhs: &str, op: &str, rhs: &str) {
+        match op {
+            "<=" => {
+                self.facts.insert((lhs.to_string(), "<=", rhs.to_string()));
+            }
+            "<" => {
+                self.facts.insert((lhs.to_string(), "<", rhs.to_string()));
+                self.facts.insert((lhs.to_string(), "<=", rhs.to_string()));
+            }
+            ">=" => self.add(rhs, "<=", lhs),
+            ">" => self.add(rhs, "<", lhs),
+            "==" => {
+                self.facts.insert((lhs.to_string(), "==", rhs.to_string()));
+                self.facts.insert((rhs.to_string(), "==", lhs.to_string()));
+                self.facts.insert((lhs.to_string(), "<=", rhs.to_string()));
+                self.facts.insert((rhs.to_string(), "<=", lhs.to_string()));
+            }
+            _ => {}
+        }
+    }
+
+    fn record_guard(&mut self, expr: &Expr, truth: bool) {
+        match expr {
+            Expr::Unary { op, operand, .. } if op == "!" => self.record_guard(operand, !truth),
+            Expr::Binary { op, left, right, .. } => {
+                if op == "&&" && truth {
+                    self.record_guard(left, true);
+                    self.record_guard(right, true);
+                    return;
+                }
+                if op == "||" && !truth {
+                    self.record_guard(left, false);
+                    self.record_guard(right, false);
+                    return;
+                }
+                let eff = if truth {
+                    op.as_str()
+                } else {
+                    match invert_cmp(op) {
+                        Some(inv) => inv,
+                        None => return,
+                    }
+                };
+                if let (Expr::Ident { name: l, .. }, Expr::Ident { name: r, .. }) = (left.as_ref(), right.as_ref()) {
+                    self.add(l, eff, r);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn implies(&self, lhs: &str, op: &str, rhs: &str) -> bool {
+        if lhs == rhs {
+            return matches!(op, "<=" | ">=" | "==");
+        }
+        // Normalize >= and > to <= and <
+        let (a, norm_op, b) = match op {
+            ">=" => (rhs, "<=", lhs),
+            ">" => (rhs, "<", lhs),
+            other => (lhs, other, rhs),
+        };
+        if self.facts.contains(&(a.to_string(), norm_op, b.to_string())) {
+            return true;
+        }
+        if norm_op == "==" {
+            return self.facts.contains(&(a.to_string(), "==", b.to_string()));
+        }
+        // BFS transitive reachability over `==`, `<=`, `<`
+        let mut queue: Vec<(String, bool)> = vec![(a.to_string(), false)]; // (node, saw_strict_lt)
+        let mut visited: HashSet<(String, bool)> = HashSet::new();
+        while let Some((cur, strict)) = queue.pop() {
+            if !visited.insert((cur.clone(), strict)) {
+                continue;
+            }
+            if cur == b && (norm_op == "<=" || strict) {
+                return true;
+            }
+            for (x, fop, y) in &self.facts {
+                if x == &cur {
+                    let next_strict = strict || *fop == "<";
+                    if *fop == "==" || *fop == "<=" || *fop == "<" {
+                        queue.push((y.clone(), next_strict));
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+fn prove_bool_rel(expr: &Expr, r_env: &HashMap<String, IntRange>, rel: &RelEnv) -> Option<bool> {
+    if let Some(b) = prove_bool(expr, r_env) {
+        return Some(b);
+    }
+    match expr {
+        Expr::Unary { op, operand, .. } if op == "!" => prove_bool_rel(operand, r_env, rel).map(|b| !b),
+        Expr::Binary { op, left, right, .. } => {
+            if op == "&&" {
+                let l = prove_bool_rel(left, r_env, rel);
+                if l == Some(false) {
+                    return Some(false);
+                }
+                let r = prove_bool_rel(right, r_env, rel);
+                if r == Some(false) {
+                    return Some(false);
+                }
+                return if l == Some(true) && r == Some(true) { Some(true) } else { None };
+            }
+            if op == "||" {
+                let l = prove_bool_rel(left, r_env, rel);
+                if l == Some(true) {
+                    return Some(true);
+                }
+                let r = prove_bool_rel(right, r_env, rel);
+                if r == Some(true) {
+                    return Some(true);
+                }
+                return if l == Some(false) && r == Some(false) { Some(false) } else { None };
+            }
+            if let (Expr::Ident { name: l, .. }, Expr::Ident { name: r, .. }) = (left.as_ref(), right.as_ref()) {
+                if rel.implies(l, op, r) {
+                    return Some(true);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn prove_expr_postcondition(
+    ensure_expr: &Expr,
+    body_expr: &Expr,
+    r_env: &HashMap<String, IntRange>,
+    rel: &RelEnv,
+) -> bool {
+    match body_expr {
+        Expr::If { cond, then_block, else_branch: Some(else_br), .. } => {
+            let mut then_r = r_env.clone();
+            let mut then_rel = rel.clone();
+            narrow_env(cond, true, &mut then_r);
+            then_rel.record_guard(cond, true);
+            let then_ok = prove_block_postcondition(ensure_expr, then_block, &then_r, &then_rel);
+            if !then_ok {
+                return false;
+            }
+            let mut else_r = r_env.clone();
+            let mut else_rel = rel.clone();
+            narrow_env(cond, false, &mut else_r);
+            else_rel.record_guard(cond, false);
+            match else_br {
+                ElseBranch::Block(b) => prove_block_postcondition(ensure_expr, b, &else_r, &else_rel),
+                ElseBranch::If(e) => prove_expr_postcondition(ensure_expr, e, &else_r, &else_rel),
+            }
+        }
+        Expr::Match { arms, .. } if !arms.is_empty() => arms.iter().all(|arm| match &arm.body {
+            ArmBody::Block(b) => prove_block_postcondition(ensure_expr, b, r_env, rel),
+            ArmBody::Expr(e) => prove_expr_postcondition(ensure_expr, e, r_env, rel),
+        }),
+        Expr::Block(b) => prove_block_postcondition(ensure_expr, b, r_env, rel),
+        other => {
+            let mut er = r_env.clone();
+            let mut erel = rel.clone();
+            er.insert("result".to_string(), eval_range_expr(other, &er));
+            if let Expr::Ident { name, .. } = other {
+                erel.add("result", "==", name);
+            }
+            prove_bool_rel(ensure_expr, &er, &erel) == Some(true)
+        }
+    }
+}
+
+fn prove_block_postcondition(
+    ensure_expr: &Expr,
+    block: &Block,
+    r_env: &HashMap<String, IntRange>,
+    rel: &RelEnv,
+) -> bool {
+    let mut cur_r = r_env.clone();
+    let mut cur_rel = rel.clone();
+    let n = block.items.len();
+    for (i, item) in block.items.iter().enumerate() {
+        let is_last = i + 1 == n;
+        match item {
+            BlockItem::Let(l) => {
+                let lr = eval_range_expr(&l.value, &cur_r);
+                cur_r.insert(l.name.clone(), lr);
+                if let Expr::Ident { name, .. } = &l.value {
+                    cur_rel.add(&l.name, "==", name);
+                }
+                if is_last {
+                    return false;
+                }
+            }
+            BlockItem::Expr(e) => {
+                if is_last {
+                    return prove_expr_postcondition(ensure_expr, e, &cur_r, &cur_rel);
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn verify_static_ensure_contracts(fn_decl: &FnDecl) -> Result<Vec<ContractProof>, FlowError> {
     let mut proofs = Vec::new();
     let mut range_env = HashMap::new();
+    let mut rel_env = RelEnv::default();
     for c in &fn_decl.contracts {
         if c.kind == "require" {
             narrow_env(&c.expr, true, &mut range_env);
+            rel_env.record_guard(&c.expr, true);
             proofs.push(ContractProof {
                 fn_name: fn_decl.name.clone(),
                 kind: "require".to_string(),
@@ -616,7 +864,7 @@ pub fn verify_static_ensure_contracts(fn_decl: &FnDecl) -> Result<Vec<ContractPr
             )
             .with_hint("Fix the function body or weaken the 'ensure' contract."));
         }
-        match prove_bool(&c.expr, &range_env) {
+        match prove_bool_rel(&c.expr, &range_env, &rel_env) {
             Some(true) => proofs.push(ContractProof {
                 fn_name: fn_decl.name.clone(),
                 kind: "ensure".to_string(),
@@ -631,11 +879,21 @@ pub fn verify_static_ensure_contracts(fn_decl: &FnDecl) -> Result<Vec<ContractPr
                 )
                 .with_hint("Fix the function body or weaken the 'ensure' contract."));
             }
-            None => proofs.push(ContractProof {
-                fn_name: fn_decl.name.clone(),
-                kind: "ensure".to_string(),
-                status: "runtime",
-            }),
+            None => {
+                if prove_block_postcondition(&c.expr, &fn_decl.body, &range_env, &rel_env) {
+                    proofs.push(ContractProof {
+                        fn_name: fn_decl.name.clone(),
+                        kind: "ensure".to_string(),
+                        status: "proven",
+                    });
+                } else {
+                    proofs.push(ContractProof {
+                        fn_name: fn_decl.name.clone(),
+                        kind: "ensure".to_string(),
+                        status: "runtime",
+                    });
+                }
+            }
         }
     }
     Ok(proofs)

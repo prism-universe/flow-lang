@@ -15,7 +15,8 @@ regex = ["dep:regex"]
 http = ["dep:ureq"]
 sqlite = ["dep:rusqlite"]
 wasm = ["dep:wasmi"]
-full = ["regex", "http", "sqlite", "wasm"]
+ai = ["http"]
+full = ["regex", "http", "sqlite", "wasm", "ai"]
 
 [dependencies]
 regex = { version = "1", optional = true }
