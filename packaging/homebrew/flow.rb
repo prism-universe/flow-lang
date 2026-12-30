@@ -1,22 +1,22 @@
 class Flow < Formula
   desc "Statically typed, contract-verified, capability-sandboxed language and bytecode VM"
   homepage "https://github.com/prism-universe/flow-lang"
-  version "1.0.0"
+  version "1.0.1"
   license "Apache-2.0"
 
   on_macos do
     if Hardware::CPU.arm?
-      url "https://github.com/prism-universe/flow-lang/releases/download/v1.0.0/flow-v1.0.0-aarch64-apple-darwin.tar.gz"
-      sha256 "235dc83b0635b0c52b5a9aca0e0c764ae30f3f05df3ab4f2010e0acd778065ca"
+      url "https://github.com/prism-universe/flow-lang/releases/download/v1.0.1/flow-v1.0.1-aarch64-apple-darwin.tar.gz"
+      sha256 "8ae5398004d2e1d023b5355f68036254351f7134e93bce7e917401b2c308e45e"
     else
-      url "https://github.com/prism-universe/flow-lang/releases/download/v1.0.0/flow-v1.0.0-x86_64-apple-darwin.tar.gz"
-      sha256 "0a5f375742d6815a52bc73633df70276d364cf1de2db3601933d4ce09d955138"
+      url "https://github.com/prism-universe/flow-lang/releases/download/v1.0.1/flow-v1.0.1-x86_64-apple-darwin.tar.gz"
+      sha256 "8ffa334a4269d8bfa41ee8f71b218dc864dc75ab1186dcf5622cc746eb4f0f26"
     end
   end
 
   on_linux do
-    url "https://github.com/prism-universe/flow-lang/releases/download/v1.0.0/flow-v1.0.0-x86_64-unknown-linux-gnu.tar.gz"
-    sha256 "aec65dd329347ce81aa2dd76f8aecc90eda44c33102a34abede5232bf3824424"
+    url "https://github.com/prism-universe/flow-lang/releases/download/v1.0.1/flow-v1.0.1-x86_64-unknown-linux-gnu.tar.gz"
+    sha256 "23383f435aed6b1a4173aeddb430ac4bdba2ad384837130ddace9d0541fec2ba"
   end
 
   def install

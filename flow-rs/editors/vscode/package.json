@@ -5,6 +5,10 @@
   "version": "1.0.1",
   "publisher": "prism-universe",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/prism-universe/flow-lang.git"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
