@@ -41,7 +41,7 @@ print(abs_val(-42))
 print(clamp(150))
 ```
 **What it shows:**
-- Running `flow inspect --json` marks **both** `ensure` postconditions as `"status": "proven"` at compile time via interval/sign analysis—zero external solver required.
+- Running `flow verify --json` (or `flow inspect --json`) marks **both** `ensure` postconditions as `"status": "proven"` at compile time via interval + relational analysis — zero external solver required. The relational form (`fn clamp(v: Int, lo: Int, hi: Int) -> Int require lo <= hi ensure result >= lo && result <= hi`) is also statically proven.
 - If a caller violates `require` with known constants or narrowed ranges, `flow check` rejects it immediately with `C001`.
 
 ---
@@ -151,6 +151,7 @@ Run it:
 cd flow-rs/examples/ai_pipeline
 flow run main.fl
 flow test main.fl
+flow verify --json main.fl
 flow inspect --json main.fl
 ```
 
@@ -198,7 +199,7 @@ test "rejects division by zero" {
   }
 }
 ```
-Run with `flow test <file.fl>` — each `test` block executes in isolation on a fresh VM in `< 1 ms`.
+Run with `flow test <file.fl>` — each `test` block executes in isolation on a fresh VM (`~1–2 ms` on small suites).
 
 ---
 

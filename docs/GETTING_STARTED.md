@@ -15,14 +15,23 @@ cargo build --release --manifest-path flow-rs/Cargo.toml
 ```
 
 ### One-Line Prebuilt Install (Recommended)
-- **Windows (PowerShell):**
+Download and verify `SHA256SUMS.txt` from [GitHub Releases](https://github.com/prism-universe/flow-lang/releases), or use a one-line installer (verifies SHA-256 automatically):
+- **Windows (PowerShell) — Slim (`~1.93 MB`):**
   ```powershell
-  $env:FLOW_REPO = "prism-universe/flow-lang"
   irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
   ```
-- **Linux / macOS:**
+- **Windows (PowerShell) — Full (`http`, `regex`, `sqlite`, `wasm`, `ai`):**
+  ```powershell
+  $env:FLOW_VARIANT = "full"
+  irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
+  ```
+- **Linux / macOS — Slim:**
   ```sh
-  FLOW_REPO="prism-universe/flow-lang" curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
+  ```
+- **Linux / macOS — Full:**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh -s -- --full
   ```
 
 ### Install onto `PATH`
@@ -71,6 +80,8 @@ allow_write = []
 allow_net = []
 allow_env = []
 allow_ffi = []
+allow_db = []
+allow_wasm = []
 max_steps = 500000
 ```
 
@@ -82,12 +93,14 @@ max_steps = 500000
 | :--- | :--- |
 | `flow run <file.fl> [flags]` | Execute a Flow script (deny-by-default sandbox; auto-loads sibling `flow.toml`). |
 | `flow check <file.fl> [--json]` | Type-check, verify static contracts, and emit capability manifest. |
-| `flow inspect --json <file.fl>` | Emit full schema: types, enums, functions, externs, tests, `std_modules`, `required_capabilities`, `required_ffi`, and `contract_proofs`. |
+| `flow verify <file.fl> [--json]` | Type-check, summarize `proven`/`runtime` contracts, and diff capabilities vs `flow.toml`. |
+| `flow fix <file.fl> [--write] [--json]` | Iteratively apply machine-applicable `FlowError.replacement` patches (BOM-safe) and re-check. |
+| `flow inspect --json <file.fl>` | Emit full schema: types, enums, functions, externs, tests, `std_modules`, `enabled_features`, `required_capabilities`, `required_ffi`, and `contract_proofs`. |
 | `flow test <file.fl> [flags]` | Run all `test "name" { ... }` blocks in isolation with timing. |
 | `flow fmt <file.fl> [--write]` | Format source to canonical Flow style. |
 | `flow repl` | Interactive REPL printing `=> value : Type`. |
 | `flow dis <file.fl>` | Disassemble compiled bytecode and nested closures. |
-| `flow lsp` | Start stdio JSON-RPC Language Server for editor diagnostics. |
+| `flow lsp` | Start stdio JSON-RPC Language Server (diagnostics, hover proofs, definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format). |
 | `flow add <pkg.fl> [--trust]` | Statically inspect, SHA-256 hash, lock in `flow.lock`, and block capability escalation unless `--trust`. |
 | `flow init [dir]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`). |
 
@@ -98,6 +111,8 @@ max_steps = 500000
 - `--allow-net=<host>` — Allow HTTP to matching host pattern (e.g., `api.example.com` or `*`)
 - `--allow-env=<key>` — Allow reading matching environment variable pattern
 - `--allow-ffi=<target>` — Allow `extern` target pattern (e.g., `cmd:python*` or `*`)
+- `--allow-db=<dir|:memory:>` — Allow SQLite DB access inside `<dir>` or `:memory:` (`ATTACH DATABASE` disabled)
+- `--allow-wasm=<dir>` — Allow loading/running fuel-metered WASM modules inside `<dir>`
 - `--no-fs` — Explicitly disable filesystem access
 - `--max-steps=<N>` — Instruction fuel limit (`R007` when exceeded)
 - `--json` — Emit structured JSON diagnostics on errors
@@ -131,7 +146,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 }
 ```
 - `require` runs before the body (and is checked statically on constant/interval-known calls → `C001`).
-- `ensure` binds `result` to the return value, runs on **both** normal and early `?` returns, and is checked statically by Flow's interval prover (`"status": "proven"` or `"runtime"` or `C002`).
+- `ensure` binds `result` to the return value, runs on **both** normal and early `?` returns, and is checked statically by Flow's interval + relational prover (overflow-safe `i64` bounds and shadowing invalidation; `"status": "proven"`, `"runtime"`, or `C002`).
 - `?` is **forbidden** inside `require`/`ensure` (`T013`).
 
 ### Pipelines (`|>`) & Lambdas (`|x| => ...`)
@@ -192,7 +207,7 @@ Import local files with `import "./helpers.fl"` (diamond imports deduplicated; c
 | `std/wasm` | `wasm_call_i64`, `wasm_call_str` *(requires `--features wasm`; fuel-metered linear memory ABI)* | `wasm.exec` |
 | `std/ai` | `cosine_similarity` *(pure)*; `ai_complete`, `ai_json` *(requires `--features ai`)* | `net.http` *(LLM calls)* |
 
-*(Pass `--allow-db=<dir|:memory:>` or `--allow-wasm=<dir>` on the CLI, or configure `allow_db` / `allow_wasm` in `flow.toml`. Rebuild with `--features full` to enable all optional modules at once. In default zero-dependency builds, disabled functions return a typed `Err(...)` naming the required Cargo feature.)*
+*(Pass `--allow-db=<dir|:memory:>` or `--allow-wasm=<dir>` on the CLI, or configure `allow_db` / `allow_wasm` in `flow.toml`. Rebuild with `--features full` to enable all 5 optional modules at once. In default zero-dependency builds, disabled functions return a typed `Err(...)` naming the required Cargo feature. Since `v1.0.1`, SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`) and HTTP/AI clients check `allow_net` on every redirect hop (max 5).)*
 
 ### Polyglot Subprocess Interop (`extern "cmd:..."`)
 ```text
@@ -210,11 +225,12 @@ extern "cmd:python worker.py" fn py_score(text: String) -> Result<String, String
 | Code | Category | Meaning |
 | :--- | :--- | :--- |
 | `E001–E004` | `LexError` | Invalid char, unterminated comment/string, bad escape |
-| `P001–P007` | `ParseError` | Missing newline (`P001`), chained comparison (`P004`), bad pattern (`P007`) |
+| `P001–P008` | `ParseError` | Missing newline (`P001`), chained comparison (`P004`), bad pattern (`P007`), max nesting depth `32` (`P008`) |
 | `M001–M002` | `ImportError` | Module not found (`M001`), circular import (`M002`) |
 | `T001–T005` | `TypeError` | Unknown type, mismatch, arity, duplicate decl, non-Bool contract |
 | `T007` | `TypeError` | Undefined identifier (includes `"replacement": "()"` for `Unit` and `std/*` hints) |
 | `T012–T014` | `TypeError` | Inference failure, invalid `?`, non-exhaustive `match` (lists missing variants) |
 | `T017–T019` | `TypeError` | Direct record cycle, unknown variant, closure across `extern fn` |
 | `C001–C002` | `ContractViolation` | `require` (`C001`) or `ensure` (`C002`) violated (static or runtime) |
-| `R001–R007` | `RuntimeError` | Div/mod zero (`R001`), OOB (`R002`), assert (`R003`), stack/re-entry depth (`R005`), extern (`R006`), fuel limit (`R007`) |
+| `R001–R007` | `RuntimeError` | Div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), stack/re-entry depth (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`) |
+| `I001` | `IOError` | CLI file not found |

@@ -1,6 +1,6 @@
 # Flow Language Specification — v1.0.0
 
-**Status:** Stable (`1.0.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (pure Rust `std`)
+**Status:** Stable (`1.0.x`, current `1.0.1`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
 
 ---
 
@@ -36,6 +36,7 @@ Flow is a statically typed, contract-verified, capability-sandboxed language bui
   - Flow-sensitive `IntRange` intervals with sign/non-zero tracking.
   - Relational ordering graph (`RelEnv` over `<=`, `<`, `==` with transitive closure) + branch-sensitive postcondition proving (e.g., `clamp(v, lo, hi)` with `require lo <= hi; ensure result >= lo && result <= hi` is statically **`proven`**).
   - Non-negative / literal `len(xs)` and `len_str(s)` bounds and `match` arm interval joining.
+  - **Soundness hardening (`1.0.1`):** `RelEnv` facts are invalidated on variable rebinding / shadowing inside `let`, and `IntRange::add`/`neg` guard against wrapping `i64` overflow (`i64::MAX + 1`, `-i64::MIN`).
 - Any contract not statically proven remains enforced at runtime.
 
 ## 5. Capability Sandbox Model
@@ -52,7 +53,9 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 | `wasm.exec` | `wasm_call_i64`, `wasm_call_str` | `--allow-wasm=<dir>` / `allow_wasm` |
 
 - Paths are canonicalized before prefix matching to block `../` traversal.
-- Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`).
+- Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
+- HTTP/AI clients disable automatic redirects and re-check `net.http` on every redirect hop (max 5).
+- SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) so SQL cannot escape `:memory:` or `--allow-db` directories.
 
 ## 6. `flow.toml` & `flow.lock` Schemas
 ```toml
@@ -77,11 +80,11 @@ max_steps = 500000
 | Range | Kind | Meaning |
 | :--- | :--- | :--- |
 | `E001–E004` | `LexError` | Invalid token, unterminated comment/string, bad escape |
-| `P001–P007` | `ParseError` | Missing newline, chained comparison, malformed pattern |
+| `P001–P008` | `ParseError` | Missing newline, chained comparison, malformed pattern, max expression nesting depth `32` (`P008`) |
 | `M001–M002` | `ImportError` | Module not found, circular import |
 | `T001–T019` | `TypeError` | Type mismatch, undefined ident (`T007`), inference (`T012`), `?` (`T013`), exhaustiveness (`T014`), cycle (`T017`), FFI closure (`T019`) |
 | `C001–C002` | `ContractViolation` | `require` (`C001`) / `ensure` (`C002`) violation (static or runtime) |
-| `R001–R007` | `RuntimeError` | Div/mod zero (`R001`), OOB (`R002`), assert (`R003`), depth (`R005`), extern (`R006`), fuel limit (`R007`) |
+| `R001–R007` | `RuntimeError` | Div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), depth (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`) |
 | `I001` | `IOError` | CLI file not found |
 
 ## 8. Compatibility Guarantee

@@ -163,6 +163,7 @@ res = flow_lang.run(
 | [`flow-py/`](flow-py/) | PyO3 Python bindings (`flow_lang`) with strict `bool`-vs-`int` boundary checks |
 | [`flow-rs/editors/vscode/`](flow-rs/editors/vscode/) | VS Code extension wired to `flow lsp` |
 | [`flow-rs/scripts/diff_oracle.py`](flow-rs/scripts/diff_oracle.py) | Differential parity harness vs frozen Python v0.5 oracle (`11/11` matched) |
+| [`flow-rs/tests/audit_regressions.rs`](flow-rs/tests/audit_regressions.rs) | Security & soundness regressions (`ATTACH`, `range` OOM/fuel, `RelEnv` shadowing, overflow, `P008`) |
 | [`registry/index.json`](registry/index.json) | Static registry prototype (1 sample package, `postinstall: false`) |
 
 ---
@@ -171,4 +172,4 @@ res = flow_lang.run(
 
 [SPEC v1.0](docs/SPEC_v1.0.md) · [Getting Started](docs/GETTING_STARTED.md) · [Examples](docs/EXAMPLES.md) · [Story of Flow](docs/FLOW_DOCUMENTARY.md) · [Distribution](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [License (Apache-2.0)](LICENSE)
 
-*Layout: `flow-rs/` (active zero-dep Rust engine) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
+*Layout: `flow-rs/` (23 files, 11,218 lines, 20 default / 25 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*

@@ -56,18 +56,21 @@ To ship a single native binary with zero external Cargo dependencies in the core
 - **Zero-Dep Stdlib & Optional Features:** 17 zero-dep modules (incl. `base64`, `bytes`, `path`, `url`, `template`, `log`, OS-entropy `uuid`, Hinnant ISO-8601 `time` w/ mock clock, immutable `map`, `list`), plus opt-in Cargo features (`regex`, `http`, `sqlite`, `wasm` w/ string ABI, `ai`, `full`).
 - **IDE & Python Integration:** Zero-dep stdio JSON-RPC `flow lsp` (hover proofs, definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format), VS Code client (`flow-rs/editors/vscode/`), and PyO3 bindings (`flow-py/`).
 - **Ecosystem & Spec:** Frozen [`SPEC_v1.0.md`](SPEC_v1.0.md), Scoop/Homebrew/winget manifests (`packaging/`), static registry prototype (`registry/index.json`), and dual slim/full cross-platform releases.
+- **Security & Soundness Hardening (`v1.0.1`):** Disabled SQLite `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), enforced per-hop `net.http` checks on HTTP/AI redirects (max 5), capped `range()` at `1,000,000` (`R002`) with fuel accounting (`R007`), invalidated `RelEnv` facts on `let` shadowing and guarded `IntRange` against `i64` overflow, and added parser nesting cap `MAX_NESTING_DEPTH = 32` (`P008`).
 
 ---
 
-## Key Numbers (`v1.0.0`)
+## Key Numbers (`v1.0.1`)
 
 | Metric | Value |
 | :--- | :--- |
 | External Cargo crates in default build | **0** (`std` + OS entropy APIs only) |
-| Slim binary size (Windows) | **~1.93 MB** |
+| Active Rust engine (`flow-rs/src/`) | **23 files, 11,218 lines** |
+| Slim binary size (Windows) | **1.93 MB** (`0.73 MB` zipped) |
+| Full binary archive size (Windows, `v1.0.0`) | **4.29 MB** zipped (`~9.5 MB` binary) |
+| Native Rust tests (`flow-rs/tests/`) | **20 default / 25 `--features full`** |
 | Python v0.5 oracle test suite | **55/55 passing** |
 | Differential oracle parity (`diff_oracle.py`) | **11/11 matched** |
-| Native Rust tests (`--features full`) | **20/20 passing** |
 | `fib(22)` vs Python v0.5 oracle VM | **~11.5x faster** (incl. Windows process spawn) |
 
 ---
