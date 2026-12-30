@@ -1,46 +1,26 @@
-//! Flow v0.5 CLI binary (zero external dependencies, deny-by-default sandbox).
-
-mod ast;
-mod bytecode;
-mod capabilities;
-mod checker;
-mod compiler;
-mod config;
-mod contracts;
-mod error;
-mod fmt;
-mod interop;
-mod lexer;
-mod loader;
-mod lsp;
-mod parser;
-mod pkg;
-mod stdlib;
-mod stdlib_ext;
-mod token;
-mod types;
-mod vm;
+//! Flow v0.6 CLI binary (zero external dependencies by default, deny-by-default sandbox).
 
 use std::fs;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use crate::ast::{Program, TopItem};
-use crate::bytecode::disassemble;
-use crate::capabilities::{collect_capability_details, CapabilityPolicy};
-use crate::checker::TypeChecker;
-use crate::compiler::BytecodeCompiler;
-use crate::config::{init_project, load_flow_toml};
-use crate::error::{json_escape, FlowError};
-use crate::fmt::format_program;
-use crate::interop::ExternAdapterSpec;
-use crate::lexer::Lexer;
-use crate::loader::load_program;
-use crate::lsp::run_lsp_server;
-use crate::parser::Parser;
-use crate::pkg::add_package;
-use crate::vm::{FlowVM, Value};
+use flow::ast::{Program, TopItem};
+use flow::bytecode::disassemble;
+use flow::capabilities::{collect_capability_details, CapabilityPolicy};
+use flow::checker::TypeChecker;
+use flow::compiler::BytecodeCompiler;
+use flow::config::{init_project, load_flow_toml};
+use flow::error::{json_escape, FlowError};
+use flow::fmt::format_program;
+use flow::interop::ExternAdapterSpec;
+use flow::lexer::Lexer;
+use flow::loader::load_program;
+use flow::lsp::run_lsp_server;
+use flow::parser::Parser;
+use flow::pkg::add_package;
+use flow::stdlib_ext;
+use flow::vm::{FlowVM, Value};
 
 struct CliArgs {
     command: String,
@@ -61,7 +41,7 @@ struct CliArgs {
 }
 
 fn format_version() -> String {
-    let feats = crate::stdlib_ext::enabled_features();
+    let feats = stdlib_ext::enabled_features();
     if feats.is_empty() {
         format!("flow {}", env!("CARGO_PKG_VERSION"))
     } else {
@@ -305,7 +285,7 @@ fn build_inspect_json(program: &Program, checker: &TypeChecker) -> String {
         })
         .collect();
 
-    let enabled_feats = crate::stdlib_ext::enabled_features();
+    let enabled_feats = stdlib_ext::enabled_features();
     format!(
         "{{\"ok\":true,\"types\":[{}],\"enums\":[{}],\"functions\":[{}],\"externs\":[{}],\"tests\":{},\"std_modules\":{},\"enabled_features\":{},\"required_capabilities\":{},\"required_ffi\":{},\"contract_proofs\":[{}]}}",
         types_json.join(","),
@@ -353,7 +333,7 @@ fn run_tests(args: &CliArgs, path: &str, source: &str) -> Result<bool, FlowError
     let start_all = Instant::now();
     for t in &test_decls {
         let mut items = base_items.clone();
-        items.push(TopItem::Expr(crate::ast::Expr::Block(t.body.clone())));
+        items.push(TopItem::Expr(flow::ast::Expr::Block(t.body.clone())));
         let tprog = Program { items, span: t.span.clone() };
         let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone()).compile(&tprog);
         let mut out = io::stdout();

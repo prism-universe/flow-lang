@@ -4,10 +4,14 @@ param(
     [string]$InstallDir = "$env:LOCALAPPDATA\flow\bin",
     [string]$BinaryPath = "",
     [string]$Repo = $(if ($env:FLOW_REPO) { $env:FLOW_REPO } else { "prism-universe/flow-lang" }),
-    [string]$Version = $env:FLOW_VERSION
+    [string]$Version = $env:FLOW_VERSION,
+    [string]$Variant = $(if ($env:FLOW_VARIANT) { $env:FLOW_VARIANT } else { "slim" }),
+    [switch]$Full
 )
 
 $ErrorActionPreference = "Stop"
+if ($Full) { $Variant = "full" }
+$prefix = if ($Variant -eq "full") { "flow-full" } else { "flow" }
 if (-not $BinaryPath -and $PSScriptRoot) {
     $BinaryPath = Join-Path $PSScriptRoot "..\target\release\flow.exe"
 }
@@ -20,7 +24,7 @@ if ($BinaryPath -and (Test-Path $BinaryPath)) {
     Write-Host "Installed local flow.exe to $dest"
 } elseif ($Repo) {
     $tag = if ($Version) { $Version } else { (Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest").tag_name }
-    $asset = "flow-$tag-x86_64-pc-windows-msvc.zip"
+    $asset = "$prefix-$tag-x86_64-pc-windows-msvc.zip"
     $baseUrl = "https://github.com/$Repo/releases/download/$tag"
     $tmp = Join-Path $env:TEMP ("flow_dl_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
@@ -38,7 +42,7 @@ if ($BinaryPath -and (Test-Path $BinaryPath)) {
 
         Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
         Copy-Item -Path (Join-Path $tmp "flow.exe") -Destination $dest -Force
-        Write-Host "Verified SHA-256 and installed flow $tag to $dest"
+        Write-Host "Verified SHA-256 and installed $prefix $tag to $dest"
     } finally {
         Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     }

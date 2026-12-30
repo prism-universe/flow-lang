@@ -37,39 +37,53 @@ jobs:
         with:
           targets: ${{ matrix.targets }}
 
-      - name: Build & Package (Unix)
+      - name: Build & Package (Unix — slim + full)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
           set -euo pipefail
           IFS=',' read -ra TARGETS <<< "${{ matrix.targets }}"
           for TARGET in "${TARGETS[@]}"; do
-            cargo build --release --target "$TARGET" --manifest-path flow-rs/Cargo.toml
-            PKG="flow-${GITHUB_REF_NAME}-${TARGET}"
-            mkdir -p "dist/$PKG"
-            cp "flow-rs/target/${TARGET}/release/${{ matrix.bin }}" "dist/$PKG/"
-            cp README.md "dist/$PKG/"
-            cp LICENSE "dist/$PKG/"
-            cp -r docs "dist/$PKG/"
-            tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
-            rm -rf "dist/$PKG"
+            for VARIANT in slim full; do
+              if [ "$VARIANT" = "full" ]; then
+                cargo build --release --target "$TARGET" --features full --manifest-path flow-rs/Cargo.toml
+                PKG="flow-full-${GITHUB_REF_NAME}-${TARGET}"
+              else
+                cargo build --release --target "$TARGET" --manifest-path flow-rs/Cargo.toml
+                PKG="flow-${GITHUB_REF_NAME}-${TARGET}"
+              fi
+              mkdir -p "dist/$PKG"
+              cp "flow-rs/target/${TARGET}/release/${{ matrix.bin }}" "dist/$PKG/"
+              cp README.md "dist/$PKG/"
+              cp LICENSE "dist/$PKG/"
+              cp -r docs "dist/$PKG/"
+              tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
+              rm -rf "dist/$PKG"
+            done
           done
 
-      - name: Build & Package (Windows)
+      - name: Build & Package (Windows — slim + full)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
           $target = "${{ matrix.targets }}"
-          cargo build --release --target $target --manifest-path flow-rs/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $pkg = "flow-${{ github.ref_name }}-$target"
-          New-Item -ItemType Directory -Path "dist/$pkg" -Force | Out-Null
-          Copy-Item "flow-rs/target/$target/release/${{ matrix.bin }}" "dist/$pkg/"
-          Copy-Item "README.md" "dist/$pkg/"
-          Copy-Item "LICENSE" "dist/$pkg/"
-          Copy-Item "docs" "dist/$pkg/docs" -Recurse
-          Compress-Archive -Path "dist/$pkg/*" -DestinationPath "dist/$pkg.zip" -Force
-          Remove-Item -Recurse -Force "dist/$pkg"
+          foreach ($variant in @("slim", "full")) {
+            if ($variant -eq "full") {
+              cargo build --release --target $target --features full --manifest-path flow-rs/Cargo.toml
+              $pkg = "flow-full-${{ github.ref_name }}-$target"
+            } else {
+              cargo build --release --target $target --manifest-path flow-rs/Cargo.toml
+              $pkg = "flow-${{ github.ref_name }}-$target"
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            New-Item -ItemType Directory -Path "dist/$pkg" -Force | Out-Null
+            Copy-Item "flow-rs/target/$target/release/${{ matrix.bin }}" "dist/$pkg/"
+            Copy-Item "README.md" "dist/$pkg/"
+            Copy-Item "LICENSE" "dist/$pkg/"
+            Copy-Item "docs" "dist/$pkg/docs" -Recurse
+            Compress-Archive -Path "dist/$pkg/*" -DestinationPath "dist/$pkg.zip" -Force
+            Remove-Item -Recurse -Force "dist/$pkg"
+          }
 
       - uses: actions/upload-artifact@v4
         with:

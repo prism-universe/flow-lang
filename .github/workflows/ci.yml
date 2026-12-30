@@ -13,12 +13,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build flow-rs (release, zero deps)
         run: cargo build --release --manifest-path flow-rs/Cargo.toml
+      - name: Run native Rust tests (default zero-dep)
+        run: cargo test --manifest-path flow-rs/Cargo.toml
+      - name: Check --features full compilation
+        run: cargo check --manifest-path flow-rs/Cargo.toml --features full
       - name: Run ai_pipeline example & tests
         working-directory: flow-rs/examples/ai_pipeline
         run: |
           ../../target/release/flow run main.fl
           ../../target/release/flow test main.fl
           ../../target/release/flow inspect --json main.fl
+      - name: Smoke-test install.sh (local & flag parsing)
+        run: |
+          sh -n flow-rs/scripts/install.sh
+          FLOW_INSTALL_DIR=/tmp/flow-smoke sh flow-rs/scripts/install.sh flow-rs/target/release/flow
+          /tmp/flow-smoke/flow --version
 
   test-python-oracle:
     runs-on: ubuntu-latest

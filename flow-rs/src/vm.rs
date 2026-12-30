@@ -145,6 +145,7 @@ pub struct FlowVM<'a> {
     reentry_depth: usize,
     pub remaining_steps: u64,
     pub result_type_id: u16,
+    pub mock_clock_ms: Option<i64>,
     pub extern_specs: std::collections::HashMap<String, ExternAdapterSpec>,
     #[cfg(feature = "sqlite")]
     pub sqlite_mem: Option<rusqlite::Connection>,
@@ -163,6 +164,7 @@ impl<'a> FlowVM<'a> {
             reentry_depth: 0,
             remaining_steps: u64::MAX,
             result_type_id: 0,
+            mock_clock_ms: None,
             extern_specs: std::collections::HashMap::new(),
             #[cfg(feature = "sqlite")]
             sqlite_mem: None,
@@ -172,6 +174,15 @@ impl<'a> FlowVM<'a> {
 
     pub fn set_max_steps(&mut self, steps: u64) {
         self.remaining_steps = steps;
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        self.mock_clock_ms.unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64
+        })
     }
 
     #[inline]

@@ -1,23 +1,22 @@
 # Flow Distribution Guide
 
-Everything needed to release, install, and distribute **Flow (`flow-rs`)** across Windows, Linux, and macOS as a **zero-dependency single binary**.
+Everything needed to release, install, and distribute **Flow (`flow-rs`)** across Windows, Linux, and macOS in both **slim (zero-dependency)** and **full (`--features full`)** builds.
 
 ---
 
-## 1. Automated Cross-Platform Releases
+## 1. Automated Cross-Platform Dual Releases
 
-[`.github/workflows/release.yml`](../.github/workflows/release.yml) automatically builds and publishes binaries when you push a version tag:
+[`.github/workflows/release.yml`](../.github/workflows/release.yml) automatically builds and publishes **both** variants when you push a version tag:
 
 ```powershell
-git tag v0.5.0
-git push origin v0.5.0
+git tag v0.6.0
+git push origin v0.6.0
 ```
 
-Artifacts produced for each release:
-- `flow-v0.5.0-x86_64-pc-windows-msvc.zip`
-- `flow-v0.5.0-x86_64-unknown-linux-gnu.tar.gz`
-- `flow-v0.5.0-aarch64-apple-darwin.tar.gz`
-- `flow-v0.5.0-x86_64-apple-darwin.tar.gz`
+Artifacts produced for each release (both slim and full across all 4 targets + checksums):
+- `flow-v0.6.0-<target>.{zip,tar.gz}` — zero-dependency core (`~1.6 MB`)
+- `flow-full-v0.6.0-<target>.{zip,tar.gz}` — includes `std/http`, `std/regex`, `std/sqlite`, and `std/wasm` (`~9.5 MB`)
+- Targets: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`
 - `SHA256SUMS.txt` (verified automatically by `install.ps1` and `install.sh`)
 
 ---
@@ -30,24 +29,31 @@ Artifacts produced for each release:
 flow --version
 ```
 
-### Remote GitHub Release Install (Once Published)
-- **Windows (PowerShell):**
+### Remote GitHub Release Install
+- **Windows (PowerShell) — Slim:**
   ```powershell
-  $env:FLOW_REPO = "prism-universe/flow-lang"
   irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
   ```
-- **Linux / macOS:**
+- **Windows (PowerShell) — Full (`http`, `regex`, `sqlite`, `wasm`):**
+  ```powershell
+  $env:FLOW_VARIANT = "full"
+  irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
+  ```
+- **Linux / macOS — Slim:**
   ```sh
-  FLOW_REPO="prism-universe/flow-lang" curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
+  ```
+- **Linux / macOS — Full:**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh -s -- --full
   ```
 
-Both installers verify the archive's **SHA-256 checksum** against `SHA256SUMS.txt` before copying the binary onto `PATH`.
+Both installers install the binary as `flow` / `flow.exe` onto `PATH` and verify the archive's **SHA-256 checksum** against `SHA256SUMS.txt` before copying it.
 
 ---
 
-## 3. Package Manager Next Steps (Once v0.5.0 Release Is Live)
+## 3. Upcoming Distribution Channels
 
-1. **Scoop (Windows):** Add a `flow.json` bucket pointing to `flow-v0.5.0-x86_64-pc-windows-msvc.zip` + its SHA-256 from `SHA256SUMS.txt`.
-2. **Homebrew (macOS/Linux):** Add `Formula/flow.rb` pointing to the `.tar.gz` release URLs + SHA-256 hashes.
-3. **VS Code Marketplace:** Package `flow-rs/editors/vscode/` with `vsce package` and wire an extension client calling `flow lsp`.
-4. **PyPI (`pip install flow-lang`):** Add a thin PyO3 crate wrapping `flow-rs` so Python AI agents can call `flow.run(code, allow_read=[...])` in-process at Rust speed.
+1. **VS Code Marketplace (Phase 2):** Package `flow-rs/editors/vscode/` with a lightweight LSP client calling `flow lsp`.
+2. **PyPI (`pip install flow-lang`, Phase 3):** Thin PyO3 crate wrapping `flow::*` (already exposed via `flow-rs/src/lib.rs`).
+3. **Scoop / Homebrew / winget (Phase 5):** Manifests pointing directly to the release archives + `SHA256SUMS.txt`.

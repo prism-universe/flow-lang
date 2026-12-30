@@ -1,16 +1,35 @@
 #!/usr/bin/env sh
 # Flow single-binary installer for Linux / macOS
 # Supports local build install OR remote GitHub Release download with SHA-256 verification.
+# Use `--full` (or FLOW_VARIANT=full) to install the build with http, regex, sqlite, and wasm enabled.
 set -eu
 
 INSTALL_DIR="${FLOW_INSTALL_DIR:-$HOME/.local/bin}"
-SRC_BIN="${1:-$(dirname "$0")/../target/release/flow}"
 REPO="${FLOW_REPO:-prism-universe/flow-lang}"
 VERSION="${FLOW_VERSION:-}"
+VARIANT="${FLOW_VARIANT:-slim}"
+SRC_BIN=""
+
+for arg in "$@"; do
+  case "$arg" in
+    --full) VARIANT="full" ;;
+    --slim) VARIANT="slim" ;;
+    *) SRC_BIN="$arg" ;;
+  esac
+done
+
+if [ -z "$SRC_BIN" ] && [ -n "${0:-}" ] && [ -f "$(dirname "$0")/../target/release/flow" ]; then
+  SRC_BIN="$(dirname "$0")/../target/release/flow"
+fi
+
+PREFIX="flow"
+if [ "$VARIANT" = "full" ]; then
+  PREFIX="flow-full"
+fi
 
 mkdir -p "$INSTALL_DIR"
 
-if [ -f "$SRC_BIN" ]; then
+if [ -n "$SRC_BIN" ] && [ -f "$SRC_BIN" ]; then
   cp "$SRC_BIN" "$INSTALL_DIR/flow"
   chmod +x "$INSTALL_DIR/flow"
   echo "Installed local flow to $INSTALL_DIR/flow"
@@ -18,8 +37,8 @@ if [ -f "$SRC_BIN" ]; then
 fi
 
 if [ -z "$REPO" ]; then
-  echo "Local binary not found at $SRC_BIN and FLOW_REPO not set." >&2
-  echo "Usage: FLOW_REPO=owner/flow ./install.sh" >&2
+  echo "Local binary not found and FLOW_REPO not set." >&2
+  echo "Usage: FLOW_REPO=owner/flow ./install.sh [--full]" >&2
   exit 1
 fi
 
@@ -33,11 +52,12 @@ case "$OS-$ARCH" in
 esac
 
 TAG="${VERSION:-$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)}"
-ASSET="flow-${TAG}-${TARGET}.tar.gz"
+ASSET="${PREFIX}-${TAG}-${TARGET}.tar.gz"
 BASE="https://github.com/$REPO/releases/download/$TAG"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+echo "Downloading $BASE/$ASSET ..."
 curl -fsSL "$BASE/$ASSET" -o "$TMP/$ASSET"
 curl -fsSL "$BASE/SHA256SUMS.txt" -o "$TMP/SHA256SUMS.txt"
 
@@ -49,6 +69,6 @@ if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
 fi
 
 tar -C "$TMP" -xzf "$TMP/$ASSET"
-cp "$TMP/flow-${TAG}-${TARGET}/flow" "$INSTALL_DIR/flow"
+cp "$TMP/${PREFIX}-${TAG}-${TARGET}/flow" "$INSTALL_DIR/flow"
 chmod +x "$INSTALL_DIR/flow"
-echo "Verified SHA-256 and installed flow $TAG to $INSTALL_DIR/flow"
+echo "Verified SHA-256 and installed $PREFIX $TAG to $INSTALL_DIR/flow"

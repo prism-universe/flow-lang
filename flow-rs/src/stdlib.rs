@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::{FlowError, SourceSpan};
 use crate::types::FlowType;
@@ -29,7 +28,16 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool",
     "abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round",
     "sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all",
-    "sha256", "unix_time_ms", "csv_parse", "env_get",
+    "chunk", "flatten", "zip", "find",
+    "sha256", "csv_parse", "env_get",
+    "unix_time_ms", "format_iso8601", "parse_iso8601", "add_seconds", "diff_ms", "set_mock_clock_ms", "clear_mock_clock",
+    "b64_encode", "b64_decode", "hex_encode", "hex_decode", "url_encode", "url_decode",
+    "bytes_from_str", "bytes_to_str", "bytes_len", "bytes_slice", "bytes_concat",
+    "path_join", "path_ext", "path_stem", "path_normalize",
+    "url_parse", "url_join", "url_query_params",
+    "render_template",
+    "log_info", "log_warn", "log_error",
+    "uuid_v4", "uuid_v7",
     "http_get", "http_post", "http_request",
     "regex_match", "regex_find", "regex_find_all", "regex_replace",
     "db_exec", "db_query",
@@ -43,10 +51,17 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/json" => Some(&["json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool"]),
         "std/str" => Some(&["split", "join", "trim", "starts_with", "contains", "to_int", "to_float", "replace", "to_upper", "to_lower"]),
         "std/math" => Some(&["abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round"]),
-        "std/list" => Some(&["sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all"]),
+        "std/list" => Some(&["sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all", "chunk", "flatten", "zip", "find"]),
         "std/map" => Some(&["map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge"]),
         "std/hash" => Some(&["sha256"]),
-        "std/time" => Some(&["unix_time_ms"]),
+        "std/time" => Some(&["unix_time_ms", "format_iso8601", "parse_iso8601", "add_seconds", "diff_ms", "set_mock_clock_ms", "clear_mock_clock"]),
+        "std/base64" => Some(&["b64_encode", "b64_decode", "hex_encode", "hex_decode", "url_encode", "url_decode"]),
+        "std/bytes" => Some(&["bytes_from_str", "bytes_to_str", "bytes_len", "bytes_slice", "bytes_concat"]),
+        "std/path" => Some(&["path_join", "path_ext", "path_stem", "path_normalize"]),
+        "std/url" => Some(&["url_parse", "url_join", "url_query_params"]),
+        "std/template" => Some(&["render_template"]),
+        "std/log" => Some(&["log_info", "log_warn", "log_error"]),
+        "std/uuid" => Some(&["uuid_v4", "uuid_v7"]),
         "std/csv" => Some(&["csv_parse"]),
         "std/env" => Some(&["env_get"]),
         "std/http" => Some(&["http_get", "http_post", "http_request"]),
@@ -60,7 +75,8 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
 pub fn std_module_for_builtin(name: &str) -> Option<&'static str> {
     let mods = [
         "std/fs", "std/json", "std/str", "std/math", "std/list", "std/map",
-        "std/hash", "std/time", "std/csv", "std/env", "std/http",
+        "std/hash", "std/time", "std/base64", "std/bytes", "std/path", "std/url",
+        "std/template", "std/log", "std/uuid", "std/csv", "std/env", "std/http",
         "std/regex", "std/sqlite", "std/wasm",
     ];
     for m in mods {
@@ -136,6 +152,10 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "unique_str" => s(vec![lst(Str)], lst(Str), vec![]),
         "any" => s(vec![lst(ta()), Fn { params: vec![ta()], ret: Box::new(Bool) }], Bool, vec!["A"]),
         "all" => s(vec![lst(ta()), Fn { params: vec![ta()], ret: Box::new(Bool) }], Bool, vec!["A"]),
+        "chunk" => s(vec![lst(ta()), Int], res(lst(lst(ta())), Str), vec!["A"]),
+        "flatten" => s(vec![lst(lst(ta()))], lst(ta()), vec!["A"]),
+        "zip" => s(vec![lst(ta()), lst(ta())], lst(lst(ta())), vec!["A"]),
+        "find" => s(vec![lst(ta()), Fn { params: vec![ta()], ret: Box::new(Bool) }], res(ta(), Str), vec!["A"]),
         // std/map (immutable Map<String, V>)
         "map_new" => s(vec![], Map(Box::new(ta())), vec!["A"]),
         "map_set" => s(vec![Map(Box::new(ta())), Str, ta()], Map(Box::new(ta())), vec!["A"]),
@@ -148,6 +168,43 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         // std/hash, std/time, std/csv, std/env, std/http
         "sha256" => s(vec![Str], Str, vec![]),
         "unix_time_ms" => s(vec![], Int, vec![]),
+        "format_iso8601" => s(vec![Int], Str, vec![]),
+        "parse_iso8601" => s(vec![Str], res(Int, Str), vec![]),
+        "add_seconds" => s(vec![Int, Int], Int, vec![]),
+        "diff_ms" => s(vec![Int, Int], Int, vec![]),
+        "set_mock_clock_ms" => s(vec![Int], Unit, vec![]),
+        "clear_mock_clock" => s(vec![], Unit, vec![]),
+        // std/base64
+        "b64_encode" => s(vec![Str], Str, vec![]),
+        "b64_decode" => s(vec![Str], res(Str, Str), vec![]),
+        "hex_encode" => s(vec![Str], Str, vec![]),
+        "hex_decode" => s(vec![Str], res(Str, Str), vec![]),
+        "url_encode" => s(vec![Str], Str, vec![]),
+        "url_decode" => s(vec![Str], res(Str, Str), vec![]),
+        // std/bytes (List<Int>)
+        "bytes_from_str" => s(vec![Str], lst(Int), vec![]),
+        "bytes_to_str" => s(vec![lst(Int)], res(Str, Str), vec![]),
+        "bytes_len" => s(vec![lst(Int)], Int, vec![]),
+        "bytes_slice" => s(vec![lst(Int), Int, Int], lst(Int), vec![]),
+        "bytes_concat" => s(vec![lst(Int), lst(Int)], lst(Int), vec![]),
+        // std/path
+        "path_join" => s(vec![Str, Str], Str, vec![]),
+        "path_ext" => s(vec![Str], Str, vec![]),
+        "path_stem" => s(vec![Str], Str, vec![]),
+        "path_normalize" => s(vec![Str], Str, vec![]),
+        // std/url
+        "url_parse" => s(vec![Str], res(Map(Box::new(Str)), Str), vec![]),
+        "url_join" => s(vec![Str, Str], res(Str, Str), vec![]),
+        "url_query_params" => s(vec![Str], res(Map(Box::new(Str)), Str), vec![]),
+        // std/template
+        "render_template" => s(vec![Str, Map(Box::new(Str))], Str, vec![]),
+        // std/log
+        "log_info" => s(vec![Str, Map(Box::new(Str))], Unit, vec![]),
+        "log_warn" => s(vec![Str, Map(Box::new(Str))], Unit, vec![]),
+        "log_error" => s(vec![Str, Map(Box::new(Str))], Unit, vec![]),
+        // std/uuid
+        "uuid_v4" => s(vec![], res(Str, Str), vec![]),
+        "uuid_v7" => s(vec![], res(Str, Str), vec![]),
         "csv_parse" => s(vec![Str], res(lst(lst(Str)), Str), vec![]),
         "env_get" => s(vec![Str], res(Str, Str), vec![]),
         "http_get" => s(vec![Str], res(Str, Str), vec![]),
@@ -444,10 +501,182 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             let Value::Str(s) = &args[0] else { unreachable!() };
             Ok(Value::Str(sha256_hex(s.as_bytes())))
         }
-        "unix_time_ms" => {
-            let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
-            Ok(Value::Int(ms))
+        "chunk" => {
+            let (Value::List(xs), Value::Int(size)) = (&args[0], &args[1]) else { unreachable!() };
+            if *size <= 0 {
+                return Ok(vm.make_err("chunk size must be positive"));
+            }
+            let out: Vec<Value> = xs.chunks(*size as usize).map(|c| Value::List(c.to_vec())).collect();
+            Ok(vm.make_ok(Value::List(out)))
         }
+        "flatten" => {
+            let Value::List(xs) = &args[0] else { unreachable!() };
+            let mut out = Vec::new();
+            for item in xs {
+                if let Value::List(inner) = item {
+                    out.extend(inner.iter().cloned());
+                }
+            }
+            Ok(Value::List(out))
+        }
+        "zip" => {
+            let (Value::List(a), Value::List(b)) = (&args[0], &args[1]) else { unreachable!() };
+            let out: Vec<Value> = a
+                .iter()
+                .zip(b.iter())
+                .map(|(x, y)| Value::List(vec![x.clone(), y.clone()]))
+                .collect();
+            Ok(Value::List(out))
+        }
+        "find" => {
+            let Value::List(xs) = args[0].clone() else { unreachable!() };
+            let f = args[1].clone();
+            for item in xs {
+                if let Value::Bool(true) = vm.call_value(f.clone(), vec![item.clone()], span)? {
+                    return Ok(vm.make_ok(item));
+                }
+            }
+            Ok(vm.make_err("No matching element found"))
+        }
+        "unix_time_ms" => Ok(Value::Int(vm.now_ms())),
+        "format_iso8601" => {
+            let Value::Int(ms) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::format_iso8601(*ms)))
+        }
+        "parse_iso8601" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            match crate::stdlib_pure::parse_iso8601(s) {
+                Ok(ms) => Ok(vm.make_ok(Value::Int(ms))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "add_seconds" => {
+            let (Value::Int(ms), Value::Int(secs)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Int(ms.saturating_add(secs.saturating_mul(1000))))
+        }
+        "diff_ms" => {
+            let (Value::Int(a), Value::Int(b)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Int(a.saturating_sub(*b)))
+        }
+        "set_mock_clock_ms" => {
+            let Value::Int(ms) = &args[0] else { unreachable!() };
+            vm.mock_clock_ms = Some(*ms);
+            Ok(Value::Unit)
+        }
+        "clear_mock_clock" => {
+            vm.mock_clock_ms = None;
+            Ok(Value::Unit)
+        }
+        "b64_encode" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::b64_encode(s.as_bytes())))
+        }
+        "b64_decode" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            match crate::stdlib_pure::b64_decode(s) {
+                Ok(d) => Ok(vm.make_ok(Value::Str(d))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "hex_encode" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::hex_encode(s.as_bytes())))
+        }
+        "hex_decode" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            match crate::stdlib_pure::hex_decode(s) {
+                Ok(d) => Ok(vm.make_ok(Value::Str(d))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "url_encode" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::url_encode(s)))
+        }
+        "url_decode" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            match crate::stdlib_pure::url_decode(s) {
+                Ok(d) => Ok(vm.make_ok(Value::Str(d))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "bytes_from_str" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(crate::stdlib_pure::bytes_from_str(s))
+        }
+        "bytes_to_str" => {
+            let Value::List(bs) = &args[0] else { unreachable!() };
+            Ok(crate::stdlib_pure::bytes_to_str(vm, bs))
+        }
+        "bytes_len" => {
+            let Value::List(bs) = &args[0] else { unreachable!() };
+            Ok(Value::Int(bs.len() as i64))
+        }
+        "bytes_slice" => {
+            let (Value::List(bs), Value::Int(start), Value::Int(end)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_pure::bytes_slice(bs, *start, *end))
+        }
+        "bytes_concat" => {
+            let (Value::List(a), Value::List(b)) = (&args[0], &args[1]) else { unreachable!() };
+            let mut out = a.clone();
+            out.extend(b.iter().cloned());
+            Ok(Value::List(out))
+        }
+        "path_join" => {
+            let (Value::Str(a), Value::Str(b)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::path_join(a, b)))
+        }
+        "path_ext" => {
+            let Value::Str(p) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::path_ext(p)))
+        }
+        "path_stem" => {
+            let Value::Str(p) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::path_stem(p)))
+        }
+        "path_normalize" => {
+            let Value::Str(p) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::path_normalize(p)))
+        }
+        "url_parse" => {
+            let Value::Str(u) = &args[0] else { unreachable!() };
+            Ok(crate::stdlib_pure::url_parse(vm, u))
+        }
+        "url_join" => {
+            let (Value::Str(b), Value::Str(rel)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_pure::url_join(vm, b, rel))
+        }
+        "url_query_params" => {
+            let Value::Str(u) = &args[0] else { unreachable!() };
+            Ok(crate::stdlib_pure::url_query_params(vm, u))
+        }
+        "render_template" => {
+            let (Value::Str(tpl), Value::Map(vars)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::render_template(tpl, vars)))
+        }
+        "log_info" => {
+            let (Value::Str(msg), Value::Map(fields)) = (&args[0], &args[1]) else { unreachable!() };
+            crate::stdlib_pure::emit_log(vm, "INFO", msg, fields);
+            Ok(Value::Unit)
+        }
+        "log_warn" => {
+            let (Value::Str(msg), Value::Map(fields)) = (&args[0], &args[1]) else { unreachable!() };
+            crate::stdlib_pure::emit_log(vm, "WARN", msg, fields);
+            Ok(Value::Unit)
+        }
+        "log_error" => {
+            let (Value::Str(msg), Value::Map(fields)) = (&args[0], &args[1]) else { unreachable!() };
+            crate::stdlib_pure::emit_log(vm, "ERROR", msg, fields);
+            Ok(Value::Unit)
+        }
+        "uuid_v4" => match crate::stdlib_pure::uuid_v4() {
+            Ok(id) => Ok(vm.make_ok(Value::Str(id))),
+            Err(e) => Ok(vm.make_err(e)),
+        },
+        "uuid_v7" => match crate::stdlib_pure::uuid_v7(vm.now_ms()) {
+            Ok(id) => Ok(vm.make_ok(Value::Str(id))),
+            Err(e) => Ok(vm.make_err(e)),
+        },
         "csv_parse" => {
             let Value::Str(s) = &args[0] else { unreachable!() };
             let mut rows = Vec::new();

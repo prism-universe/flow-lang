@@ -69,14 +69,22 @@ Run `flow inspect --json app.fl` **before executing a single line**:
 
 ### Windows (PowerShell)
 ```powershell
-$env:FLOW_REPO = "prism-universe/flow-lang"
+# Default slim zero-dependency build (~1.6 MB)
+irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
+
+# Optional full build (adds std/http, std/regex, std/sqlite, std/wasm)
+$env:FLOW_VARIANT = "full"
 irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
 flow --version
 ```
 
 ### Linux / macOS
 ```sh
-FLOW_REPO="prism-universe/flow-lang" curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
+# Default slim zero-dependency build
+curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh
+
+# Optional full build (adds std/http, std/regex, std/sqlite, std/wasm)
+curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh | sh -s -- --full
 flow --version
 ```
 
@@ -105,6 +113,7 @@ flow repl                   # Interactive prompt (=> value : Type)
 | **Core dependencies** | **0** (100% pure Rust `std`, `1.54 MB` binary; optional `--features http,regex,sqlite,wasm,full`) |
 | **Contracts (`require` / `ensure`)** | Header-level, interval-proven statically, enforced at runtime (even on `?` exits) |
 | **Data modeling** | Immutable records (`type`), generic ADTs (`enum`), `Map<String, V>` (`std/map`), exhaustive `match` |
+| **Stdlib (`std/*`)** | 17 zero-dep modules (incl. `base64`, `bytes`, `path`, `url`, `template`, `log`, `uuid`, `time`, `list`, `map`) + 4 opt-in feature modules (`http`, `regex`, `sqlite`, `wasm`) |
 | **Error handling** | Zero exceptions — `Result<T, E>` + `?` everywhere (including sandbox denials) |
 | **AI diagnostics** | Native `--json` errors with exact spans, hints, and `"replacement"` patches |
 | **Sandboxing** | Deny-by-default (`--allow-read/write/net/env/ffi/db/wasm`), canonicalized paths, `--max-steps` fuel limit (`R007`) |

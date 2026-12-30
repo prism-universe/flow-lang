@@ -170,13 +170,20 @@ Import local files with `import "./helpers.fl"` (diamond imports deduplicated; c
 | :--- | :--- | :--- |
 | *(core globals)* | `print`, `str`, `len`, `len_str`, `range`, `push`, `concat`, `map`, `filter`, `reduce`, `assert` | pure |
 | `std/math` | `abs_int`, `abs_float`, `min_int`, `max_int`, `sqrt`, `pow`, `floor`, `ceil`, `round` | pure |
-| `std/list` | `sort_int`, `sort_str`, `reverse`, `take`, `drop`, `unique_int`, `unique_str`, `any`, `all` | pure |
+| `std/list` | `sort_int`, `sort_str`, `reverse`, `take`, `drop`, `unique_int`, `unique_str`, `any`, `all`, `chunk`, `flatten`, `zip`, `find` | pure |
 | `std/map` | `map_new`, `map_set`, `map_get`, `map_has`, `map_remove`, `map_keys`, `map_len`, `map_merge` | pure |
 | `std/str` | `split`, `join`, `trim`, `starts_with`, `contains`, `replace`, `to_upper`, `to_lower`, `to_int`, `to_float` | pure |
+| `std/base64` | `b64_encode`, `b64_decode`, `hex_encode`, `hex_decode`, `url_encode`, `url_decode` | pure |
+| `std/bytes` | `bytes_from_str`, `bytes_to_str`, `bytes_len`, `bytes_slice`, `bytes_concat` (`List<Int>`) | pure |
+| `std/path` | `path_join`, `path_ext`, `path_stem`, `path_normalize` | pure |
+| `std/url` | `url_parse`, `url_join`, `url_query_params` | pure |
+| `std/template` | `render_template` (auto HTML-escaping `{{key}}` interpolation) | pure |
+| `std/log` | `log_info`, `log_warn`, `log_error` (structured JSON lines with active clock timestamp) | pure |
+| `std/uuid` | `uuid_v4`, `uuid_v7` (zero-dep OS entropy: `BCryptGenRandom` / `/dev/urandom`) | pure |
 | `std/json` | `json_valid`, `json_get_str`, `json_get_int`, `json_get_float`, `json_get_bool` | pure |
 | `std/csv` | `csv_parse` | pure |
 | `std/hash` | `sha256` | pure |
-| `std/time` | `unix_time_ms` | pure |
+| `std/time` | `unix_time_ms`, `format_iso8601`, `parse_iso8601`, `add_seconds`, `diff_ms`, `set_mock_clock_ms`, `clear_mock_clock` | pure |
 | `std/fs` | `read_file`, `write_file` | `fs.read`, `fs.write` |
 | `std/env` | `env_get` | `env.read` |
 | `std/http` | `http_get`, `http_post`, `http_request` *(requires `--features http`)* | `net.http` |
