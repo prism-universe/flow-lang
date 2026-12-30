@@ -16,6 +16,6 @@ Installers:
       - RelativeFilePath: flow.exe
         PortableCommandAlias: flow
     InstallerUrl: https://github.com/prism-universe/flow-lang/releases/download/v1.0.0/flow-v1.0.0-x86_64-pc-windows-msvc.zip
-    InstallerSha256: UPDATE_FROM_SHA256SUMS_TXT
+    InstallerSha256: 855C3CB3E0184DCBB2A8DD57350040E8EED718361B5936E5BCB5DD7EEEFEDD82
 ManifestType: singleton
 ManifestVersion: 1.6.0

@@ -1,0 +1,16 @@
+name: Feature Request
+description: Propose a language, stdlib, LSP, or tooling improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or pain point
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design (and whether it needs external Cargo deps)
+    validations:
+      required: true

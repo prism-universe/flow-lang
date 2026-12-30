@@ -1,0 +1,24 @@
+name: Bug Report
+description: Report a compiler, VM, CLI, LSP, or Python binding bug.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal `.fl` reproducer
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. actual output
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "flow 1.0.0 (slim/full), Windows/Linux/macOS"
+    validations:
+      required: true

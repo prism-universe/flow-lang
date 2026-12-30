@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 240" width="960" height="240" role="img" aria-label="Flow — Zero-dependency Rust scripting language">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1020"/>
+      <stop offset="100%" stop-color="#111936"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="240" rx="18" fill="url(#bg)"/>
+  <rect x="1" y="1" width="958" height="238" rx="17" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <g opacity="0.16" stroke="#38bdf8" stroke-width="1">
+    <path d="M0 60 H960 M0 120 H960 M0 180 H960"/>
+    <path d="M120 0 V240 M240 0 V240 M360 0 V240 M480 0 V240 M600 0 V240 M720 0 V240 M840 0 V240"/>
+  </g>
+  <!-- Pipeline glyph |&gt; -->
+  <g transform="translate(88, 72)">
+    <rect x="0" y="0" width="14" height="96" rx="7" fill="url(#accent)"/>
+    <path d="M30 12 L84 48 L30 84" fill="none" stroke="url(#accent)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="208" y="128" fill="#f8fafc" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="78" font-weight="800" letter-spacing="-2">Flow</text>
+  <text x="412" y="124" fill="url(#accent)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="22" font-weight="700">v1.0.0</text>
+  <text x="210" y="168" fill="#cbd5e1" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="21" font-weight="500">Compile-time contracts · Generic ADTs · Deny-by-default sandbox · Built-in LSP</text>
+  <g transform="translate(210, 186)" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#94a3b8">
+    <text x="0" y="18">0 external Rust deps  ·  1.93 MB single binary  ·  Apache-2.0</text>
+  </g>
+</svg>

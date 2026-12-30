@@ -1,0 +1,25 @@
+name: Sandbox or Prover Bypass
+description: Non-security edge case or missed proof / unexpected capability behavior. (For security vulnerabilities, use Security Advisories instead.)
+labels: ["prover", "sandbox"]
+body:
+  - type: markdown
+    attributes:
+      value: "For exploitable security vulnerabilities, please use **GitHub Security Advisories** instead of a public issue."
+  - type: textarea
+    id: code
+    attributes:
+      label: Minimal `.fl` snippet
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: flags
+    attributes:
+      label: CLI flags / `flow.toml` config
+      placeholder: "--allow-read=./data --max-steps=10000"
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened vs. what should happen
+    validations:
+      required: true
