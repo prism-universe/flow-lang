@@ -1,6 +1,6 @@
 # The Story of Flow
 
-*From a minimal prototype to a zero-dependency, sandboxed, contract-verified Rust language built for the AI era.*
+*From a minimal Python prototype to a zero-dependency, contract-verified, sandboxed Rust scripting language.*
 
 ---
 
@@ -10,110 +10,70 @@ Flow began with a single question:
 
 > *"If we were to seriously write a programming language, what would it be?"*
 
-The north star was immediately clear: **make programming easier, faster, and higher-level.**
+The goal was clear: **make scripting and orchestration simpler to read, safer to run, and easier to verify before execution.**
 
 ---
 
-## Chapter 2: The AI Question
+## Chapter 2: Designing an Unambiguous Grammar
 
-Before writing a single line of syntax, the hardest question came up:
+Flow's grammar balanced two competing goals:
 
-> *"With AI writing most code now, is building a new programming language even relevant?"*
+- **Ergonomics:** Zero semicolons, expression-oriented blocks, header-level `require`/`ensure` contracts, and `|>` pipelines.
+- **Formality:** Strict LL(1) unambiguity, mandatory `{ ... }` braces on `if`/`else`, non-associative comparisons (`a < b < c` rejected), and Rust-style `|x| => ...` lambdas to eliminate lookahead conflicts.
 
-The answer reframed the entire project:
-
-- **Another language for humans to type boilerplate?** Much less relevant.
-- **A language designed so AI writes less, gets caught faster, and humans review logic in 10 seconds?** Arguably *more* relevant than ever.
-
-Instead of competing on legacy ecosystems, Flow picked **one sharp industry pain point**:
-> **AI writes code, security has to trust it, and humans have to verify it before it runs.**
-
----
-
-## Chapter 3: Designing an Unambiguous Grammar
-
-Flow's v0.1 grammar was designed by balancing two competing goals:
-
-- **Ergonomics & AI-First Architect:** Zero semicolons, expression-oriented blocks, header-level `require`/`ensure` contracts, and `|>` pipelines.
-- **Compiler & Formal Grammar Purist:** Strict LL(1) unambiguity, mandatory `{ ... }` braces on `if`/`else`, non-associative comparisons (`a < b < c` rejected), and Rust-style `|x| => ...` lambdas to eliminate lookahead conflicts with grouped expressions.
-
-The locked-in compromise took the best of both:
+The resulting rules:
 - **Semicolons:** None (newline-separated statements inside blocks, with `|>` explicitly allowed across newlines).
 - **Lambdas:** `|x| => x + 1` (zero backtracking).
-- **Contracts:** `require` / `ensure` right in the function header.
+- **Contracts:** `require` / `ensure` directly in the function header.
 
 ---
 
-## Chapter 4: Prototyping & the Super Audit (Python v0.1–v0.5)
+## Chapter 3: Prototyping & Auditing (Python v0.1–v0.5)
 
-Python made iteration effortless. Over five rapid iterations, Flow grew:
+Python made rapid iteration effortless:
 
-1. **v0.1:** Lexer, Pratt + recursive-descent parser, bidirectional type checker, contract-enforcing evaluator, structured JSON diagnostics (`--json`), and 12 passing tests.
+1. **v0.1:** Lexer, Pratt + recursive-descent parser, bidirectional type checker, contract-enforcing evaluator, structured JSON diagnostics (`--json`), and initial tests.
 2. **v0.2:** Immutable records (`type`), field access (`.`), `Result<T, E>` with `Ok`/`Err`/`?`, exhaustive `match`, and compile-time static contract checks (`C001`/`C002`).
-3. **The Super Audit:** Running real-world and adversarial programs caught **5 real compiler bugs**—lambda inference in `5 |> (|x| => ...)`, missing `()` unit literal, forward/recursive record types (`List<Node>` vs direct cycles `T017`), closure lexical shadowing mutation, and `?` accidentally allowed inside contracts (`T013`).
-4. **Bytecode VM (Phase 2):** Replaced tree-walking with a stack VM, parallel `IntEnum` arrays, `stack_base` unwinding on `TRY_UNWRAP`, and a `reentry_depth` guard (`R005`). Verified differentially against the reference evaluator (`2.14x` speedup in Python).
+3. **Adversarial Audit:** Testing edge cases caught 5 real compiler bugs — lambda inference in `5 |> (|x| => ...)`, missing `()` unit literal, forward/recursive record types (`List<Node>` vs direct cycles `T017`), closure lexical shadowing mutation, and `?` inside contracts (`T013`).
+4. **Bytecode VM:** Replaced tree-walking with a stack VM, parallel `IntEnum` arrays, `stack_base` unwinding on `TRY_UNWRAP`, and a `reentry_depth` guard (`R005`).
 5. **Modules, ADTs & Sandboxing (v0.3–v0.5):**
    - Multi-file `import "path.fl"` and diamond deduplication (`loader.py`).
    - User-defined generic ADTs (`enum Option<T>`, recursive `enum JsonValue`) unified with `Result<T, E>` behind 3 uniform opcodes: `MAKE_VARIANT`, `CHECK_TAG`, `UNWRAP_PAYLOAD`.
-   - Deny-by-default capability sandboxing (`fs.read`, `fs.write`, `net.http`, `env.read`, `ffi.call`) using canonical path checks (`realpath` + `commonpath`) where denials return `Err("Permission denied: ...")` instead of crashing.
-   - Full zero-dependency namespaced stdlib (`std/*`), typed `extern fn` host interop, and `flow inspect --json`.
+   - Deny-by-default capability sandboxing (`fs.read`, `fs.write`, `net.http`, `env.read`, `ffi.call`) with canonical path checks where denials return `Err("Permission denied: ...")` instead of crashing.
+   - Namespaced stdlib (`std/*`), typed `extern fn` host interop, and `flow inspect --json`.
 
 The Python prototype reached **55/55 passing tests** and was **frozen as the v0.5 differential oracle**.
 
 ---
 
-## Chapter 5: Porting to Pure Zero-Dependency Rust (`flow-rs/`)
+## Chapter 4: Porting to Rust (`flow-rs/`, v0.5 → v1.0)
 
-To achieve single-binary distribution and native speed without supply-chain bloat, Flow was ported to **100% pure Rust `std`** (`rustc 1.100.0` / `cargo 1.100.0`):
+To ship a single native binary with zero external Cargo dependencies in the core:
 
-- **Sprint 1 — Blazing VM & Fuel Limit:**
-  - Compact `Copy` `OpCode` with side tables (zero per-instruction cloning).
-  - Flat `Vec<Value>` operand/locals stack with frame `base: usize`.
-  - Dense compile-time record field indices (zero runtime `HashMap` lookups).
-  - Branch-predicted `remaining_steps: u64` fuel counter (`--max-steps=<N>` → `R007`).
-  - UTF-8 BOM tolerance for Windows/PowerShell files.
-  - **`fib(22)` dropped from `~410 ms` (Python VM) → `126.9 ms` (initial Rust) → `~35–42 ms` (incl. Windows process spawn) — over `11x` faster.**
-
-- **Sprint 2 — Developer Ergonomics & AI Self-Healing:**
-  - `flow init` + `flow.toml` declarative sandbox configs.
-  - Canonical `flow fmt [--write]`.
-  - Built-in `test "name" { ... }` blocks and `flow test` (`0.3 ms`!).
-  - Interactive `flow repl` printing `=> value : Type`.
-  - Full `flow inspect --json` schema + machine-applicable `"replacement"` patches.
-
-- **Sprint 3 — Zero-Dependency Interval/Sign Static Contract Prover:**
-  - `IntRange { min, max, not_zero }` with flow-sensitive `narrow_env` across `require` headers and `if`/`else` branches.
-  - Mathematically proves postconditions like `abs_val` (`result >= 0`) and `clamp` (`result >= 0 && result <= 100`) at compile time (`"status": "proven"`).
-
-- **Sprint 4 — Polyglot Bridge, LSP & Ecosystem:**
-  - `extern "cmd:..."` JSON stdin/stdout subprocess bridge with capability gating.
-  - Pure-Rust stdio JSON-RPC `flow lsp` server.
-  - VS Code TextMate grammar extension (`flow-rs/editors/vscode/`).
-  - Single-binary installers (`install.ps1` / `install.sh`).
-  - `flow-rs/examples/ai_pipeline/` reference demo.
-
-- **Post-Sprint Polish:**
-  - Immutable `Map<String, V>` (`std/map` backed by deterministic `BTreeMap`).
-  - Capability-locked package manager (`flow add` + `flow.lock` with SHA-256 hashing, zero `postinstall` execution, and automatic security blocks on silent permission escalation).
-  - Top-level `README.md` and GitHub Actions CI (`.github/workflows/ci.yml`).
+- **Bytecode VM & Fuel Limit:** Compact `Copy` `OpCode` with side tables, flat `Vec<Value>` operand/locals stack, dense compile-time record field indices, `remaining_steps: u64` fuel counter (`--max-steps=<N>` → `R007`), and UTF-8 BOM tolerance.
+- **Developer Toolchain:** `flow init` + `flow.toml`, `flow fmt [--write]`, inline `test "name" { ... }` blocks (`flow test`), `flow repl`, `flow verify --json`, `flow fix --write`, and `flow add` + SHA-256 `flow.lock` (zero `postinstall` scripts).
+- **Static Contract Prover:** `IntRange { min, max, not_zero }` intervals plus a relational ordering graph (`RelEnv` with transitive closure) and branch-sensitive postcondition proving — proving `clamp(v, lo, hi)` statically with zero Z3.
+- **Zero-Dep Stdlib & Optional Features:** 17 zero-dep modules (incl. `base64`, `bytes`, `path`, `url`, `template`, `log`, OS-entropy `uuid`, Hinnant ISO-8601 `time` w/ mock clock, immutable `map`, `list`), plus opt-in Cargo features (`regex`, `http`, `sqlite`, `wasm` w/ string ABI, `ai`, `full`).
+- **IDE & Python Integration:** Zero-dep stdio JSON-RPC `flow lsp` (hover proofs, definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format), VS Code client (`flow-rs/editors/vscode/`), and PyO3 bindings (`flow-py/`).
+- **Ecosystem & Spec:** Frozen [`SPEC_v1.0.md`](SPEC_v1.0.md), Scoop/Homebrew/winget manifests (`packaging/`), static registry prototype (`registry/index.json`), and dual slim/full cross-platform releases.
 
 ---
 
-## Key Architecture Numbers
+## Key Numbers (`v1.0.0`)
 
 | Metric | Value |
 | :--- | :--- |
-| External crates in default `flow-rs` build | **0** (100% pure Rust `std`) |
+| External Cargo crates in default build | **0** (`std` + OS entropy APIs only) |
+| Slim binary size (Windows) | **~1.93 MB** |
 | Python v0.5 oracle test suite | **55/55 passing** |
-| Rust vs Python cross-verification | **14/14 byte-for-byte identical** |
-| `fib(22)` speedup (incl. process spawn) | **~11–13x faster** than Python VM |
-| Compiler warnings (`cargo build --release`) | **0 errors, 0 warnings** |
-| Built-in `flow test` execution | **< 1 ms** per example suite |
+| Differential oracle parity (`diff_oracle.py`) | **11/11 matched** |
+| Native Rust tests (`--features full`) | **20/20 passing** |
+| `fib(22)` vs Python v0.5 oracle VM | **~11.5x faster** (incl. Windows process spawn) |
 
 ---
 
-## Where Flow Goes Next
-- Opt-in Cargo feature profiles (`--features http`, `--features regex`, `--features sqlite`, `--features wasm`) while keeping the core zero-dependency.
-- In-process Python embedding via PyO3 (`pip install flow-lang`).
-- Full VS Code LSP client packaging with hover types and inline `proven` / `runtime` contract badges.
-- Real-world dogfooding across AI agent workflows, ETL pipelines, and config validators.
+## Where Flow Can Go Next
+- In-browser WebAssembly playground (`wasm32` build of `flow-rs` on GitHub Pages)
+- Publishing `flow-lang` to PyPI and the VS Code extension to the Marketplace
+- Cross-file workspace indexing in `flow lsp`
+- Interprocedural `ensure` propagation across function calls

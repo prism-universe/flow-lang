@@ -6,6 +6,7 @@ Flow's capability sandbox (`fs.read`, `fs.write`, `net.http`, `env.read`, `ffi.c
 - Paths are canonicalized before prefix checks to block `../` traversal.
 - Execution steps are bounded via `--max-steps=<N>` (`R007`), and call/re-entry depth via `R005`.
 - `flow add` never runs `postinstall` scripts and blocks silent capability escalation unless `--trust` is passed.
+- **`extern "cmd:..."` warning:** Granting `--allow-ffi="cmd:*"` spawns arbitrary OS subprocesses **outside** Flow's VM sandbox; those child processes inherit host OS privileges.
 - When running untrusted code with elevated privileges (`--allow-ffi`, `--allow-write`, `--allow-wasm`), pair Flow with OS-level isolation (containers, Job Objects, seccomp, or namespaces).
 
 ## Reporting a Vulnerability
@@ -15,11 +16,10 @@ Please **do not** open a public issue for:
 - FFI boundary bypasses (e.g., `flow-py` type validation escapes)
 - Denial-of-service crashes or panics in `flow-rs`
 
-Report privately via **GitHub Security Advisories** (`Security` tab → *Report a vulnerability*) on `prism-universe/flow-lang`. Include a minimal `.fl` reproducer, CLI flags, and `flow --version` output.
+Report privately via **GitHub Security Advisories** (`Security` tab → *Report a vulnerability*) on `prism-universe/flow-lang`. Include a minimal `.fl` reproducer, CLI flags, and `flow --version` output. Best-effort initial response within **7 days**.
 
 ## Supported Versions
 | Version | Supported |
 | :--- | :--- |
 | `1.0.x` | Yes |
-| `0.6.x` | Best effort |
-| `< 0.6` | No |
+| `< 1.0` | No (upgrade to `1.0.x`) |

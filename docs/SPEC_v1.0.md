@@ -7,7 +7,7 @@
 ## 1. Design Philosophy
 Flow is a statically typed, contract-verified, capability-sandboxed language built for **humans and AI agents**:
 - **Zero semicolons**, **zero `null`**, **zero exceptions**, **zero implicit coercions**.
-- **Header-level contracts (`require` / `ensure`)** verified statically (Prover 2.0 interval + relational analysis) and enforced at runtime (including `?` early exits).
+- **Header-level contracts (`require` / `ensure`)** verified statically (interval + relational analysis) and enforced at runtime (including `?` early exits).
 - **Deny-by-default sandboxing**: OS side effects return `Err("Permission denied: ...")` through `Result<T, E>`.
 - **Machine-applicable diagnostics**: structured `--json` errors with exact spans, hints, and `"replacement"` patches.
 
@@ -29,7 +29,7 @@ Flow is a statically typed, contract-verified, capability-sandboxed language bui
 - Functions: `(T1, T2) -> R`.
 - **Strictness:** No implicit `Int` ↔ `Float` coercion (`T002`). Generics are erased after static checking.
 
-## 4. Contract Prover 2.0 Guarantees
+## 4. Static Contract Prover Guarantees
 - `require` and `ensure` expressions must have type `Bool` (`T005`).
 - Static evaluation & bounds:
   - Constant folding (`C001`/`C002` caught at compile time).

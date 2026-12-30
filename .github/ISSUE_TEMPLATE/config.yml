@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability (Private)
+    url: https://github.com/prism-universe/flow-lang/security/advisories/new
+    about: Report sandbox, path-traversal, prover soundness, or FFI escapes privately.
+  - name: Questions & Ideas
+    url: https://github.com/prism-universe/flow-lang/discussions
+    about: Ask questions, share Flow snippets, or discuss language design.

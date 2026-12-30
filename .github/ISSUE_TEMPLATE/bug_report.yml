@@ -6,6 +6,9 @@ body:
     id: repro
     attributes:
       label: Minimal `.fl` reproducer
+      placeholder: |
+        fn example(x: Int) -> Int { x + 1 }
+        print(str(example(41)))
       render: text
     validations:
       required: true
