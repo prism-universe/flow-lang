@@ -1,0 +1,21 @@
+PackageIdentifier: prism-universe.flow-lang
+PackageVersion: 1.0.0
+PackageLocale: en-US
+Publisher: Mayukh Mukherjee
+PublisherUrl: https://github.com/prism-universe
+PackageName: Flow
+PackageUrl: https://github.com/prism-universe/flow-lang
+License: Apache-2.0
+LicenseUrl: https://github.com/prism-universe/flow-lang/blob/main/LICENSE
+ShortDescription: Statically typed, contract-verified, capability-sandboxed language and bytecode VM.
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: flow.exe
+        PortableCommandAlias: flow
+    InstallerUrl: https://github.com/prism-universe/flow-lang/releases/download/v1.0.0/flow-v1.0.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: UPDATE_FROM_SHA256SUMS_TXT
+ManifestType: singleton
+ManifestVersion: 1.6.0

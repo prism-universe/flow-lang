@@ -1,0 +1,13 @@
+// Pure, contract-verified math helper package for Flow's capability-indexed registry.
+fn clamp_i64(v: Int, lo: Int, hi: Int) -> Int
+  require lo <= hi
+  ensure result >= lo && result <= hi
+{
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn square(n: Int) -> Int
+  ensure result >= 0
+{
+  n * n
+}

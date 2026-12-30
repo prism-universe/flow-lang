@@ -4,7 +4,7 @@ import flow_lang
 
 
 def test_version():
-    assert flow_lang.version() == "0.6.0"
+    assert flow_lang.version() == "1.0.0"
 
 
 def test_check_and_replacement_patch():

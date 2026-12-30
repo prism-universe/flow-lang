@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "packages": [
+    {
+      "name": "mathx",
+      "version": "1.0.0",
+      "source": "registry/packages/mathx.fl",
+      "sha256": "31cb96bdf46d3b7b5cd8798c2f6fa6f04ee26ad6bac77306e043894e79ab0935",
+      "license": "Apache-2.0",
+      "postinstall": false,
+      "required_capabilities": [],
+      "required_ffi": [],
+      "functions": [
+        "clamp_i64",
+        "square"
+      ],
+      "contracts_proven": 1
+    }
+  ]
+}

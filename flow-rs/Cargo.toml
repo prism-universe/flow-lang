@@ -1,9 +1,9 @@
 [package]
 name = "flow"
-version = "0.6.0"
+version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Flow v0.6 — statically typed, contract-verified, sandboxed ADT language & bytecode VM"
+description = "Flow v1.0 — statically typed, contract-verified, capability-sandboxed language & bytecode VM"
 
 [[bin]]
 name = "flow"

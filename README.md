@@ -150,10 +150,11 @@ cargo build --release --manifest-path flow-rs/Cargo.toml --features full    # Al
 ---
 
 ## Documentation
+- **[SPEC v1.0.0](docs/SPEC_v1.0.md)** — Frozen grammar, type system, Prover 2.0, capabilities, `flow.toml`/`flow.lock`, and error codes.
 - **[The Story of Flow](docs/FLOW_DOCUMENTARY.md)** — From first principles to a pure-Rust bytecode VM.
 - **[Getting Started & Reference Guide](docs/GETTING_STARTED.md)** — CLI, `flow.toml`, syntax, `std/*` library, and error codes.
 - **[Examples Cookbook](docs/EXAMPLES.md)** — 9 explained, runnable examples.
-- **[Distribution Guide](docs/DISTRIBUTION.md)** — Cross-platform releases and installer verification.
+- **[Distribution Guide](docs/DISTRIBUTION.md)** — Cross-platform releases, Scoop/Homebrew/winget manifests, and capability-indexed registry.
 
 ## Repository Layout
 - `flow-rs/` — Active **pure-Rust** compiler, flat-stack VM, CLI, LSP, VS Code grammar, installers, and `examples/ai_pipeline/`.

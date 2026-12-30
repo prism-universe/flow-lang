@@ -1,0 +1,88 @@
+# Flow Language Specification — v1.0.0
+
+**Status:** Stable (`1.0.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (pure Rust `std`)
+
+---
+
+## 1. Design Philosophy
+Flow is a statically typed, contract-verified, capability-sandboxed language built for **humans and AI agents**:
+- **Zero semicolons**, **zero `null`**, **zero exceptions**, **zero implicit coercions**.
+- **Header-level contracts (`require` / `ensure`)** verified statically (Prover 2.0 interval + relational analysis) and enforced at runtime (including `?` early exits).
+- **Deny-by-default sandboxing**: OS side effects return `Err("Permission denied: ...")` through `Result<T, E>`.
+- **Machine-applicable diagnostics**: structured `--json` errors with exact spans, hints, and `"replacement"` patches.
+
+## 2. Lexical & Syntactic Rules
+- UTF-8 source (leading BOM `\u{feff}` stripped).
+- Comments: `// line` and `/* block */`.
+- Keywords: `fn`, `let`, `type`, `enum`, `extern`, `match`, `test`, `import`, `require`, `ensure`, `if`, `else`, `true`, `false`.
+- Statement separation: newline-delimited (no semicolons). Multi-line pipelines permit `|>` on a new line.
+- Lambdas: `|x| => expr` or `|x: Int, y: Int| => { ... }` (bidirectional parameter type inference).
+- Unit value: `()` (never `Unit` as a value expression).
+- Records: `type User { name: String, age: Int }`; literals `User { name: "Ada", age: 36 }` (disambiguated from blocks after `if`/`match` via `allow_record_lit = false`).
+- Algebraic Data Types: `enum Option<T> { Some(T), None }` with exhaustive `match` checking.
+- Error propagation: `expr?` inside `Result<T, E>` functions (disallowed inside contracts, `T013`).
+- Testing: top-level `test "description" { ... }` blocks executed by `flow test`.
+
+## 3. Type System
+- Primitives: `Int` (64-bit signed), `Float` (IEEE 754 `f64`), `String` (UTF-8), `Bool`, `Unit`.
+- Containers: `List<T>`, `Map<String, V>` (immutable sorted map), records (`type`), generic ADTs (`enum`), built-in `Result<T, E>`.
+- Functions: `(T1, T2) -> R`.
+- **Strictness:** No implicit `Int` ↔ `Float` coercion (`T002`). Generics are erased after static checking.
+
+## 4. Contract Prover 2.0 Guarantees
+- `require` and `ensure` expressions must have type `Bool` (`T005`).
+- Static evaluation & bounds:
+  - Constant folding (`C001`/`C002` caught at compile time).
+  - Flow-sensitive `IntRange` intervals with sign/non-zero tracking.
+  - Relational ordering graph (`RelEnv` over `<=`, `<`, `==` with transitive closure) + branch-sensitive postcondition proving (e.g., `clamp(v, lo, hi)` with `require lo <= hi; ensure result >= lo && result <= hi` is statically **`proven`**).
+  - Non-negative / literal `len(xs)` and `len_str(s)` bounds and `match` arm interval joining.
+- Any contract not statically proven remains enforced at runtime.
+
+## 5. Capability Sandbox Model
+All side effects are **denied by default** unless granted via CLI flags or `flow.toml`:
+
+| Capability Tag | Triggering APIs | CLI Flag / `flow.toml` Key |
+| :--- | :--- | :--- |
+| `fs.read` | `read_file` | `--allow-read=<dir>` / `allow_read` |
+| `fs.write` | `write_file` | `--allow-write=<dir>` / `allow_write` |
+| `net.http` | `http_get`, `http_post`, `http_request`, `ai_complete`, `ai_json` | `--allow-net=<host>` / `allow_net` |
+| `env.read` | `env_get` | `--allow-env=<KEY>` / `allow_env` |
+| `ffi.call` | `extern fn` / `extern "cmd:..."` | `--allow-ffi=<pat>` / `allow_ffi` |
+| `db.sqlite` | `db_exec`, `db_query` | `--allow-db=<dir\|:memory:>` / `allow_db` |
+| `wasm.exec` | `wasm_call_i64`, `wasm_call_str` | `--allow-wasm=<dir>` / `allow_wasm` |
+
+- Paths are canonicalized before prefix matching to block `../` traversal.
+- Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`).
+
+## 6. `flow.toml` & `flow.lock` Schemas
+```toml
+[project]
+name = "my-flow-app"
+version = "0.1.0"
+
+[sandbox]
+allow_read = []
+allow_write = []
+allow_net = []
+allow_env = []
+allow_ffi = []
+allow_db = []
+allow_wasm = []
+max_steps = 500000
+```
+
+`flow.lock` records each package's `name`, `source`, `sha256`, `capabilities`, and `ffi`. `flow add` never runs `postinstall` scripts and blocks silent capability escalation unless `--trust` is passed.
+
+## 7. Diagnostic Code Ranges (Frozen)
+| Range | Kind | Meaning |
+| :--- | :--- | :--- |
+| `E001–E004` | `LexError` | Invalid token, unterminated comment/string, bad escape |
+| `P001–P007` | `ParseError` | Missing newline, chained comparison, malformed pattern |
+| `M001–M002` | `ImportError` | Module not found, circular import |
+| `T001–T019` | `TypeError` | Type mismatch, undefined ident (`T007`), inference (`T012`), `?` (`T013`), exhaustiveness (`T014`), cycle (`T017`), FFI closure (`T019`) |
+| `C001–C002` | `ContractViolation` | `require` (`C001`) / `ensure` (`C002`) violation (static or runtime) |
+| `R001–R007` | `RuntimeError` | Div/mod zero (`R001`), OOB (`R002`), assert (`R003`), depth (`R005`), extern (`R006`), fuel limit (`R007`) |
+| `I001` | `IOError` | CLI file not found |
+
+## 8. Compatibility Guarantee
+Minor versions (`1.x.y`) will not break valid v1.0.0 Flow syntax, diagnostic code meanings, `flow.toml` / `flow.lock` keys, or `--json` output fields.
