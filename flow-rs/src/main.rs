@@ -109,6 +109,8 @@ fn parse_args() -> Result<CliArgs, String> {
             allow_db.push(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--allow-wasm=") {
             allow_wasm.push(v.to_string());
+        } else if arg == "--stdio" && command == "lsp" {
+            // Accepted for compatibility with LSP clients (e.g. vscode-languageclient).
         } else if arg.starts_with("--") {
             return Err(format!("Unknown flag: {}", arg));
         } else if file.is_none() {

@@ -3,7 +3,6 @@ import {
   LanguageClient,
   LanguageClientOptions,
   ServerOptions,
-  TransportKind,
 } from "vscode-languageclient/node";
 
 let client: LanguageClient | undefined;
@@ -15,7 +14,8 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
   const serverOptions: ServerOptions = {
     command,
     args: ["lsp"],
-    transport: TransportKind.stdio,
+    // Omit `transport`: vscode-languageclient defaults Executable servers to stdio
+    // and only appends `--stdio` when `transport: TransportKind.stdio` is explicitly set.
   };
 
   const clientOptions: LanguageClientOptions = {
