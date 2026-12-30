@@ -25,11 +25,16 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "print", "str", "len", "len_str", "range", "push", "concat", "map", "filter", "reduce", "assert",
     "read_file", "write_file", "split", "join", "trim", "starts_with", "contains", "to_int", "to_float",
     "replace", "to_upper", "to_lower",
+    "assert_eq", "assert_ok", "assert_err", "approx_eq",
     "json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool",
+    "json_stringify", "json_get_list_str", "json_get_list_int",
     "abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round",
+    "sin", "cos", "log", "clamp_int", "clamp_float",
     "sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all",
     "chunk", "flatten", "zip", "find",
-    "sha256", "csv_parse", "env_get",
+    "sha256", "sha512", "hmac_sha256", "csv_parse", "csv_stringify", "env_get",
+    "toml_parse", "toml_get_str", "toml_get_int",
+    "yaml_parse", "yaml_stringify",
     "unix_time_ms", "format_iso8601", "parse_iso8601", "add_seconds", "diff_ms", "set_mock_clock_ms", "clear_mock_clock",
     "b64_encode", "b64_decode", "hex_encode", "hex_decode", "url_encode", "url_decode",
     "bytes_from_str", "bytes_to_str", "bytes_len", "bytes_slice", "bytes_concat",
@@ -39,8 +44,8 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "log_info", "log_warn", "log_error",
     "uuid_v4", "uuid_v7",
     "http_get", "http_post", "http_request",
-    "regex_match", "regex_find", "regex_find_all", "regex_replace",
-    "db_exec", "db_query",
+    "regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures",
+    "db_exec", "db_query", "db_exec_params", "db_query_params",
     "wasm_call_i64", "wasm_call_str",
     "cosine_similarity", "ai_complete", "ai_json",
     "map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge",
@@ -49,12 +54,12 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
 pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
     match module {
         "std/fs" => Some(&["read_file", "write_file"]),
-        "std/json" => Some(&["json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool"]),
+        "std/json" => Some(&["json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool", "json_stringify", "json_get_list_str", "json_get_list_int"]),
         "std/str" => Some(&["split", "join", "trim", "starts_with", "contains", "to_int", "to_float", "replace", "to_upper", "to_lower"]),
-        "std/math" => Some(&["abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round"]),
+        "std/math" => Some(&["abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round", "sin", "cos", "log", "clamp_int", "clamp_float"]),
         "std/list" => Some(&["sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all", "chunk", "flatten", "zip", "find"]),
         "std/map" => Some(&["map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge"]),
-        "std/hash" => Some(&["sha256"]),
+        "std/hash" => Some(&["sha256", "sha512", "hmac_sha256"]),
         "std/time" => Some(&["unix_time_ms", "format_iso8601", "parse_iso8601", "add_seconds", "diff_ms", "set_mock_clock_ms", "clear_mock_clock"]),
         "std/base64" => Some(&["b64_encode", "b64_decode", "hex_encode", "hex_decode", "url_encode", "url_decode"]),
         "std/bytes" => Some(&["bytes_from_str", "bytes_to_str", "bytes_len", "bytes_slice", "bytes_concat"]),
@@ -63,11 +68,14 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/template" => Some(&["render_template"]),
         "std/log" => Some(&["log_info", "log_warn", "log_error"]),
         "std/uuid" => Some(&["uuid_v4", "uuid_v7"]),
-        "std/csv" => Some(&["csv_parse"]),
+        "std/csv" => Some(&["csv_parse", "csv_stringify"]),
+        "std/toml" => Some(&["toml_parse", "toml_get_str", "toml_get_int"]),
+        "std/yaml" => Some(&["yaml_parse", "yaml_stringify"]),
+        "std/test" => Some(&["assert_eq", "assert_ok", "assert_err", "approx_eq"]),
         "std/env" => Some(&["env_get"]),
         "std/http" => Some(&["http_get", "http_post", "http_request"]),
-        "std/regex" => Some(&["regex_match", "regex_find", "regex_find_all", "regex_replace"]),
-        "std/sqlite" => Some(&["db_exec", "db_query"]),
+        "std/regex" => Some(&["regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures"]),
+        "std/sqlite" => Some(&["db_exec", "db_query", "db_exec_params", "db_query_params"]),
         "std/wasm" => Some(&["wasm_call_i64", "wasm_call_str"]),
         "std/ai" => Some(&["cosine_similarity", "ai_complete", "ai_json"]),
         _ => None,
@@ -77,8 +85,8 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
 pub const ALL_STD_MODULES: &[&str] = &[
     "std/fs", "std/json", "std/str", "std/math", "std/list", "std/map",
     "std/hash", "std/time", "std/base64", "std/bytes", "std/path", "std/url",
-    "std/template", "std/log", "std/uuid", "std/csv", "std/env", "std/http",
-    "std/regex", "std/sqlite", "std/wasm", "std/ai",
+    "std/template", "std/log", "std/uuid", "std/csv", "std/toml", "std/yaml",
+    "std/test", "std/env", "std/http", "std/regex", "std/sqlite", "std/wasm", "std/ai",
 ];
 
 pub fn std_module_for_builtin(name: &str) -> Option<&'static str> {
@@ -129,12 +137,20 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "to_lower" => s(vec![Str], Str, vec![]),
         "to_int" => s(vec![Str], res(Int, Str), vec![]),
         "to_float" => s(vec![Str], res(Float, Str), vec![]),
+        // std/test
+        "assert_eq" => s(vec![ta(), ta(), Str], Unit, vec!["A"]),
+        "assert_ok" => s(vec![res(ta(), tb()), Str], Unit, vec!["A", "B"]),
+        "assert_err" => s(vec![res(ta(), tb()), Str], Unit, vec!["A", "B"]),
+        "approx_eq" => s(vec![Float, Float, Float], Bool, vec![]),
         // std/json
         "json_valid" => s(vec![Str], Bool, vec![]),
         "json_get_str" => s(vec![Str, Str], res(Str, Str), vec![]),
         "json_get_int" => s(vec![Str, Str], res(Int, Str), vec![]),
         "json_get_float" => s(vec![Str, Str], res(Float, Str), vec![]),
         "json_get_bool" => s(vec![Str, Str], res(Bool, Str), vec![]),
+        "json_stringify" => s(vec![ta()], Str, vec!["A"]),
+        "json_get_list_str" => s(vec![Str, Str], res(lst(Str), Str), vec![]),
+        "json_get_list_int" => s(vec![Str, Str], res(lst(Int), Str), vec![]),
         // std/math
         "abs_int" => s(vec![Int], Int, vec![]),
         "abs_float" => s(vec![Float], Float, vec![]),
@@ -145,6 +161,11 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "floor" => s(vec![Float], Int, vec![]),
         "ceil" => s(vec![Float], Int, vec![]),
         "round" => s(vec![Float], Int, vec![]),
+        "sin" => s(vec![Float], Float, vec![]),
+        "cos" => s(vec![Float], Float, vec![]),
+        "log" => s(vec![Float], res(Float, Str), vec![]),
+        "clamp_int" => s(vec![Int, Int, Int], Int, vec![]),
+        "clamp_float" => s(vec![Float, Float, Float], Float, vec![]),
         // std/list
         "sort_int" => s(vec![lst(Int)], lst(Int), vec![]),
         "sort_str" => s(vec![lst(Str)], lst(Str), vec![]),
@@ -170,6 +191,14 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "map_merge" => s(vec![Map(Box::new(ta())), Map(Box::new(ta()))], Map(Box::new(ta())), vec!["A"]),
         // std/hash, std/time, std/csv, std/env, std/http
         "sha256" => s(vec![Str], Str, vec![]),
+        "sha512" => s(vec![Str], Str, vec![]),
+        "hmac_sha256" => s(vec![Str, Str], Str, vec![]),
+        "csv_stringify" => s(vec![lst(lst(Str))], Str, vec![]),
+        "toml_parse" => s(vec![Str], res(Map(Box::new(Str)), Str), vec![]),
+        "toml_get_str" => s(vec![Str, Str], res(Str, Str), vec![]),
+        "toml_get_int" => s(vec![Str, Str], res(Int, Str), vec![]),
+        "yaml_parse" => s(vec![Str], res(Map(Box::new(Str)), Str), vec![]),
+        "yaml_stringify" => s(vec![Map(Box::new(Str))], Str, vec![]),
         "unix_time_ms" => s(vec![], Int, vec![]),
         "format_iso8601" => s(vec![Int], Str, vec![]),
         "parse_iso8601" => s(vec![Str], res(Int, Str), vec![]),
@@ -218,9 +247,12 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "regex_find" => s(vec![Str, Str], res(Str, Str), vec![]),
         "regex_find_all" => s(vec![Str, Str], res(lst(Str), Str), vec![]),
         "regex_replace" => s(vec![Str, Str, Str], res(Str, Str), vec![]),
+        "regex_captures" => s(vec![Str, Str], res(lst(Str), Str), vec![]),
         // std/sqlite (--features sqlite)
         "db_exec" => s(vec![Str, Str], res(Int, Str), vec![]),
         "db_query" => s(vec![Str, Str], res(lst(lst(Str)), Str), vec![]),
+        "db_exec_params" => s(vec![Str, Str, lst(Str)], res(Int, Str), vec![]),
+        "db_query_params" => s(vec![Str, Str, lst(Str)], res(lst(lst(Str)), Str), vec![]),
         // std/wasm (--features wasm)
         "wasm_call_i64" => s(vec![Str, Str, lst(Int)], res(Int, Str), vec![]),
         "wasm_call_str" => s(vec![Str, Str, Str], res(Str, Str), vec![]),
@@ -442,6 +474,67 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         "floor" => match &args[0] { Value::Float(f) => Ok(Value::Int(f.floor() as i64)), _ => unreachable!() },
         "ceil" => match &args[0] { Value::Float(f) => Ok(Value::Int(f.ceil() as i64)), _ => unreachable!() },
         "round" => match &args[0] { Value::Float(f) => Ok(Value::Int(f.round() as i64)), _ => unreachable!() },
+        "sin" => match &args[0] { Value::Float(f) => Ok(Value::Float(f.sin())), _ => unreachable!() },
+        "cos" => match &args[0] { Value::Float(f) => Ok(Value::Float(f.cos())), _ => unreachable!() },
+        "log" => match &args[0] {
+            Value::Float(f) if *f <= 0.0 => Ok(vm.make_err("log requires positive Float (> 0.0)")),
+            Value::Float(f) => Ok(vm.make_ok(Value::Float(f.ln()))),
+            _ => unreachable!(),
+        },
+        "clamp_int" => match (&args[0], &args[1], &args[2]) {
+            (Value::Int(v), Value::Int(lo), Value::Int(hi)) => {
+                let res = if v < lo { *lo } else if v > hi { *hi } else { *v };
+                Ok(Value::Int(res))
+            }
+            _ => unreachable!(),
+        },
+        "clamp_float" => match (&args[0], &args[1], &args[2]) {
+            (Value::Float(v), Value::Float(lo), Value::Float(hi)) => {
+                let res = if v < lo { *lo } else if v > hi { *hi } else { *v };
+                Ok(Value::Float(res))
+            }
+            _ => unreachable!(),
+        },
+        "assert_eq" => {
+            if args[0] != args[1] {
+                let Value::Str(msg) = &args[2] else { unreachable!() };
+                return Err(FlowError::new(
+                    "AssertionError",
+                    "R003",
+                    format!("assert_eq failed: {} (left = {}, right = {})", msg, args[0].format_flow(), args[1].format_flow()),
+                    Some(span.clone()),
+                ));
+            }
+            Ok(Value::Unit)
+        }
+        "assert_ok" => {
+            if !matches!(&args[0], Value::Variant { tag: 0, .. }) {
+                let Value::Str(msg) = &args[1] else { unreachable!() };
+                return Err(FlowError::new(
+                    "AssertionError",
+                    "R003",
+                    format!("assert_ok failed: {} (got {})", msg, args[0].format_flow()),
+                    Some(span.clone()),
+                ));
+            }
+            Ok(Value::Unit)
+        }
+        "assert_err" => {
+            if !matches!(&args[0], Value::Variant { tag: 1, .. }) {
+                let Value::Str(msg) = &args[1] else { unreachable!() };
+                return Err(FlowError::new(
+                    "AssertionError",
+                    "R003",
+                    format!("assert_err failed: {} (got {})", msg, args[0].format_flow()),
+                    Some(span.clone()),
+                ));
+            }
+            Ok(Value::Unit)
+        }
+        "approx_eq" => match (&args[0], &args[1], &args[2]) {
+            (Value::Float(a), Value::Float(b), Value::Float(eps)) => Ok(Value::Bool((a - b).abs() <= eps.abs())),
+            _ => unreachable!(),
+        },
         "sort_int" => {
             let Value::List(xs) = &args[0] else { unreachable!() };
             let mut ints: Vec<i64> = xs.iter().map(|v| match v { Value::Int(i) => *i, _ => unreachable!() }).collect();
@@ -712,16 +805,74 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             Ok(id) => Ok(vm.make_ok(Value::Str(id))),
             Err(e) => Ok(vm.make_err(e)),
         },
+        "sha512" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::sha512_hex(s.as_bytes())))
+        }
+        "hmac_sha256" => {
+            let (Value::Str(k), Value::Str(m)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::hmac_sha256_hex(k.as_bytes(), m.as_bytes())))
+        }
         "csv_parse" => {
             let Value::Str(s) = &args[0] else { unreachable!() };
-            let mut rows = Vec::new();
-            for line in s.lines() {
-                if line.is_empty() {
-                    continue;
+            match crate::stdlib_pure::csv_parse_rfc4180(s) {
+                Ok(parsed) => {
+                    let rows = parsed
+                        .into_iter()
+                        .map(|r| Value::List(r.into_iter().map(Value::Str).collect()))
+                        .collect();
+                    Ok(vm.make_ok(Value::List(rows)))
                 }
-                rows.push(Value::List(line.split(',').map(|c| Value::Str(c.to_string())).collect()));
+                Err(e) => Ok(vm.make_err(e)),
             }
-            Ok(vm.make_ok(Value::List(rows)))
+        }
+        "csv_stringify" => {
+            let Value::List(rows) = &args[0] else { unreachable!() };
+            match crate::stdlib_pure::csv_stringify(rows) {
+                Ok(s) => Ok(Value::Str(s)),
+                Err(e) => Err(FlowError::new("RuntimeError", "R999", e, Some(span.clone()))),
+            }
+        }
+        "toml_parse" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            match crate::stdlib_pure::toml_parse_flat(s) {
+                Ok(m) => Ok(vm.make_ok(Value::Map(m))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "toml_get_str" => {
+            let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match crate::stdlib_pure::toml_parse_flat(s) {
+                Ok(m) => match m.get(k) {
+                    Some(v) => Ok(vm.make_ok(v.clone())),
+                    None => Ok(vm.make_err(format!("Missing TOML key: {:?}", k))),
+                },
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "toml_get_int" => {
+            let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match crate::stdlib_pure::toml_parse_flat(s) {
+                Ok(m) => match m.get(k) {
+                    Some(Value::Str(raw)) => match raw.replace('_', "").parse::<i64>() {
+                        Ok(n) => Ok(vm.make_ok(Value::Int(n))),
+                        Err(_) => Ok(vm.make_err(format!("TOML key {:?} is not an Int: {:?}", k, raw))),
+                    },
+                    _ => Ok(vm.make_err(format!("Missing TOML key: {:?}", k))),
+                },
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "yaml_parse" => {
+            let Value::Str(s) = &args[0] else { unreachable!() };
+            match crate::stdlib_pure::yaml_parse_flat(s) {
+                Ok(m) => Ok(vm.make_ok(Value::Map(m))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "yaml_stringify" => {
+            let Value::Map(m) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::yaml_stringify(m)))
         }
         "env_get" => {
             let Value::Str(k) = &args[0] else { unreachable!() };
@@ -761,6 +912,10 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             let (Value::Str(pat), Value::Str(text), Value::Str(repl)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
             Ok(crate::stdlib_ext::regex_replace(vm, pat, text, repl))
         }
+        "regex_captures" => {
+            let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_ext::regex_captures(vm, pat, text))
+        }
         "db_exec" => {
             let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else { unreachable!() };
             Ok(crate::stdlib_ext::db_exec(vm, path, sql))
@@ -768,6 +923,14 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         "db_query" => {
             let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else { unreachable!() };
             Ok(crate::stdlib_ext::db_query(vm, path, sql))
+        }
+        "db_exec_params" => {
+            let (Value::Str(path), Value::Str(sql), Value::List(params)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::db_exec_params(vm, path, sql, params))
+        }
+        "db_query_params" => {
+            let (Value::Str(path), Value::Str(sql), Value::List(params)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::db_query_params(vm, path, sql, params))
         }
         "wasm_call_i64" => {
             let (Value::Str(path), Value::Str(func), Value::List(xs)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
@@ -823,6 +986,41 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             match get_json_key(s, k) {
                 Ok(JsonVal::Bool(v)) => Ok(vm.make_ok(Value::Bool(v))),
                 Ok(_) => Ok(vm.make_err(format!("JSON key {:?} is not a Bool", k))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "json_stringify" => Ok(Value::Str(crate::interop::value_to_json(&args[0]))),
+        "json_get_list_str" => {
+            let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match get_json_key(s, k) {
+                Ok(JsonVal::Arr(items)) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for it in items {
+                        match it {
+                            JsonVal::Str(v) => out.push(Value::Str(v)),
+                            _ => return Ok(vm.make_err(format!("JSON list {:?} contains non-String element", k))),
+                        }
+                    }
+                    Ok(vm.make_ok(Value::List(out)))
+                }
+                Ok(_) => Ok(vm.make_err(format!("JSON key {:?} is not a List", k))),
+                Err(e) => Ok(vm.make_err(e)),
+            }
+        }
+        "json_get_list_int" => {
+            let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
+            match get_json_key(s, k) {
+                Ok(JsonVal::Arr(items)) => {
+                    let mut out = Vec::with_capacity(items.len());
+                    for it in items {
+                        match it {
+                            JsonVal::Int(v) => out.push(Value::Int(v)),
+                            _ => return Ok(vm.make_err(format!("JSON list {:?} contains non-Int element", k))),
+                        }
+                    }
+                    Ok(vm.make_ok(Value::List(out)))
+                }
+                Ok(_) => Ok(vm.make_err(format!("JSON key {:?} is not a List", k))),
                 Err(e) => Ok(vm.make_err(e)),
             }
         }
@@ -1018,7 +1216,7 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-pub fn sha256_hex(data: &[u8]) -> String {
+pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -1067,5 +1265,13 @@ pub fn sha256_hex(data: &[u8]) -> String {
         h[6] = h[6].wrapping_add(g);
         h[7] = h[7].wrapping_add(hh);
     }
-    h.iter().map(|x| format!("{:08x}", x)).collect()
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    crate::stdlib_pure::hex_encode(&sha256_bytes(data))
 }

@@ -591,3 +591,377 @@ pub fn uuid_v7(now_ms: i64) -> Result<String, String> {
     b[8] = (b[8] & 0x3f) | 0x80; // RFC 9562 variant
     Ok(format_uuid(&b))
 }
+
+// ==================== std/csv (RFC 4180 parser & serializer) ====================
+
+pub fn csv_parse_rfc4180(input: &str) -> Result<Vec<Vec<String>>, String> {
+    let src = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let chars: Vec<char> = src.chars().collect();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut in_quotes = false;
+    let mut field_started = false;
+    let mut i = 0;
+
+    while i < chars.len() {
+        let c = chars[i];
+        if in_quotes {
+            if c == '"' {
+                if i + 1 < chars.len() && chars[i + 1] == '"' {
+                    field.push('"');
+                    i += 2;
+                } else {
+                    in_quotes = false;
+                    i += 1;
+                }
+            } else {
+                field.push(c);
+                i += 1;
+            }
+        } else {
+            match c {
+                '"' if field.is_empty() && !field_started => {
+                    in_quotes = true;
+                    field_started = true;
+                    i += 1;
+                }
+                ',' => {
+                    row.push(std::mem::take(&mut field));
+                    field_started = false;
+                    i += 1;
+                }
+                '\r' => {
+                    row.push(std::mem::take(&mut field));
+                    if !(row.len() == 1 && row[0].is_empty() && !field_started) {
+                        rows.push(std::mem::take(&mut row));
+                    } else {
+                        row.clear();
+                    }
+                    field_started = false;
+                    i += if i + 1 < chars.len() && chars[i + 1] == '\n' { 2 } else { 1 };
+                }
+                '\n' => {
+                    row.push(std::mem::take(&mut field));
+                    if !(row.len() == 1 && row[0].is_empty() && !field_started) {
+                        rows.push(std::mem::take(&mut row));
+                    } else {
+                        row.clear();
+                    }
+                    field_started = false;
+                    i += 1;
+                }
+                _ => {
+                    field.push(c);
+                    field_started = true;
+                    i += 1;
+                }
+            }
+        }
+    }
+    if in_quotes {
+        return Err("Unterminated quoted field in CSV".to_string());
+    }
+    if !field.is_empty() || !row.is_empty() || field_started {
+        row.push(field);
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+pub fn csv_stringify(rows: &[Value]) -> Result<String, String> {
+    let mut lines = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Value::List(cols) = row else {
+            return Err("csv_stringify expects List<List<String>>".to_string());
+        };
+        let mut cells = Vec::with_capacity(cols.len());
+        for cell in cols {
+            let s = match cell {
+                Value::Str(s) => s.clone(),
+                other => other.format_flow(),
+            };
+            if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+                cells.push(format!("\"{}\"", s.replace('"', "\"\"")));
+            } else {
+                cells.push(s);
+            }
+        }
+        lines.push(cells.join(","));
+    }
+    Ok(lines.join("\n"))
+}
+
+// ==================== std/hash (HMAC-SHA256 & FIPS 180-4 SHA-512) ====================
+
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    let mut key_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = crate::stdlib::sha256_bytes(key);
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Vec::with_capacity(64 + msg.len());
+    for b in key_block {
+        inner.push(b ^ 0x36);
+    }
+    inner.extend_from_slice(msg);
+    let inner_hash = crate::stdlib::sha256_bytes(&inner);
+
+    let mut outer = Vec::with_capacity(64 + 32);
+    for b in key_block {
+        outer.push(b ^ 0x5c);
+    }
+    outer.extend_from_slice(&inner_hash);
+    let outer_hash = crate::stdlib::sha256_bytes(&outer);
+    hex_encode(&outer_hash)
+}
+
+const SHA512_K: [u64; 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+];
+
+pub fn sha512_hex(data: &[u8]) -> String {
+    let mut h: [u64; 8] = [
+        0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+        0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+    ];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u128) * 8;
+    msg.push(0x80);
+    while (msg.len() % 128) != 112 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks(128) {
+        let mut w = [0u64; 80];
+        for i in 0..16 {
+            w[i] = u64::from_be_bytes([
+                chunk[i * 8], chunk[i * 8 + 1], chunk[i * 8 + 2], chunk[i * 8 + 3],
+                chunk[i * 8 + 4], chunk[i * 8 + 5], chunk[i * 8 + 6], chunk[i * 8 + 7],
+            ]);
+        }
+        for i in 16..80 {
+            let s0 = w[i - 15].rotate_right(1) ^ w[i - 15].rotate_right(8) ^ (w[i - 15] >> 7);
+            let s1 = w[i - 2].rotate_right(19) ^ w[i - 2].rotate_right(61) ^ (w[i - 2] >> 6);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..80 {
+            let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = hh.wrapping_add(s1).wrapping_add(ch).wrapping_add(SHA512_K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    h.iter().map(|x| format!("{:016x}", x)).collect()
+}
+
+// ==================== std/toml (flat + [section] dot-key parser) ====================
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if c == '\'' {
+                in_single = false;
+            }
+        } else {
+            match c {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' => return &line[..idx],
+                _ => {}
+            }
+        }
+    }
+    line
+}
+
+fn unquote_scalar(raw: &str) -> Result<String, String> {
+    let t = raw.trim();
+    if t.starts_with('"') && t.ends_with('"') && t.len() >= 2 {
+        let mut out = String::new();
+        let mut chars = t[1..t.len() - 1].chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => return Err(format!("Unsupported escape '\\{}'", other)),
+                    None => return Err("Trailing backslash in quoted string".to_string()),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        Ok(out)
+    } else if t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2 {
+        Ok(t[1..t.len() - 1].to_string())
+    } else {
+        Ok(t.to_string())
+    }
+}
+
+pub fn toml_parse_flat(input: &str) -> Result<BTreeMap<String, Value>, String> {
+    let src = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut out = BTreeMap::new();
+    let mut section = String::new();
+
+    for (lineno, raw_line) in src.lines().enumerate() {
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix('[') {
+            let Some(name) = rest.strip_suffix(']') else {
+                return Err(format!("TOML line {}: unterminated section header", lineno + 1));
+            };
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(format!("TOML line {}: empty section header", lineno + 1));
+            }
+            section = trimmed.to_string();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!("TOML line {}: expected key = value", lineno + 1));
+        };
+        let key = unquote_scalar(k)?;
+        if key.is_empty() {
+            return Err(format!("TOML line {}: empty key", lineno + 1));
+        }
+        let val = unquote_scalar(v)?;
+        let full_key = if section.is_empty() {
+            key
+        } else {
+            format!("{}.{}", section, key)
+        };
+        out.insert(full_key, Value::Str(val));
+    }
+    Ok(out)
+}
+
+// ==================== std/yaml (clean subset: comments, nested dot-keys, scalars) ====================
+
+pub fn yaml_parse_flat(input: &str) -> Result<BTreeMap<String, Value>, String> {
+    let src = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut out = BTreeMap::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+
+    for (lineno, raw_line) in src.lines().enumerate() {
+        let stripped_comment = strip_toml_comment(raw_line);
+        let trimmed = stripped_comment.trim();
+        if trimmed.is_empty() || trimmed == "---" || trimmed == "..." {
+            continue;
+        }
+        if trimmed.starts_with("- ") {
+            return Err(format!("YAML line {}: list items are not supported in flat map parser", lineno + 1));
+        }
+        let indent = raw_line.chars().take_while(|c| *c == ' ').count();
+        let Some((raw_k, raw_v)) = stripped_comment.trim_start().split_once(':') else {
+            return Err(format!("YAML line {}: expected 'key: value'", lineno + 1));
+        };
+        let key = unquote_scalar(raw_k)?;
+        if key.is_empty() {
+            return Err(format!("YAML line {}: empty key", lineno + 1));
+        }
+        while let Some((top_indent, _)) = stack.last() {
+            if *top_indent >= indent {
+                stack.pop();
+            } else {
+                break;
+            }
+        }
+        let full_key = if stack.is_empty() {
+            key.clone()
+        } else {
+            let prefix: Vec<&str> = stack.iter().map(|(_, k)| k.as_str()).collect();
+            format!("{}.{}", prefix.join("."), key)
+        };
+        let val_trimmed = raw_v.trim();
+        if val_trimmed.is_empty() {
+            stack.push((indent, key));
+        } else {
+            out.insert(full_key, Value::Str(unquote_scalar(val_trimmed)?));
+        }
+    }
+    Ok(out)
+}
+
+pub fn yaml_stringify(map: &BTreeMap<String, Value>) -> String {
+    let mut lines = Vec::with_capacity(map.len());
+    for (k, v) in map {
+        let s = match v {
+            Value::Str(s) => s.clone(),
+            other => other.format_flow(),
+        };
+        let needs_quote = s.is_empty()
+            || s.contains(':')
+            || s.contains('#')
+            || s.contains('\n')
+            || s.starts_with(' ')
+            || s.ends_with(' ');
+        if needs_quote {
+            lines.push(format!("{}: {}", k, json_escape(&s)));
+        } else {
+            lines.push(format!("{}: {}", k, s));
+        }
+    }
+    lines.join("\n")
+}

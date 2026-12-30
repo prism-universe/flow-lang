@@ -184,7 +184,7 @@ Import local files with `import "./helpers.fl"` (diamond imports deduplicated; c
 | Module | Key Functions | Capability |
 | :--- | :--- | :--- |
 | *(core globals)* | `print`, `str`, `len`, `len_str`, `range`, `push`, `concat`, `map`, `filter`, `reduce`, `assert` | pure |
-| `std/math` | `abs_int`, `abs_float`, `min_int`, `max_int`, `sqrt`, `pow`, `floor`, `ceil`, `round` | pure |
+| `std/math` | `abs_int`, `abs_float`, `min_int`, `max_int`, `sqrt`, `pow`, `floor`, `ceil`, `round`, `sin`, `cos`, `log`, `clamp_int`, `clamp_float` | pure |
 | `std/list` | `sort_int`, `sort_str`, `reverse`, `take`, `drop`, `unique_int`, `unique_str`, `any`, `all`, `chunk`, `flatten`, `zip`, `find` | pure |
 | `std/map` | `map_new`, `map_set`, `map_get`, `map_has`, `map_remove`, `map_keys`, `map_len`, `map_merge` | pure |
 | `std/str` | `split`, `join`, `trim`, `starts_with`, `contains`, `replace`, `to_upper`, `to_lower`, `to_int`, `to_float` | pure |
@@ -195,15 +195,18 @@ Import local files with `import "./helpers.fl"` (diamond imports deduplicated; c
 | `std/template` | `render_template` (auto HTML-escaping `{{key}}` interpolation) | pure |
 | `std/log` | `log_info`, `log_warn`, `log_error` (structured JSON lines with active clock timestamp) | pure |
 | `std/uuid` | `uuid_v4`, `uuid_v7` (zero-dep OS entropy: `BCryptGenRandom` / `/dev/urandom`) | pure |
-| `std/json` | `json_valid`, `json_get_str`, `json_get_int`, `json_get_float`, `json_get_bool` | pure |
-| `std/csv` | `csv_parse` | pure |
-| `std/hash` | `sha256` | pure |
+| `std/json` | `json_valid`, `json_get_str`, `json_get_int`, `json_get_float`, `json_get_bool`, `json_stringify`, `json_get_list_str`, `json_get_list_int` | pure |
+| `std/csv` | `csv_parse` (RFC 4180), `csv_stringify` | pure |
+| `std/toml` | `toml_parse`, `toml_get_str`, `toml_get_int` (flat + `[section]` dot keys) | pure |
+| `std/yaml` | `yaml_parse`, `yaml_stringify` (nested dot-key subset) | pure |
+| `std/test` | `assert_eq`, `assert_ok`, `assert_err`, `approx_eq` | pure |
+| `std/hash` | `sha256`, `sha512`, `hmac_sha256` | pure |
 | `std/time` | `unix_time_ms`, `format_iso8601`, `parse_iso8601`, `add_seconds`, `diff_ms`, `set_mock_clock_ms`, `clear_mock_clock` | pure |
 | `std/fs` | `read_file`, `write_file` | `fs.read`, `fs.write` |
 | `std/env` | `env_get` | `env.read` |
 | `std/http` | `http_get`, `http_post`, `http_request` *(requires `--features http`)* | `net.http` |
-| `std/regex` | `regex_match`, `regex_find`, `regex_find_all`, `regex_replace` *(requires `--features regex`)* | pure |
-| `std/sqlite` | `db_exec`, `db_query` *(requires `--features sqlite`; `:memory:` persists per VM run)* | `db.sqlite` |
+| `std/regex` | `regex_match`, `regex_find`, `regex_find_all`, `regex_replace`, `regex_captures` *(requires `--features regex`)* | pure |
+| `std/sqlite` | `db_exec`, `db_query`, `db_exec_params`, `db_query_params` *(requires `--features sqlite`; `:memory:` persists per VM run)* | `db.sqlite` |
 | `std/wasm` | `wasm_call_i64`, `wasm_call_str` *(requires `--features wasm`; fuel-metered linear memory ABI)* | `wasm.exec` |
 | `std/ai` | `cosine_similarity` *(pure)*; `ai_complete`, `ai_json` *(requires `--features ai`)* | `net.http` *(LLM calls)* |
 

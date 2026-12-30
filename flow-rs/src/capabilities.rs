@@ -289,7 +289,7 @@ pub fn builtin_capability(name: &str) -> Option<&'static str> {
         "write_file" => Some("fs.write"),
         "http_get" | "http_post" | "http_request" | "ai_complete" | "ai_json" => Some("net.http"),
         "env_get" => Some("env.read"),
-        "db_exec" | "db_query" => Some("db.sqlite"),
+        "db_exec" | "db_query" | "db_exec_params" | "db_query_params" => Some("db.sqlite"),
         "wasm_call_i64" | "wasm_call_str" => Some("wasm.exec"),
         _ => None,
     }

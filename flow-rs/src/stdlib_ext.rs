@@ -80,6 +80,27 @@ pub fn regex_replace(vm: &FlowVM, _pattern: &str, _text: &str, _repl: &str) -> V
     vm.make_err("Feature 'regex' not enabled in this build. Rebuild with: cargo build --release --features regex")
 }
 
+#[cfg(feature = "regex")]
+pub fn regex_captures(vm: &FlowVM, pattern: &str, text: &str) -> Value {
+    match regex::Regex::new(pattern) {
+        Ok(re) => match re.captures(text) {
+            Some(caps) => {
+                let out: Vec<Value> = (0..caps.len())
+                    .map(|i| Value::Str(caps.get(i).map(|m| m.as_str().to_string()).unwrap_or_default()))
+                    .collect();
+                vm.make_ok(Value::List(out))
+            }
+            None => vm.make_err("No match found"),
+        },
+        Err(e) => vm.make_err(format!("Invalid regex: {}", e)),
+    }
+}
+
+#[cfg(not(feature = "regex"))]
+pub fn regex_captures(vm: &FlowVM, _pattern: &str, _text: &str) -> Value {
+    vm.make_err("Feature 'regex' not enabled in this build. Rebuild with: cargo build --release --features regex")
+}
+
 // ==================== std/http (--features http) ====================
 
 #[cfg(feature = "http")]
@@ -327,6 +348,76 @@ pub fn db_query(vm: &mut FlowVM, path: &str, sql: &str) -> Value {
 
 #[cfg(not(feature = "sqlite"))]
 pub fn db_query(vm: &FlowVM, path: &str, _sql: &str) -> Value {
+    if let Some(msg) = vm.policy.check_db(path) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'sqlite' not enabled in this build. Rebuild with: cargo build --release --features sqlite")
+}
+
+#[cfg(feature = "sqlite")]
+pub fn db_exec_params(vm: &mut FlowVM, path: &str, sql: &str, params: &[Value]) -> Value {
+    if let Some(msg) = vm.policy.check_db(path) {
+        return vm.make_err(msg);
+    }
+    let str_params: Vec<String> = params.iter().map(|v| v.format_flow()).collect();
+    let res = with_sqlite(vm, path, |conn| {
+        let mut stmt = conn.prepare(sql).map_err(|e| format!("SQLite prepare error: {}", e))?;
+        let refs: Vec<&dyn rusqlite::ToSql> = str_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let changed = stmt.execute(refs.as_slice()).map_err(|e| format!("SQLite exec error: {}", e))?;
+        Ok(changed as i64)
+    });
+    match res {
+        Ok(n) => vm.make_ok(Value::Int(n)),
+        Err(e) => vm.make_err(e),
+    }
+}
+
+#[cfg(not(feature = "sqlite"))]
+pub fn db_exec_params(vm: &FlowVM, path: &str, _sql: &str, _params: &[Value]) -> Value {
+    if let Some(msg) = vm.policy.check_db(path) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'sqlite' not enabled in this build. Rebuild with: cargo build --release --features sqlite")
+}
+
+#[cfg(feature = "sqlite")]
+pub fn db_query_params(vm: &mut FlowVM, path: &str, sql: &str, params: &[Value]) -> Value {
+    if let Some(msg) = vm.policy.check_db(path) {
+        return vm.make_err(msg);
+    }
+    let str_params: Vec<String> = params.iter().map(|v| v.format_flow()).collect();
+    let res = with_sqlite(vm, path, |conn| {
+        let mut stmt = conn.prepare(sql).map_err(|e| format!("SQLite prepare error: {}", e))?;
+        let col_count = stmt.column_count();
+        let header: Vec<Value> = stmt.column_names().map(|n| Value::Str(n.to_string())).collect();
+        let mut out = vec![Value::List(header)];
+        let refs: Vec<&dyn rusqlite::ToSql> = str_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut rows = stmt.query(refs.as_slice()).map_err(|e| format!("SQLite query error: {}", e))?;
+        while let Ok(Some(row)) = rows.next() {
+            let mut vals = Vec::with_capacity(col_count);
+            for i in 0..col_count {
+                let s = match row.get_ref(i) {
+                    Ok(rusqlite::types::ValueRef::Null) => String::new(),
+                    Ok(rusqlite::types::ValueRef::Integer(n)) => n.to_string(),
+                    Ok(rusqlite::types::ValueRef::Real(f)) => f.to_string(),
+                    Ok(rusqlite::types::ValueRef::Text(t)) => String::from_utf8_lossy(t).into_owned(),
+                    Ok(rusqlite::types::ValueRef::Blob(b)) => format!("<blob:{}B>", b.len()),
+                    Err(_) => String::new(),
+                };
+                vals.push(Value::Str(s));
+            }
+            out.push(Value::List(vals));
+        }
+        Ok(out)
+    });
+    match res {
+        Ok(rows) => vm.make_ok(Value::List(rows)),
+        Err(e) => vm.make_err(e),
+    }
+}
+
+#[cfg(not(feature = "sqlite"))]
+pub fn db_query_params(vm: &FlowVM, path: &str, _sql: &str, _params: &[Value]) -> Value {
     if let Some(msg) = vm.policy.check_db(path) {
         return vm.make_err(msg);
     }
