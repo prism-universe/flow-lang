@@ -17,6 +17,14 @@ pub struct Closure {
 }
 
 #[derive(Debug, Clone)]
+pub struct RecordData {
+    pub type_id: u32,
+    pub type_name: Rc<str>,
+    pub field_names: Rc<[String]>,
+    pub fields: Vec<Value>,
+}
+
+#[derive(Debug, Clone)]
 pub enum Value {
     Int(i64),
     Float(f64),
@@ -25,12 +33,7 @@ pub enum Value {
     Unit,
     List(Vec<Value>),
     Map(std::collections::BTreeMap<String, Value>),
-    Record {
-        type_id: u32,
-        type_name: Rc<str>,
-        field_names: Rc<[String]>,
-        fields: Vec<Value>,
-    },
+    Record(Box<RecordData>),
     Variant {
         type_id: u16,
         tag: u16,
@@ -39,7 +42,7 @@ pub enum Value {
     },
     Closure(Rc<Closure>),
     Builtin(String),
-    Extern(ExternAdapterSpec),
+    Extern(Box<ExternAdapterSpec>),
 }
 
 impl PartialEq for Value {
@@ -52,8 +55,8 @@ impl PartialEq for Value {
             (Value::Unit, Value::Unit) => true,
             (Value::List(a), Value::List(b)) => a == b,
             (Value::Map(a), Value::Map(b)) => a == b,
-            (Value::Record { type_id: t1, fields: f1, .. }, Value::Record { type_id: t2, fields: f2, .. }) => {
-                t1 == t2 && f1 == f2
+            (Value::Record(r1), Value::Record(r2)) => {
+                r1.type_id == r2.type_id && r1.fields == r2.fields
             }
             (
                 Value::Variant { type_id: t1, tag: g1, payload: p1, .. },
@@ -105,13 +108,13 @@ impl Value {
                 let parts: Vec<String> = m.iter().map(|(k, v)| format!("{:?}: {}", k, v.format_flow())).collect();
                 format!("{{{}}}", parts.join(", "))
             }
-            Value::Record { type_name, field_names, fields, .. } => {
-                let parts: Vec<String> = field_names
+            Value::Record(r) => {
+                let parts: Vec<String> = r.field_names
                     .iter()
-                    .zip(fields.iter())
+                    .zip(r.fields.iter())
                     .map(|(k, v)| format!("{}: {}", k, v.format_flow()))
                     .collect();
-                format!("{} {{ {} }}", type_name, parts.join(", "))
+                format!("{} {{ {} }}", r.type_name, parts.join(", "))
             }
             Value::Variant { tag_name, payload, .. } => {
                 if matches!(payload.as_ref(), Value::Unit) {
@@ -219,7 +222,7 @@ impl<'a> FlowVM<'a> {
         }
         for (name, slot) in &module.extern_slots {
             if let Some(spec) = self.extern_specs.get(name) {
-                self.globals[*slot] = Value::Extern(spec.clone());
+                self.globals[*slot] = Value::Extern(Box::new(spec.clone()));
             }
         }
         let main = Rc::new(Closure {
@@ -255,6 +258,97 @@ impl<'a> FlowVM<'a> {
         call_extern(spec, args, &self.policy, self.result_type_id, span)
     }
 
+    #[inline]
+    pub fn call_value_1(&mut self, callee: &Value, arg0: Value, span: &SourceSpan) -> Result<Value, FlowError> {
+        match callee {
+            Value::Closure(cl) => {
+                if self.reentry_depth >= self.max_reentry_depth {
+                    return Err(FlowError::new(
+                        "RuntimeError",
+                        "R005",
+                        format!("Maximum callback re-entry depth ({}) exceeded", self.max_reentry_depth),
+                        Some(span.clone()),
+                    )
+                    .with_hint("Avoid deeply recursive calls nested inside map/filter/reduce."));
+                }
+                if self.frames.len() >= self.max_call_depth {
+                    return Err(FlowError::new(
+                        "RuntimeError",
+                        "R005",
+                        format!("Maximum call stack depth ({}) exceeded", self.max_call_depth),
+                        Some(span.clone()),
+                    ));
+                }
+                self.reentry_depth += 1;
+                let base_depth = self.frames.len();
+                let base = self.stack.len();
+                let local_count = cl.code.local_count;
+                self.stack.push(arg0);
+                if local_count > 1 {
+                    self.stack.resize(base + local_count, Value::Unit);
+                }
+                let call_span = if cl.code.contracts.is_empty() { None } else { Some(span.clone()) };
+                self.frames.push(CallFrame {
+                    closure: cl.clone(),
+                    base,
+                    ip: 0,
+                    call_span,
+                    has_callee_slot: false,
+                });
+                let res = self.dispatch(base_depth);
+                self.reentry_depth -= 1;
+                res
+            }
+            other => self.call_value(other.clone(), vec![arg0], span),
+        }
+    }
+
+    #[inline]
+    pub fn call_value_2(&mut self, callee: &Value, arg0: Value, arg1: Value, span: &SourceSpan) -> Result<Value, FlowError> {
+        match callee {
+            Value::Closure(cl) => {
+                if self.reentry_depth >= self.max_reentry_depth {
+                    return Err(FlowError::new(
+                        "RuntimeError",
+                        "R005",
+                        format!("Maximum callback re-entry depth ({}) exceeded", self.max_reentry_depth),
+                        Some(span.clone()),
+                    )
+                    .with_hint("Avoid deeply recursive calls nested inside map/filter/reduce."));
+                }
+                if self.frames.len() >= self.max_call_depth {
+                    return Err(FlowError::new(
+                        "RuntimeError",
+                        "R005",
+                        format!("Maximum call stack depth ({}) exceeded", self.max_call_depth),
+                        Some(span.clone()),
+                    ));
+                }
+                self.reentry_depth += 1;
+                let base_depth = self.frames.len();
+                let base = self.stack.len();
+                let local_count = cl.code.local_count;
+                self.stack.push(arg0);
+                self.stack.push(arg1);
+                if local_count > 2 {
+                    self.stack.resize(base + local_count, Value::Unit);
+                }
+                let call_span = if cl.code.contracts.is_empty() { None } else { Some(span.clone()) };
+                self.frames.push(CallFrame {
+                    closure: cl.clone(),
+                    base,
+                    ip: 0,
+                    call_span,
+                    has_callee_slot: false,
+                });
+                let res = self.dispatch(base_depth);
+                self.reentry_depth -= 1;
+                res
+            }
+            other => self.call_value(other.clone(), vec![arg0, arg1], span),
+        }
+    }
+
     pub fn call_value(&mut self, callee: Value, args: Vec<Value>, span: &SourceSpan) -> Result<Value, FlowError> {
         match callee {
             Value::Builtin(name) => call_builtin(self, &name, args, span),
@@ -285,11 +379,12 @@ impl<'a> FlowVM<'a> {
                 if self.stack.len() < base + local_count {
                     self.stack.resize(base + local_count, Value::Unit);
                 }
+                let call_span = if cl.code.contracts.is_empty() { None } else { Some(span.clone()) };
                 self.frames.push(CallFrame {
                     closure: cl,
                     base,
                     ip: 0,
-                    call_span: Some(span.clone()),
+                    call_span,
                     has_callee_slot: false,
                 });
                 let res = self.dispatch(base_depth);
@@ -301,14 +396,17 @@ impl<'a> FlowVM<'a> {
     }
 
     fn dispatch(&mut self, target_depth: usize) -> Result<Value, FlowError> {
-        while self.frames.len() > target_depth {
-            let frame_idx = self.frames.len() - 1;
-            let base = self.frames[frame_idx].base;
-            let ip = self.frames[frame_idx].ip;
-            self.frames[frame_idx].ip = ip + 1;
+        if self.frames.len() <= target_depth {
+            return Ok(Value::Unit);
+        }
+        let mut frame_idx = self.frames.len() - 1;
+        let mut base = self.frames[frame_idx].base;
+        let mut ip = self.frames[frame_idx].ip;
+        let mut code = self.frames[frame_idx].closure.code.clone();
 
+        loop {
             if self.remaining_steps == 0 {
-                let span = self.frames[frame_idx].closure.code.spans[ip].clone();
+                let span = code.spans[ip].clone();
                 return Err(FlowError::new(
                     "RuntimeError",
                     "R007",
@@ -319,7 +417,8 @@ impl<'a> FlowVM<'a> {
             }
             self.remaining_steps -= 1;
 
-            let op = self.frames[frame_idx].closure.code.ops[ip]; // Copy — zero allocation!
+            let op = code.ops[ip]; // Copy — zero allocation!
+            ip += 1;
 
             match op {
                 OpCode::LoadLocal(s) => {
@@ -331,7 +430,7 @@ impl<'a> FlowVM<'a> {
                     self.stack[base + s as usize] = v;
                 }
                 OpCode::LoadConst(ci) => {
-                    let v = match &self.frames[frame_idx].closure.code.constants[ci as usize] {
+                    let v = match &code.constants[ci as usize] {
                         Constant::Int(i) => Value::Int(*i),
                         Constant::Float(f) => Value::Float(*f),
                         Constant::Str(s) => Value::Str(s.clone()),
@@ -391,11 +490,11 @@ impl<'a> FlowVM<'a> {
                     let a = self.stack.pop().unwrap();
                     match (a, b) {
                         (Value::Int(_), Value::Int(0)) => {
-                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            let sp = code.spans[ip - 1].clone();
                             return Err(FlowError::new("RuntimeError", "R001", "Division by zero", Some(sp)));
                         }
                         (Value::Float(_), Value::Float(y)) if y == 0.0 => {
-                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            let sp = code.spans[ip - 1].clone();
                             return Err(FlowError::new("RuntimeError", "R001", "Division by zero", Some(sp)));
                         }
                         (Value::Int(x), Value::Int(y)) => self.stack.push(Value::Int(x.div_euclid(y))),
@@ -408,7 +507,7 @@ impl<'a> FlowVM<'a> {
                     let a = self.stack.pop().unwrap();
                     match (a, b) {
                         (Value::Int(_), Value::Int(0)) => {
-                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            let sp = code.spans[ip - 1].clone();
                             return Err(FlowError::new("RuntimeError", "R001", "Modulo by zero", Some(sp)));
                         }
                         (Value::Int(x), Value::Int(y)) => self.stack.push(Value::Int(x.rem_euclid(y))),
@@ -477,25 +576,26 @@ impl<'a> FlowVM<'a> {
                     };
                     self.stack.push(Value::Bool(ok));
                 }
-                OpCode::Jump(t) => self.frames[frame_idx].ip = t as usize,
+                OpCode::Jump(t) => ip = t as usize,
                 OpCode::JumpIfFalse(t) => {
                     if let Value::Bool(false) = self.stack.pop().unwrap() {
-                        self.frames[frame_idx].ip = t as usize;
+                        ip = t as usize;
                     }
                 }
                 OpCode::JumpIfTrue(t) => {
                     if let Value::Bool(true) = self.stack.pop().unwrap() {
-                        self.frames[frame_idx].ip = t as usize;
+                        ip = t as usize;
                     }
                 }
                 OpCode::Call(argc_u16) => {
                     let argc = argc_u16 as usize;
                     let arg_start = self.stack.len() - argc;
                     let callee_idx = arg_start - 1;
+                    self.frames[frame_idx].ip = ip;
                     match &self.stack[callee_idx] {
                         Value::Closure(cl) => {
                             if self.frames.len() >= self.max_call_depth {
-                                let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                                let sp = code.spans[ip - 1].clone();
                                 return Err(FlowError::new(
                                     "RuntimeError",
                                     "R005",
@@ -512,8 +612,9 @@ impl<'a> FlowVM<'a> {
                             let call_span = if cl.code.contracts.is_empty() {
                                 None
                             } else {
-                                Some(self.frames[frame_idx].closure.code.spans[ip].clone())
+                                Some(code.spans[ip - 1].clone())
                             };
+                            code = cl.code.clone();
                             self.frames.push(CallFrame {
                                 closure: cl,
                                 base: arg_start,
@@ -521,23 +622,26 @@ impl<'a> FlowVM<'a> {
                                 call_span,
                                 has_callee_slot: true,
                             });
+                            frame_idx = self.frames.len() - 1;
+                            base = arg_start;
+                            ip = 0;
                         }
                         Value::Builtin(_) => {
                             let args = self.stack.split_off(arg_start);
                             let Value::Builtin(name) = self.stack.pop().unwrap() else { unreachable!() };
-                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            let sp = code.spans[ip - 1].clone();
                             let val = call_builtin(self, &name, args, &sp)?;
                             self.stack.push(val);
                         }
                         Value::Extern(_) => {
                             let args = self.stack.split_off(arg_start);
                             let Value::Extern(spec) = self.stack.pop().unwrap() else { unreachable!() };
-                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            let sp = code.spans[ip - 1].clone();
                             let val = self.invoke_extern(&spec, &args, &sp)?;
                             self.stack.push(val);
                         }
                         _ => {
-                            let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                            let sp = code.spans[ip - 1].clone();
                             return Err(FlowError::new("RuntimeError", "R999", "Attempted to call non-function value", Some(sp)));
                         }
                     }
@@ -551,9 +655,14 @@ impl<'a> FlowVM<'a> {
                         return Ok(res);
                     }
                     self.stack.push(res);
+                    frame_idx = self.frames.len() - 1;
+                    let fr = &self.frames[frame_idx];
+                    base = fr.base;
+                    ip = fr.ip;
+                    code = fr.closure.code.clone();
                 }
                 OpCode::MakeClosure(ci) => {
-                    let sub_code = match &self.frames[frame_idx].closure.code.constants[ci as usize] {
+                    let sub_code = match &code.constants[ci as usize] {
                         Constant::Code(c) => c.clone(),
                         _ => unreachable!(),
                     };
@@ -579,7 +688,7 @@ impl<'a> FlowVM<'a> {
                     let Value::Int(idx) = self.stack.pop().unwrap() else { unreachable!() };
                     let Value::List(xs) = self.stack.pop().unwrap() else { unreachable!() };
                     if idx < 0 || (idx as usize) >= xs.len() {
-                        let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
+                        let sp = code.spans[ip - 1].clone();
                         return Err(FlowError::new(
                             "RuntimeError",
                             "R002",
@@ -590,7 +699,7 @@ impl<'a> FlowVM<'a> {
                     self.stack.push(xs[idx as usize].clone());
                 }
                 OpCode::BuildRecord(rm_idx) => {
-                    let meta = &self.frames[frame_idx].closure.code.records[rm_idx as usize];
+                    let meta = &code.records[rm_idx as usize];
                     let type_id = meta.type_id;
                     let type_name: Rc<str> = Rc::from(meta.type_name.as_str());
                     let field_names: Rc<[String]> = Rc::from(meta.field_names.as_slice());
@@ -601,14 +710,19 @@ impl<'a> FlowVM<'a> {
                         let target_idx = meta.field_order[pos] as usize;
                         fields[target_idx] = val;
                     }
-                    self.stack.push(Value::Record { type_id, type_name, field_names, fields });
+                    self.stack.push(Value::Record(Box::new(RecordData {
+                        type_id,
+                        type_name,
+                        field_names,
+                        fields,
+                    })));
                 }
                 OpCode::GetField(fidx) => {
-                    let Value::Record { fields, .. } = self.stack.pop().unwrap() else { unreachable!() };
-                    self.stack.push(fields[fidx as usize].clone());
+                    let Value::Record(r) = self.stack.pop().unwrap() else { unreachable!() };
+                    self.stack.push(r.fields[fidx as usize].clone());
                 }
                 OpCode::MakeVariant(vm_idx) => {
-                    let meta = &self.frames[frame_idx].closure.code.variants[vm_idx as usize];
+                    let meta = &code.variants[vm_idx as usize];
                     let (type_id, tag, has_payload) = (meta.type_id, meta.tag, meta.has_payload);
                     let tag_name: Rc<str> = Rc::from(meta.tag_name.as_str());
                     let payload = if has_payload { self.stack.pop().unwrap() } else { Value::Unit };
@@ -630,13 +744,13 @@ impl<'a> FlowVM<'a> {
                         let Value::Variant { payload, .. } = res else { unreachable!() };
                         self.stack.push(*payload);
                     } else {
-                        let local_end = base + self.frames[frame_idx].closure.code.local_count;
+                        let local_end = base + code.local_count;
                         self.stack.truncate(local_end);
-                        let eip = self.frames[frame_idx].closure.code.ensure_ip;
-                        let rslot = self.frames[frame_idx].closure.code.result_slot;
+                        let eip = code.ensure_ip;
+                        let rslot = code.result_slot;
                         if let (Some(e), Some(rs)) = (eip, rslot) {
                             self.stack[base + rs] = res;
-                            self.frames[frame_idx].ip = e;
+                            ip = e;
                         } else {
                             let popped = self.frames.pop().unwrap();
                             let cut = if popped.has_callee_slot { popped.base - 1 } else { popped.base };
@@ -645,13 +759,18 @@ impl<'a> FlowVM<'a> {
                                 return Ok(res);
                             }
                             self.stack.push(res);
+                            frame_idx = self.frames.len() - 1;
+                            let fr = &self.frames[frame_idx];
+                            base = fr.base;
+                            ip = fr.ip;
+                            code = fr.closure.code.clone();
                         }
                     }
                 }
                 OpCode::CheckRequire(cm_idx) => {
                     let Value::Bool(ok) = self.stack.pop().unwrap() else { unreachable!() };
                     if !ok {
-                        let cm = &self.frames[frame_idx].closure.code.contracts[cm_idx as usize];
+                        let cm = &code.contracts[cm_idx as usize];
                         let loc = self.frames[frame_idx]
                             .call_span
                             .as_ref()
@@ -669,10 +788,8 @@ impl<'a> FlowVM<'a> {
                 OpCode::CheckEnsure(cm_idx) => {
                     let Value::Bool(ok) = self.stack.pop().unwrap() else { unreachable!() };
                     if !ok {
-                        let cm = &self.frames[frame_idx].closure.code.contracts[cm_idx as usize];
-                        let res_val = self.frames[frame_idx]
-                            .closure
-                            .code
+                        let cm = &code.contracts[cm_idx as usize];
+                        let res_val = code
                             .result_slot
                             .map(|rs| self.stack[base + rs].format_flow())
                             .unwrap_or_else(|| "()".to_string());
@@ -687,6 +804,5 @@ impl<'a> FlowVM<'a> {
                 }
             }
         }
-        Ok(Value::Unit)
     }
 }

@@ -335,7 +335,9 @@ fn run_tests(args: &CliArgs, path: &str, source: &str) -> Result<bool, FlowError
         let mut items = base_items.clone();
         items.push(TopItem::Expr(flow::ast::Expr::Block(t.body.clone())));
         let tprog = Program { items, span: t.span.clone() };
-        let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone()).compile(&tprog);
+        let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone())
+            .with_proofs(&checker.contract_proofs)
+            .compile(&tprog);
         let mut out = io::stdout();
         let mut vm = FlowVM::new(policy.clone(), &mut out);
         vm.result_type_id = result_tid;
@@ -680,12 +682,16 @@ fn main() -> ExitCode {
                 println!("{}", build_inspect_json(&program, &checker));
             }
             "dis" => {
-                let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields).compile(&program);
+                let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
+                    .with_proofs(&checker.contract_proofs)
+                    .compile(&program);
                 println!("{}", disassemble(&module.main_code, 0));
             }
             "run" => {
                 let result_tid = compute_result_tid(&checker);
-                let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields).compile(&program);
+                let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
+                    .with_proofs(&checker.contract_proofs)
+                    .compile(&program);
                 let (policy, max_steps) = build_policy_and_steps(&args, &file_path);
                 let mut out = io::stdout();
                 let mut vm = FlowVM::new(policy, &mut out);

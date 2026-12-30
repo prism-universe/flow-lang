@@ -1,11 +1,12 @@
 //! AST-to-bytecode compiler for Flow v0.5 (Copy opcodes, dense field indices, numeric ADT tags).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::*;
 use crate::bytecode::{CodeObject, Constant, ContractMeta, OpCode, RecordMeta, UpvalueSpec, VariantMeta};
 use crate::checker::VariantInfo;
+use crate::contracts::ContractProof;
 use crate::error::SourceSpan;
 use crate::stdlib::ALL_BUILTIN_NAMES;
 use crate::types::FlowType;
@@ -91,6 +92,7 @@ pub struct BytecodeCompiler {
     record_field_names: HashMap<String, Vec<String>>,
     record_field_indices: HashMap<String, HashMap<String, u16>>,
     record_field_types: HashMap<String, HashMap<String, FlowType>>,
+    proven_ensures: HashSet<(String, usize)>,
     frames: Vec<FnState>,
 }
 
@@ -139,6 +141,7 @@ impl BytecodeCompiler {
             record_field_names,
             record_field_indices,
             record_field_types: record_fields,
+            proven_ensures: HashSet::new(),
             frames: Vec::new(),
         };
         for name in ALL_BUILTIN_NAMES {
@@ -146,6 +149,20 @@ impl BytecodeCompiler {
             c.builtin_slots.push(((*name).to_string(), slot));
         }
         c
+    }
+
+    pub fn with_proofs(mut self, proofs: &[ContractProof]) -> Self {
+        let mut ensure_counts: HashMap<String, usize> = HashMap::new();
+        for p in proofs {
+            if p.kind == "ensure" {
+                let idx = ensure_counts.entry(p.fn_name.clone()).or_insert(0);
+                if p.status == "proven" {
+                    self.proven_ensures.insert((p.fn_name.clone(), *idx));
+                }
+                *idx += 1;
+            }
+        }
+        self
     }
 
     fn alloc_global(&mut self, name: &str) -> usize {
@@ -433,7 +450,14 @@ impl BytecodeCompiler {
             }
         }
         self.compile_block(&f.body, var_types, fn_rets);
-        let ensures: Vec<&Contract> = f.contracts.iter().filter(|c| c.kind == "ensure").collect();
+        let ensures: Vec<&Contract> = f
+            .contracts
+            .iter()
+            .filter(|c| c.kind == "ensure")
+            .enumerate()
+            .filter(|(idx, _)| !self.proven_ensures.contains(&(f.name.clone(), *idx)))
+            .map(|(_, c)| c)
+            .collect();
         if !ensures.is_empty() {
             let rslot = self.cur().define_local("result");
             self.cur().code.result_slot = Some(rslot);

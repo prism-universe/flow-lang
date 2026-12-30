@@ -115,7 +115,9 @@ pub extern "C" fn flow_run(ptr: *const u8, len: usize, max_steps: u32, now_ms: f
     }
     let (caps, ffi) = collect_capability_details(&prog);
     let result_tid = compute_result_tid(&checker);
-    let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone()).compile(&prog);
+    let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone())
+        .with_proofs(&checker.contract_proofs)
+        .compile(&prog);
 
     let mut out = Vec::<u8>::new();
     let mut vm = FlowVM::new(CapabilityPolicy::deny_all(), &mut out);

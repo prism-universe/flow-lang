@@ -296,19 +296,19 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         },
         "map" => {
             let Value::List(xs) = args[0].clone() else { unreachable!() };
-            let f = args[1].clone();
+            let f = &args[1];
             let mut out = Vec::with_capacity(xs.len());
             for item in xs {
-                out.push(vm.call_value(f.clone(), vec![item], span)?);
+                out.push(vm.call_value_1(f, item, span)?);
             }
             Ok(Value::List(out))
         }
         "filter" => {
             let Value::List(xs) = args[0].clone() else { unreachable!() };
-            let f = args[1].clone();
+            let f = &args[1];
             let mut out = Vec::new();
             for item in xs {
-                if let Value::Bool(true) = vm.call_value(f.clone(), vec![item.clone()], span)? {
+                if let Value::Bool(true) = vm.call_value_1(f, item.clone(), span)? {
                     out.push(item);
                 }
             }
@@ -317,17 +317,17 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         "reduce" => {
             let Value::List(xs) = args[0].clone() else { unreachable!() };
             let mut acc = args[1].clone();
-            let f = args[2].clone();
+            let f = &args[2];
             for item in xs {
-                acc = vm.call_value(f.clone(), vec![acc, item], span)?;
+                acc = vm.call_value_2(f, acc, item, span)?;
             }
             Ok(acc)
         }
         "any" => {
             let Value::List(xs) = args[0].clone() else { unreachable!() };
-            let f = args[1].clone();
+            let f = &args[1];
             for item in xs {
-                if let Value::Bool(true) = vm.call_value(f.clone(), vec![item], span)? {
+                if let Value::Bool(true) = vm.call_value_1(f, item, span)? {
                     return Ok(Value::Bool(true));
                 }
             }
@@ -335,9 +335,9 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "all" => {
             let Value::List(xs) = args[0].clone() else { unreachable!() };
-            let f = args[1].clone();
+            let f = &args[1];
             for item in xs {
-                if let Value::Bool(false) = vm.call_value(f.clone(), vec![item], span)? {
+                if let Value::Bool(false) = vm.call_value_1(f, item, span)? {
                     return Ok(Value::Bool(false));
                 }
             }
@@ -565,9 +565,9 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "find" => {
             let Value::List(xs) = args[0].clone() else { unreachable!() };
-            let f = args[1].clone();
+            let f = &args[1];
             for item in xs {
-                if let Value::Bool(true) = vm.call_value(f.clone(), vec![item.clone()], span)? {
+                if let Value::Bool(true) = vm.call_value_1(f, item.clone(), span)? {
                     return Ok(vm.make_ok(item));
                 }
             }

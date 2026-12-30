@@ -64,10 +64,10 @@ fn value_to_py<'py>(py: Python<'py>, val: &Value) -> PyResult<Py<PyAny>> {
             }
             d.into_any().unbind()
         }
-        Value::Record { type_name, field_names, fields, .. } => {
+        Value::Record(r) => {
             let d = PyDict::new(py);
-            d.set_item("__type__", type_name.as_ref())?;
-            for (k, v) in field_names.iter().zip(fields.iter()) {
+            d.set_item("__type__", r.type_name.as_ref())?;
+            for (k, v) in r.field_names.iter().zip(r.fields.iter()) {
                 d.set_item(k, value_to_py(py, v)?)?;
             }
             d.into_any().unbind()
@@ -397,7 +397,9 @@ fn run<'py>(
     }
     let (caps, ffi) = collect_capability_details(&prog);
     let result_tid = compute_result_tid(&checker);
-    let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone()).compile(&prog);
+    let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone())
+        .with_proofs(&checker.contract_proofs)
+        .compile(&prog);
 
     let policy = if allow_all {
         CapabilityPolicy::allow_all()

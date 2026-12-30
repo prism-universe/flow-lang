@@ -48,10 +48,10 @@ pub fn value_to_json(val: &Value) -> String {
             let parts: Vec<String> = m.iter().map(|(k, v)| format!("{}:{}", json_escape(k), value_to_json(v))).collect();
             format!("{{{}}}", parts.join(","))
         }
-        Value::Record { field_names, fields, .. } => {
-            let parts: Vec<String> = field_names
+        Value::Record(r) => {
+            let parts: Vec<String> = r.field_names
                 .iter()
-                .zip(fields.iter())
+                .zip(r.fields.iter())
                 .map(|(k, v)| format!("{}:{}", json_escape(k), value_to_json(v)))
                 .collect();
             format!("{{{}}}", parts.join(","))
