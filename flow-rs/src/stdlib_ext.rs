@@ -443,7 +443,7 @@ pub fn wasm_call_i64(vm: &FlowVM, path: &str, func_name: &str, args: &[Value]) -
         Err(e) => return vm.make_err(format!("WASM compile error: {}", e)),
     };
     let mut store = wasmi::Store::new(&engine, ());
-    if let Err(e) = store.set_fuel(1_000_000) {
+    if let Err(e) = store.set_fuel(vm.wasm_fuel) {
         return vm.make_err(format!("WASM fuel error: {}", e));
     }
     let linker = <wasmi::Linker<()>>::new(&engine);
@@ -500,7 +500,7 @@ pub fn wasm_call_str(vm: &FlowVM, path: &str, func_name: &str, input: &str) -> V
         Err(e) => return vm.make_err(format!("WASM compile error: {}", e)),
     };
     let mut store = wasmi::Store::new(&engine, ());
-    if let Err(e) = store.set_fuel(1_000_000) {
+    if let Err(e) = store.set_fuel(vm.wasm_fuel) {
         return vm.make_err(format!("WASM fuel error: {}", e));
     }
     let linker = <wasmi::Linker<()>>::new(&engine);

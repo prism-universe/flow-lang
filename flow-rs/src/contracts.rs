@@ -901,6 +901,23 @@ fn prove_block_postcondition(
     false
 }
 
+pub fn fn_ensure_return_range(fn_decl: &FnDecl) -> IntRange {
+    let mut env: HashMap<String, IntRange> = HashMap::new();
+    for c in &fn_decl.contracts {
+        if c.kind != "ensure" {
+            continue;
+        }
+        let mut free = HashSet::new();
+        collect_free_idents(&c.expr, &mut free);
+        // `collect_free_idents` excludes "result", so empty means the clause
+        // depends only on `result` and constants (safe to propagate to callers).
+        if free.is_empty() {
+            narrow_env(&c.expr, true, &mut env);
+        }
+    }
+    env.get("result").copied().unwrap_or_else(IntRange::top)
+}
+
 pub fn verify_static_ensure_contracts(fn_decl: &FnDecl) -> Result<Vec<ContractProof>, FlowError> {
     let mut proofs = Vec::new();
     let mut range_env = HashMap::new();

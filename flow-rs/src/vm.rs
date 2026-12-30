@@ -149,6 +149,7 @@ pub struct FlowVM<'a> {
     pub max_reentry_depth: usize,
     reentry_depth: usize,
     pub remaining_steps: u64,
+    pub wasm_fuel: u64,
     pub result_type_id: u16,
     pub mock_clock_ms: Option<i64>,
     pub extern_specs: std::collections::HashMap<String, ExternAdapterSpec>,
@@ -166,9 +167,10 @@ impl<'a> FlowVM<'a> {
             globals: Vec::new(),
             policy,
             max_call_depth: 1000,
-            max_reentry_depth: 120,
+            max_reentry_depth: 32,
             reentry_depth: 0,
             remaining_steps: u64::MAX,
+            wasm_fuel: 1_000_000,
             result_type_id: 0,
             mock_clock_ms: None,
             extern_specs: std::collections::HashMap::new(),
@@ -181,6 +183,10 @@ impl<'a> FlowVM<'a> {
 
     pub fn set_max_steps(&mut self, steps: u64) {
         self.remaining_steps = steps;
+    }
+
+    pub fn set_wasm_fuel(&mut self, fuel: u64) {
+        self.wasm_fuel = fuel;
     }
 
     pub fn now_ms(&self) -> i64 {

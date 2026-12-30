@@ -1,9 +1,10 @@
 //! Subprocess JSON bridge (`extern "cmd:..."`) with strict capability gating & type validation.
 
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::capabilities::CapabilityPolicy;
 use crate::error::{json_escape, FlowError, SourceSpan};
@@ -120,24 +121,83 @@ pub fn call_extern(
         Err(e) => return fail(format!("Failed spawning extern '{}': {}", spec.name, e)),
     };
 
+    const DEFAULT_CMD_TIMEOUT_MS: u64 = 5_000;
+    const MAX_EXTERN_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
+    let timeout_ms = std::env::var("FLOW_CMD_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_CMD_TIMEOUT_MS);
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(stdin_json.as_bytes());
     }
-    let output = match child.wait_with_output() {
-        Ok(o) => o,
-        Err(e) => return fail(format!("Failed waiting on extern '{}': {}", spec.name, e)),
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || -> (Vec<u8>, bool) {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout_pipe {
+            let _ = out.take(MAX_EXTERN_OUTPUT_BYTES + 1).read_to_end(&mut buf);
+        }
+        let truncated = buf.len() as u64 > MAX_EXTERN_OUTPUT_BYTES;
+        if truncated {
+            buf.truncate(MAX_EXTERN_OUTPUT_BYTES as usize);
+        }
+        (buf, truncated)
+    });
+    let stderr_handle = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(err) = stderr_pipe {
+            let _ = err.take(64 * 1024).read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return fail(format!(
+                        "Extern '{}' timed out after {} ms",
+                        spec.name, timeout_ms
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return fail(format!("Failed waiting on extern '{}': {}", spec.name, e));
+            }
+        }
     };
-    if !output.status.success() {
-        let err_text = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let (stdout_buf, stdout_truncated) = stdout_handle.join().unwrap_or_default();
+    let stderr_buf = stderr_handle.join().unwrap_or_default();
+    if stdout_truncated {
+        return fail(format!(
+            "Extern '{}' output exceeded {} byte limit",
+            spec.name, MAX_EXTERN_OUTPUT_BYTES
+        ));
+    }
+    if !status.success() {
+        let err_text = String::from_utf8_lossy(&stderr_buf).trim().to_string();
         let msg = if err_text.is_empty() {
-            format!("Extern '{}' exited with status {}", spec.name, output.status)
+            format!("Extern '{}' exited with status {}", spec.name, status)
         } else {
             format!("Extern '{}' failed: {}", spec.name, err_text)
         };
         return fail(msg);
     }
 
-    let stdout_text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stdout_text = String::from_utf8_lossy(&stdout_buf).trim().to_string();
     let expected_ty = if spec.returns_result_str() {
         match &spec.ret_type {
             FlowType::Enum { type_args, .. } => &type_args[0],

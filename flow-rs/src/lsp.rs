@@ -310,6 +310,20 @@ fn uri_to_filename(uri: &str) -> &str {
     uri.strip_prefix("file:///").or_else(|| uri.strip_prefix("file://")).unwrap_or(uri)
 }
 
+fn path_to_file_uri(path: &str, fallback_uri: &str) -> String {
+    if path.is_empty() || path == uri_to_filename(fallback_uri) {
+        return fallback_uri.to_string();
+    }
+    let norm = path.replace('\\', "/");
+    if norm.starts_with('/') {
+        format!("file://{}", norm)
+    } else if norm.len() >= 2 && norm.as_bytes()[1] == b':' {
+        format!("file:///{}", norm)
+    } else {
+        format!("file:///{}", norm)
+    }
+}
+
 fn build_symbols_json(prog: &Program) -> String {
     let mut out = Vec::new();
     for item in &prog.items {
@@ -513,6 +527,7 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                     for item in &prog.items {
                         match item {
                             TopItem::Fn(f) => {
+                                state.definitions.entry(f.name.clone()).or_insert_with(|| f.span.clone());
                                 if let Some((ptys, ret)) = checker.fn_sigs.get(&f.name) {
                                     let ps: Vec<String> = f
                                         .params
@@ -540,6 +555,7 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                                 }
                             }
                             TopItem::ExternFn(ext) => {
+                                state.definitions.entry(ext.name.clone()).or_insert_with(|| ext.span.clone());
                                 if let Some((ptys, ret)) = checker.fn_sigs.get(&ext.name) {
                                     let ps: Vec<String> = ext
                                         .params
@@ -558,6 +574,7 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                                 }
                             }
                             TopItem::Type(td) => {
+                                state.definitions.entry(td.name.clone()).or_insert_with(|| td.span.clone());
                                 if let Some(fields) = checker.record_fields.get(&td.name) {
                                     let mut fnames: Vec<&String> = fields.keys().collect();
                                     fnames.sort();
@@ -570,6 +587,10 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                                 }
                             }
                             TopItem::Enum(ed) => {
+                                state.definitions.entry(ed.name.clone()).or_insert_with(|| ed.span.clone());
+                                for v in &ed.variants {
+                                    state.definitions.entry(v.name.clone()).or_insert_with(|| v.span.clone());
+                                }
                                 if let Some(info) = checker.enum_defs.get(&ed.name) {
                                     let tps = if info.type_params.is_empty() {
                                         String::new()
@@ -598,6 +619,7 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                                 }
                             }
                             TopItem::Let(l) => {
+                                state.definitions.entry(l.name.clone()).or_insert_with(|| l.span.clone());
                                 if let Some(ty) = checker.lookup_type(&l.name) {
                                     state.hover_docs.insert(
                                         l.name.clone(),
@@ -1034,7 +1056,8 @@ pub fn handle_lsp_stream(reader: &mut impl BufRead, writer: &mut impl Write) {
                         .and_then(|w| state.definitions.get(&w))
                         .map(|sp| {
                             let (sl, sc, el, ec) = span_to_range(Some(sp));
-                            format!("{{\"uri\":{},\"range\":{}}}", json_escape(u), range_json(sl, sc, el, ec))
+                            let target_uri = path_to_file_uri(&sp.file, u);
+                            format!("{{\"uri\":{},\"range\":{}}}", json_escape(&target_uri), range_json(sl, sc, el, ec))
                         })
                         .unwrap_or_else(|| "null".to_string()),
                     _ => "null".to_string(),

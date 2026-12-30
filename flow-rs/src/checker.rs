@@ -4,8 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::contracts::{
-    eval_range_expr, narrow_env, try_eval_static, verify_static_call_contracts,
-    verify_static_ensure_contracts, ContractProof, IntRange, StaticVal,
+    eval_range_expr, fn_ensure_return_range, narrow_env, try_eval_static,
+    verify_static_call_contracts, verify_static_ensure_contracts, ContractProof, IntRange,
+    StaticVal,
 };
 use crate::error::{FlowError, SourceSpan};
 use crate::stdlib::{builtin_sig, is_core_builtin, std_module_for_builtin, std_module_names};
@@ -165,6 +166,7 @@ pub struct TypeChecker {
     current_fn_ret: Option<FlowType>,
     static_env: HashMap<String, StaticVal>,
     range_env: HashMap<String, IntRange>,
+    pub fn_ret_ranges: HashMap<String, IntRange>,
     pub contract_proofs: Vec<ContractProof>,
 }
 
@@ -197,6 +199,7 @@ impl TypeChecker {
             current_fn_ret: None,
             static_env: HashMap::new(),
             range_env: HashMap::new(),
+            fn_ret_ranges: HashMap::new(),
             contract_proofs: Vec::new(),
         }
     }
@@ -528,6 +531,12 @@ impl TypeChecker {
             }
             let proofs = verify_static_ensure_contracts(f)?;
             self.contract_proofs.extend(proofs);
+            if ret == FlowType::Int {
+                let rr = fn_ensure_return_range(f);
+                if rr != IntRange::top() {
+                    self.fn_ret_ranges.insert(f.name.clone(), rr);
+                }
+            }
             Ok(())
         })();
         self.env.pop();
@@ -555,7 +564,16 @@ impl TypeChecker {
         } else {
             self.static_env.remove(&decl.name);
         }
-        let rng = eval_range_expr(&decl.value, &self.range_env);
+        let rng = match &decl.value {
+            Expr::Call { callee, .. } => {
+                if let Expr::Ident { name, .. } = callee.as_ref() {
+                    self.fn_ret_ranges.get(name).copied().unwrap_or_else(IntRange::top)
+                } else {
+                    eval_range_expr(&decl.value, &self.range_env)
+                }
+            }
+            _ => eval_range_expr(&decl.value, &self.range_env),
+        };
         self.range_env.insert(decl.name.clone(), rng);
         Ok(())
     }
