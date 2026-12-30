@@ -83,36 +83,119 @@ pub fn regex_replace(vm: &FlowVM, _pattern: &str, _text: &str, _repl: &str) -> V
 // ==================== std/http (--features http) ====================
 
 #[cfg(feature = "http")]
-fn run_http(vm: &FlowVM, method: &str, url: &str, body: Option<(&str, &str)>) -> Value {
-    if let Some(msg) = vm.policy.check_net(url) {
-        return vm.make_err(msg);
-    }
-    let m = method.to_ascii_uppercase();
-    let res = match m.as_str() {
-        "GET" => ureq::get(url).call(),
-        "DELETE" => ureq::delete(url).call(),
-        "HEAD" => ureq::head(url).call(),
-        "POST" => {
-            let (b, ct) = body.unwrap_or(("", "application/octet-stream"));
-            ureq::post(url).header("Content-Type", ct).send(b)
+fn send_http_checked(
+    vm: &FlowVM,
+    method: &str,
+    start_url: &str,
+    body: Option<(&str, &str)>,
+    extra_auth: Option<&str>,
+) -> Value {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .into();
+
+    let mut cur_url = start_url.to_string();
+    let mut cur_method = method.to_ascii_uppercase();
+    let mut cur_body = body;
+
+    for _hop in 0..=5 {
+        if let Some(msg) = vm.policy.check_net(&cur_url) {
+            return vm.make_err(msg);
         }
-        "PUT" => {
-            let (b, ct) = body.unwrap_or(("", "application/octet-stream"));
-            ureq::put(url).header("Content-Type", ct).send(b)
+        let resp_res = match cur_method.as_str() {
+            "GET" => {
+                let mut req = agent.get(&cur_url);
+                if let Some(auth) = extra_auth {
+                    req = req.header("Authorization", auth);
+                }
+                req.call()
+            }
+            "DELETE" => {
+                let mut req = agent.delete(&cur_url);
+                if let Some(auth) = extra_auth {
+                    req = req.header("Authorization", auth);
+                }
+                req.call()
+            }
+            "HEAD" => {
+                let mut req = agent.head(&cur_url);
+                if let Some(auth) = extra_auth {
+                    req = req.header("Authorization", auth);
+                }
+                req.call()
+            }
+            "POST" => {
+                let (b, ct) = cur_body.unwrap_or(("", "application/octet-stream"));
+                let mut req = agent.post(&cur_url).header("Content-Type", ct);
+                if let Some(auth) = extra_auth {
+                    req = req.header("Authorization", auth);
+                }
+                req.send(b)
+            }
+            "PUT" => {
+                let (b, ct) = cur_body.unwrap_or(("", "application/octet-stream"));
+                let mut req = agent.put(&cur_url).header("Content-Type", ct);
+                if let Some(auth) = extra_auth {
+                    req = req.header("Authorization", auth);
+                }
+                req.send(b)
+            }
+            "PATCH" => {
+                let (b, ct) = cur_body.unwrap_or(("", "application/octet-stream"));
+                let mut req = agent.patch(&cur_url).header("Content-Type", ct);
+                if let Some(auth) = extra_auth {
+                    req = req.header("Authorization", auth);
+                }
+                req.send(b)
+            }
+            other => return vm.make_err(format!("Unsupported HTTP method: {:?}", other)),
+        };
+        let mut resp = match resp_res {
+            Ok(r) => r,
+            Err(e) => return vm.make_err(format!("HTTP error: {}", e)),
+        };
+        let status = resp.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let Some(loc) = resp.headers().get("location").and_then(|v| v.to_str().ok()) else {
+                return vm.make_err(format!("HTTP redirect {} missing Location header", status));
+            };
+            let next_url = if loc.contains("://") {
+                loc.to_string()
+            } else {
+                match crate::stdlib_pure::url_join(vm, &cur_url, loc) {
+                    Value::Variant { tag: 0, payload, .. } => match *payload {
+                        Value::Str(s) => s,
+                        _ => return vm.make_err("Invalid redirect Location URL"),
+                    },
+                    _ => return vm.make_err(format!("Invalid redirect Location: {:?}", loc)),
+                }
+            };
+            if let Some(msg) = vm.policy.check_net(&next_url) {
+                return vm.make_err(format!("Redirect blocked — {}", msg));
+            }
+            if status == 303 || ((status == 301 || status == 302) && cur_method == "POST") {
+                cur_method = "GET".to_string();
+                cur_body = None;
+            }
+            cur_url = next_url;
+            continue;
         }
-        "PATCH" => {
-            let (b, ct) = body.unwrap_or(("", "application/octet-stream"));
-            ureq::patch(url).header("Content-Type", ct).send(b)
+        if status >= 400 {
+            return vm.make_err(format!("HTTP status {}", status));
         }
-        other => return vm.make_err(format!("Unsupported HTTP method: {:?}", other)),
-    };
-    match res {
-        Ok(mut resp) => match resp.body_mut().read_to_string() {
+        return match resp.body_mut().read_to_string() {
             Ok(text) => vm.make_ok(Value::Str(text)),
             Err(e) => vm.make_err(format!("Failed reading HTTP response: {}", e)),
-        },
-        Err(e) => vm.make_err(format!("HTTP error: {}", e)),
+        };
     }
+    vm.make_err("Too many HTTP redirects (max 5)")
+}
+
+#[cfg(feature = "http")]
+fn run_http(vm: &FlowVM, method: &str, url: &str, body: Option<(&str, &str)>) -> Value {
+    send_http_checked(vm, method, url, body, None)
 }
 
 #[cfg(feature = "http")]
@@ -169,12 +252,18 @@ where
     if path == ":memory:" {
         if vm.sqlite_mem.is_none() {
             let conn = rusqlite::Connection::open_in_memory().map_err(|e| format!("SQLite error: {}", e))?;
+            // Block ATTACH DATABASE at the SQLite engine level so SQL cannot escape :memory:
+            conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)
+                .map_err(|e| format!("Failed disabling SQLite ATTACH: {}", e))?;
             vm.sqlite_mem = Some(conn);
         }
         let conn = vm.sqlite_mem.as_ref().unwrap();
         f(conn)
     } else {
         let conn = rusqlite::Connection::open(path).map_err(|e| format!("SQLite error: {}", e))?;
+        // Block ATTACH DATABASE so SQL cannot escape the allowed --allow-db directory
+        conn.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0)
+            .map_err(|e| format!("Failed disabling SQLite ATTACH: {}", e))?;
         f(&conn)
     }
 }
@@ -404,9 +493,6 @@ pub fn cosine_similarity(vm: &FlowVM, a: &[Value], b: &[Value]) -> Value {
 #[cfg(feature = "ai")]
 fn run_llm_call(vm: &FlowVM, endpoint: &str, api_key: &str, model: &str, prompt: &str, json_mode: bool) -> Value {
     use crate::error::json_escape;
-    if let Some(msg) = vm.policy.check_net(endpoint) {
-        return vm.make_err(msg);
-    }
     let rf = if json_mode { ",\"response_format\":{\"type\":\"json_object\"}" } else { "" };
     let body = format!(
         "{{\"model\":{},\"messages\":[{{\"role\":\"user\",\"content\":{}}}]{}}}",
@@ -414,17 +500,12 @@ fn run_llm_call(vm: &FlowVM, endpoint: &str, api_key: &str, model: &str, prompt:
         json_escape(prompt),
         rf
     );
-    let mut req = ureq::post(endpoint).header("Content-Type", "application/json");
-    if !api_key.is_empty() {
-        req = req.header("Authorization", &format!("Bearer {}", api_key));
-    }
-    match req.send(body.as_str()) {
-        Ok(mut resp) => match resp.body_mut().read_to_string() {
-            Ok(text) => vm.make_ok(Value::Str(text)),
-            Err(e) => vm.make_err(format!("Failed reading AI response: {}", e)),
-        },
-        Err(e) => vm.make_err(format!("AI request error: {}", e)),
-    }
+    let auth_header = if api_key.is_empty() {
+        None
+    } else {
+        Some(format!("Bearer {}", api_key))
+    };
+    send_http_checked(vm, "POST", endpoint, Some((&body, "application/json")), auth_header.as_deref())
 }
 
 #[cfg(feature = "ai")]

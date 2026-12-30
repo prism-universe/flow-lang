@@ -248,7 +248,34 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             _ => unreachable!(),
         },
         "range" => match (&args[0], &args[1]) {
-            (Value::Int(a), Value::Int(b)) => Ok(Value::List((*a..*b).map(Value::Int).collect())),
+            (Value::Int(a), Value::Int(b)) => {
+                if *b <= *a {
+                    return Ok(Value::List(Vec::new()));
+                }
+                let count = (*b as i128 - *a as i128) as u128;
+                const MAX_RANGE_LEN: u128 = 1_000_000;
+                if count > MAX_RANGE_LEN {
+                    return Err(FlowError::new(
+                        "RuntimeError",
+                        "R002",
+                        format!("range() length {} exceeds safety limit ({})", count, MAX_RANGE_LEN),
+                        Some(span.clone()),
+                    ));
+                }
+                let count_u64 = count as u64;
+                if vm.remaining_steps != u64::MAX {
+                    if count_u64 > vm.remaining_steps {
+                        return Err(FlowError::new(
+                            "RuntimeError",
+                            "R007",
+                            "Execution step limit (fuel) exceeded inside range()".to_string(),
+                            Some(span.clone()),
+                        ));
+                    }
+                    vm.remaining_steps -= count_u64;
+                }
+                Ok(Value::List((*a..*b).map(Value::Int).collect()))
+            }
             _ => unreachable!(),
         },
         "push" => match &args[0] {

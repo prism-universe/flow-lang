@@ -90,12 +90,30 @@ impl IntRange {
     }
 
     pub fn neg(&self) -> Self {
+        // Two's complement: -i64::MIN wraps to i64::MIN, so unbounded or i64::MIN min cannot prove bounds.
+        if self.min.is_none() || self.min == Some(i64::MIN) {
+            return Self::with_bounds(None, None, self.definitely_non_zero());
+        }
         let min = self.max.and_then(|v| v.checked_neg());
         let max = self.min.and_then(|v| v.checked_neg());
         Self::with_bounds(min, max, self.definitely_non_zero())
     }
 
     pub fn add(&self, other: &Self) -> Self {
+        // Sound under wrapping 64-bit i64 arithmetic: bail to top if either side can overflow i64.
+        let lo_may_wrap = match (self.min, other.min) {
+            (Some(a), Some(b)) => a.checked_add(b).is_none(),
+            (None, b) => b.unwrap_or(-1) < 0,
+            (a, None) => a.unwrap_or(-1) < 0,
+        };
+        let hi_may_wrap = match (self.max, other.max) {
+            (Some(a), Some(b)) => a.checked_add(b).is_none(),
+            (None, b) => b.unwrap_or(1) > 0,
+            (a, None) => a.unwrap_or(1) > 0,
+        };
+        if lo_may_wrap || hi_may_wrap {
+            return Self::top();
+        }
         let min = match (self.min, other.min) {
             (Some(a), Some(b)) => a.checked_add(b),
             _ => None,
@@ -639,6 +657,10 @@ impl RelEnv {
         }
     }
 
+    fn remove_var(&mut self, var: &str) {
+        self.facts.retain(|(l, _, r)| l != var && r != var);
+    }
+
     fn record_guard(&mut self, expr: &Expr, truth: bool) {
         match expr {
             Expr::Unary { op, operand, .. } if op == "!" => self.record_guard(operand, !truth),
@@ -748,8 +770,56 @@ fn prove_bool_rel(expr: &Expr, r_env: &HashMap<String, IntRange>, rel: &RelEnv) 
     }
 }
 
+fn collect_free_idents(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Ident { name, .. } if name != "result" => {
+            out.insert(name.clone());
+        }
+        Expr::Unary { operand, .. } => collect_free_idents(operand, out),
+        Expr::Binary { left, right, .. } => {
+            collect_free_idents(left, out);
+            collect_free_idents(right, out);
+        }
+        Expr::Call { callee, args, .. } => {
+            collect_free_idents(callee, out);
+            for a in args {
+                collect_free_idents(a, out);
+            }
+        }
+        Expr::Field { target, .. } => collect_free_idents(target, out),
+        Expr::Index { target, index, .. } => {
+            collect_free_idents(target, out);
+            collect_free_idents(index, out);
+        }
+        Expr::If { cond, then_block, else_branch, .. } => {
+            collect_free_idents(cond, out);
+            for it in &then_block.items {
+                match it {
+                    BlockItem::Let(l) => collect_free_idents(&l.value, out),
+                    BlockItem::Expr(e) => collect_free_idents(e, out),
+                }
+            }
+            if let Some(br) = else_branch {
+                match br {
+                    ElseBranch::Block(b) => {
+                        for it in &b.items {
+                            match it {
+                                BlockItem::Let(l) => collect_free_idents(&l.value, out),
+                                BlockItem::Expr(e) => collect_free_idents(e, out),
+                            }
+                        }
+                    }
+                    ElseBranch::If(e) => collect_free_idents(e, out),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn prove_expr_postcondition(
     ensure_expr: &Expr,
+    ensure_vars: &HashSet<String>,
     body_expr: &Expr,
     r_env: &HashMap<String, IntRange>,
     rel: &RelEnv,
@@ -760,7 +830,7 @@ fn prove_expr_postcondition(
             let mut then_rel = rel.clone();
             narrow_env(cond, true, &mut then_r);
             then_rel.record_guard(cond, true);
-            let then_ok = prove_block_postcondition(ensure_expr, then_block, &then_r, &then_rel);
+            let then_ok = prove_block_postcondition(ensure_expr, ensure_vars, then_block, &then_r, &then_rel);
             if !then_ok {
                 return false;
             }
@@ -769,15 +839,15 @@ fn prove_expr_postcondition(
             narrow_env(cond, false, &mut else_r);
             else_rel.record_guard(cond, false);
             match else_br {
-                ElseBranch::Block(b) => prove_block_postcondition(ensure_expr, b, &else_r, &else_rel),
-                ElseBranch::If(e) => prove_expr_postcondition(ensure_expr, e, &else_r, &else_rel),
+                ElseBranch::Block(b) => prove_block_postcondition(ensure_expr, ensure_vars, b, &else_r, &else_rel),
+                ElseBranch::If(e) => prove_expr_postcondition(ensure_expr, ensure_vars, e, &else_r, &else_rel),
             }
         }
         Expr::Match { arms, .. } if !arms.is_empty() => arms.iter().all(|arm| match &arm.body {
-            ArmBody::Block(b) => prove_block_postcondition(ensure_expr, b, r_env, rel),
-            ArmBody::Expr(e) => prove_expr_postcondition(ensure_expr, e, r_env, rel),
+            ArmBody::Block(b) => prove_block_postcondition(ensure_expr, ensure_vars, b, r_env, rel),
+            ArmBody::Expr(e) => prove_expr_postcondition(ensure_expr, ensure_vars, e, r_env, rel),
         }),
-        Expr::Block(b) => prove_block_postcondition(ensure_expr, b, r_env, rel),
+        Expr::Block(b) => prove_block_postcondition(ensure_expr, ensure_vars, b, r_env, rel),
         other => {
             let mut er = r_env.clone();
             let mut erel = rel.clone();
@@ -792,6 +862,7 @@ fn prove_expr_postcondition(
 
 fn prove_block_postcondition(
     ensure_expr: &Expr,
+    ensure_vars: &HashSet<String>,
     block: &Block,
     r_env: &HashMap<String, IntRange>,
     rel: &RelEnv,
@@ -803,10 +874,18 @@ fn prove_block_postcondition(
         let is_last = i + 1 == n;
         match item {
             BlockItem::Let(l) => {
+                // If a local `let` shadows a variable referenced by `ensure`, bail out soundly to runtime check.
+                if ensure_vars.contains(&l.name) {
+                    return false;
+                }
                 let lr = eval_range_expr(&l.value, &cur_r);
+                cur_r.remove(&l.name);
+                cur_rel.remove_var(&l.name);
                 cur_r.insert(l.name.clone(), lr);
                 if let Expr::Ident { name, .. } = &l.value {
-                    cur_rel.add(&l.name, "==", name);
+                    if name != &l.name {
+                        cur_rel.add(&l.name, "==", name);
+                    }
                 }
                 if is_last {
                     return false;
@@ -814,7 +893,7 @@ fn prove_block_postcondition(
             }
             BlockItem::Expr(e) => {
                 if is_last {
-                    return prove_expr_postcondition(ensure_expr, e, &cur_r, &cur_rel);
+                    return prove_expr_postcondition(ensure_expr, ensure_vars, e, &cur_r, &cur_rel);
                 }
             }
         }
@@ -880,7 +959,9 @@ pub fn verify_static_ensure_contracts(fn_decl: &FnDecl) -> Result<Vec<ContractPr
                 .with_hint("Fix the function body or weaken the 'ensure' contract."));
             }
             None => {
-                if prove_block_postcondition(&c.expr, &fn_decl.body, &range_env, &rel_env) {
+                let mut ensure_vars = HashSet::new();
+                collect_free_idents(&c.expr, &mut ensure_vars);
+                if prove_block_postcondition(&c.expr, &ensure_vars, &fn_decl.body, &range_env, &rel_env) {
                     proofs.push(ContractProof {
                         fn_name: fn_decl.name.clone(),
                         kind: "ensure".to_string(),

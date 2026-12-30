@@ -33,6 +33,7 @@ pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     paren_depth: usize,
+    nesting_depth: usize,
     allow_record_lit: bool,
 }
 
@@ -42,6 +43,7 @@ impl Parser {
             tokens,
             pos: 0,
             paren_depth: 0,
+            nesting_depth: 0,
             allow_record_lit: true,
         }
     }
@@ -423,11 +425,24 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, FlowError> {
-        if self.is_lambda_start() {
+        const MAX_NESTING_DEPTH: usize = 64;
+        if self.nesting_depth >= MAX_NESTING_DEPTH {
+            let sp = self.peek(0).span.clone();
+            return Err(FlowError::new(
+                "ParseError",
+                "P008",
+                format!("Maximum expression nesting depth ({}) exceeded", MAX_NESTING_DEPTH),
+                Some(sp),
+            ));
+        }
+        self.nesting_depth += 1;
+        let res = if self.is_lambda_start() {
             self.parse_lambda()
         } else {
             self.parse_pratt(0)
-        }
+        };
+        self.nesting_depth -= 1;
+        res
     }
 
     fn parse_expr_no_record(&mut self) -> Result<Expr, FlowError> {

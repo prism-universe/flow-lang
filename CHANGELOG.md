@@ -3,6 +3,12 @@
 All notable changes to **Flow (`flow-lang`)** are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Fixed
+- **Security:** Disabled SQLite `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) via `rusqlite` `limits` feature so SQL cannot escape `:memory:` or `--allow-db` directories.
+- **Security:** Disabled automatic HTTP redirects (`max_redirects(0)`) and enforced `policy.check_net` on every redirect hop (max 5) in both `std/http` and `std/ai` to prevent SSRF allowlist bypasses.
+- **Reliability:** Capped `range()` length at `1,000,000` (`R002`) and charged its count against `--max-steps` fuel (`R007`) to prevent OOM aborts.
+- **Prover Soundness:** Invalidated `RelEnv` facts on variable rebinding / bailed out when a local `let` shadows a variable referenced by `ensure`, and hardened `IntRange::add`/`neg` against wrapping `i64` overflow (`i64::MAX + 1`, `-i64::MIN`).
+- **Parser Safety:** Added `MAX_NESTING_DEPTH = 64` returning `[P008]` instead of overflowing the main thread stack on adversarial nesting.
 - Documentation polish, governance files, and populated `v1.0.0` package manager SHA-256 checksums.
 
 ## [1.0.0] — 2026-12-30
