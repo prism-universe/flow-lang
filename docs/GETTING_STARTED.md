@@ -16,7 +16,7 @@ cargo build --release --manifest-path flow-rs/Cargo.toml
 
 ### One-Line Prebuilt Install (Recommended)
 Download and verify `SHA256SUMS.txt` from [GitHub Releases](https://github.com/prism-universe/flow-lang/releases), or use a one-line installer (verifies SHA-256 automatically):
-- **Windows (PowerShell) — Slim (`~1.93 MB`):**
+- **Windows (PowerShell) — Slim (`~2.0 MB`):**
   ```powershell
   irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
   ```
@@ -100,7 +100,7 @@ max_steps = 500000
 | `flow fmt <file.fl> [--write]` | Format source to canonical Flow style. |
 | `flow repl` | Interactive REPL printing `=> value : Type`. |
 | `flow dis <file.fl>` | Disassemble compiled bytecode and nested closures. |
-| `flow lsp` | Start stdio JSON-RPC Language Server (diagnostics, hover proofs, definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format). |
+| `flow lsp` | Start stdio JSON-RPC Language Server (diagnostics, hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format). |
 | `flow add <pkg.fl> [--trust]` | Statically inspect, SHA-256 hash, lock in `flow.lock`, and block capability escalation unless `--trust`. |
 | `flow init [dir]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`). |
 
@@ -108,11 +108,11 @@ max_steps = 500000
 - `--allow-all` — Grant all capabilities (for trusted local scripts only)
 - `--allow-read=<dir>` — Allow reading strictly inside `<dir>` (canonicalized against `../` traversal)
 - `--allow-write=<dir>` — Allow writing strictly inside `<dir>`
-- `--allow-net=<host>` — Allow HTTP to matching host pattern (e.g., `api.example.com` or `*`)
+- `--allow-net=<host>` — Allow HTTP to matching host pattern (e.g., `api.example.com`; wildcard `*` blocks loopback, private, link-local, and metadata IPs unless granted explicitly)
 - `--allow-env=<key>` — Allow reading matching environment variable pattern
-- `--allow-ffi=<target>` — Allow `extern` target pattern (e.g., `cmd:python*` or `*`)
-- `--allow-db=<dir|:memory:>` — Allow SQLite DB access inside `<dir>` or `:memory:` (`ATTACH DATABASE` disabled)
-- `--allow-wasm=<dir>` — Allow loading/running fuel-metered WASM modules inside `<dir>`
+- `--allow-ffi=<target>` — Allow `extern` target pattern (e.g., `cmd:python*` or `*`; subprocess timeout via `FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`, `4 MB` stdout cap)
+- `--allow-db=<dir|:memory:>` — Allow SQLite DB access inside `<dir>` or `:memory:` (`ATTACH DATABASE` disabled; use `db_exec_params` / `db_query_params` for parameterized SQL)
+- `--allow-wasm=<dir>` — Allow loading/running fuel-metered WASM modules inside `<dir>` (`FlowVM.wasm_fuel`, default `1,000,000`)
 - `--no-fs` — Explicitly disable filesystem access
 - `--max-steps=<N>` — Instruction fuel limit (`R007` when exceeded)
 - `--json` — Emit structured JSON diagnostics on errors
@@ -146,7 +146,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 }
 ```
 - `require` runs before the body (and is checked statically on constant/interval-known calls → `C001`).
-- `ensure` binds `result` to the return value, runs on **both** normal and early `?` returns, and is checked statically by Flow's interval + relational prover (overflow-safe `i64` bounds and shadowing invalidation; `"status": "proven"`, `"runtime"`, or `C002`).
+- `ensure` binds `result` to the return value, runs on **both** normal and early `?` returns, and is checked statically by Flow's interval + relational prover (overflow-safe `i64` bounds, shadowing invalidation, and interprocedural return-range summaries; statically `"proven"` clauses are **elided from bytecode**, while unproven ones stay enforced at runtime as `C002`).
 - `?` is **forbidden** inside `require`/`ensure` (`T013`).
 
 ### Pipelines (`|>`) & Lambdas (`|x| => ...`)
@@ -210,7 +210,7 @@ Import local files with `import "./helpers.fl"` (diamond imports deduplicated; c
 | `std/wasm` | `wasm_call_i64`, `wasm_call_str` *(requires `--features wasm`; fuel-metered linear memory ABI)* | `wasm.exec` |
 | `std/ai` | `cosine_similarity` *(pure)*; `ai_complete`, `ai_json` *(requires `--features ai`)* | `net.http` *(LLM calls)* |
 
-*(Pass `--allow-db=<dir|:memory:>` or `--allow-wasm=<dir>` on the CLI, or configure `allow_db` / `allow_wasm` in `flow.toml`. Rebuild with `--features full` to enable all 5 optional modules at once. In default zero-dependency builds, disabled functions return a typed `Err(...)` naming the required Cargo feature. Since `v1.0.1`, SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`) and HTTP/AI clients check `allow_net` on every redirect hop (max 5).)*
+*(Pass `--allow-db=<dir|:memory:>` or `--allow-wasm=<dir>` on the CLI, or configure `allow_db` / `allow_wasm` in `flow.toml`. Rebuild with `--features full` to enable all 5 optional modules at once. In default zero-dependency builds, disabled functions return a typed `Err(...)` naming the required Cargo feature. SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), HTTP/AI enforce `FLOW_HTTP_TIMEOUT_MS` (`15 s` default), a `4 MB` body cap, and per-hop redirect SSRF checks (max 5), and the VM uses checked `i64` arithmetic returning `R001` on overflow.)*
 
 ### Polyglot Subprocess Interop (`extern "cmd:..."`)
 ```text

@@ -67,7 +67,7 @@ To ship a single native binary with zero external Cargo dependencies in the core
 | External Cargo crates in default build | **0** (`std` + OS entropy APIs only) |
 | Active Rust engine (`flow-rs/src/`) | **23 files, 11,558 lines** |
 | Standard library surface | **25 modules (20 zero-dep), 129 builtins** |
-| Slim binary size (Windows) | **1.92 MB** (`2,014,208` B) |
+| Slim binary size (Windows) | **~2.01 MB** (`2,108,928` B) |
 | Full binary archive size (Windows) | **~4.5 MB** zipped (`~9.9 MB` binary) |
 | Browser playground WASM | **~592 KB** (zero external deps, GitHub Pages) |
 | Native Rust tests (`flow-rs/tests/`) | **36 default / 43 `--features full`** |

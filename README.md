@@ -10,7 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-38bdf8.svg" alt="Apache 2.0" /></a>
 </p>
 
-**A zero-dependency Rust scripting & orchestration language with compile-time contracts, generic ADTs, deny-by-default permissions, and a built-in LSP — in one `1.92 MB` binary.**
+**A zero-dependency Rust scripting & orchestration language with compile-time contracts, generic ADTs, deny-by-default permissions, and a built-in LSP — in one `~2 MB` binary.**
 
 **[Try the Browser Playground (`~592 KB` WASM, zero install)](https://prism-universe.github.io/flow-lang/)**
 
