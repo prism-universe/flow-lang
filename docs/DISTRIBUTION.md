@@ -54,6 +54,6 @@ Both installers install the binary as `flow` / `flow.exe` onto `PATH` and verify
 
 ## 3. Upcoming Distribution Channels
 
-1. **VS Code Marketplace (Phase 2):** Package `flow-rs/editors/vscode/` with a lightweight LSP client calling `flow lsp`.
+1. **VS Code Extension (Phase 2 — Built):** Run `npm install && npm run compile && npx @vscode/vsce package` inside `flow-rs/editors/vscode/` to build the `.vsix` connected to `flow lsp` (hover proofs, go-to-definition, outline, Quick Fix, formatting).
 2. **PyPI (`pip install flow-lang`, Phase 3):** Thin PyO3 crate wrapping `flow::*` (already exposed via `flow-rs/src/lib.rs`).
 3. **Scoop / Homebrew / winget (Phase 5):** Manifests pointing directly to the release archives + `SHA256SUMS.txt`.

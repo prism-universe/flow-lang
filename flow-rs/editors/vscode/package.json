@@ -1,16 +1,31 @@
 {
   "name": "flow-lang",
   "displayName": "Flow Language",
-  "description": "Syntax highlighting and live contract/type diagnostics for Flow (.fl)",
-  "version": "0.5.0",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Programming Languages"],
+  "description": "Syntax highlighting, live type/contract diagnostics, hover proofs, go-to-definition, outline, Quick Fix, and formatting for Flow (.fl)",
+  "version": "0.6.0",
+  "publisher": "prism-universe",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:flow"
+  ],
+  "main": "./out/extension.js",
   "contributes": {
     "languages": [
       {
         "id": "flow",
-        "aliases": ["Flow", "flow"],
-        "extensions": [".fl"],
+        "aliases": [
+          "Flow",
+          "flow"
+        ],
+        "extensions": [
+          ".fl"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
@@ -20,6 +35,45 @@
         "scopeName": "source.flow",
         "path": "./syntaxes/flow.tmLanguage.json"
       }
-    ]
+    ],
+    "commands": [
+      {
+        "command": "flow.restartServer",
+        "title": "Flow: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Flow Language",
+      "properties": {
+        "flow.executablePath": {
+          "type": "string",
+          "default": "flow",
+          "description": "Path to the Flow binary (`flow` or `flow.exe`) used to launch `flow lsp`."
+        },
+        "flow.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces communication between VS Code and the Flow language server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.6.0"
   }
 }

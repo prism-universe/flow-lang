@@ -283,7 +283,7 @@ impl CapabilityPolicy {
     }
 }
 
-fn builtin_capability(name: &str) -> Option<&'static str> {
+pub fn builtin_capability(name: &str) -> Option<&'static str> {
     match name {
         "read_file" => Some("fs.read"),
         "write_file" => Some("fs.write"),

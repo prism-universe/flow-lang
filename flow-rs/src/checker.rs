@@ -169,6 +169,10 @@ pub struct TypeChecker {
 }
 
 impl TypeChecker {
+    pub fn lookup_type(&self, name: &str) -> Option<&FlowType> {
+        self.env.lookup(name)
+    }
+
     pub fn new() -> Self {
         let res = builtin_result_enum();
         let mut enum_defs = HashMap::new();
