@@ -135,6 +135,8 @@ struct CallFrame {
     has_callee_slot: bool, // true when called via OpCode::Call (stack[base - 1] holds callee slot)
 }
 
+pub type HostCallback = Rc<dyn Fn(&ExternAdapterSpec, &[Value], &SourceSpan) -> Result<Value, FlowError>>;
+
 pub struct FlowVM<'a> {
     pub stack: Vec<Value>,
     frames: Vec<CallFrame>,
@@ -147,6 +149,7 @@ pub struct FlowVM<'a> {
     pub result_type_id: u16,
     pub mock_clock_ms: Option<i64>,
     pub extern_specs: std::collections::HashMap<String, ExternAdapterSpec>,
+    pub host_fns: std::collections::HashMap<String, HostCallback>,
     #[cfg(feature = "sqlite")]
     pub sqlite_mem: Option<rusqlite::Connection>,
     pub stdout: &'a mut dyn Write,
@@ -166,6 +169,7 @@ impl<'a> FlowVM<'a> {
             result_type_id: 0,
             mock_clock_ms: None,
             extern_specs: std::collections::HashMap::new(),
+            host_fns: std::collections::HashMap::new(),
             #[cfg(feature = "sqlite")]
             sqlite_mem: None,
             stdout,
@@ -234,9 +238,27 @@ impl<'a> FlowVM<'a> {
         self.dispatch(0)
     }
 
+    fn invoke_extern(&self, spec: &ExternAdapterSpec, args: &[Value], span: &SourceSpan) -> Result<Value, FlowError> {
+        if spec.binding.is_none() {
+            if let Some(cb) = self.host_fns.get(&spec.name) {
+                let target = spec.target_id();
+                if let Some(denied) = self.policy.check_ffi(&target) {
+                    return if spec.returns_result_str() {
+                        Ok(self.make_err(denied))
+                    } else {
+                        Err(FlowError::new("RuntimeError", "R006", denied, Some(span.clone())))
+                    };
+                }
+                return cb(spec, args, span);
+            }
+        }
+        call_extern(spec, args, &self.policy, self.result_type_id, span)
+    }
+
     pub fn call_value(&mut self, callee: Value, args: Vec<Value>, span: &SourceSpan) -> Result<Value, FlowError> {
         match callee {
             Value::Builtin(name) => call_builtin(self, &name, args, span),
+            Value::Extern(spec) => self.invoke_extern(&spec, &args, span),
             Value::Closure(cl) => {
                 if self.reentry_depth >= self.max_reentry_depth {
                     return Err(FlowError::new(
@@ -511,7 +533,7 @@ impl<'a> FlowVM<'a> {
                             let args = self.stack.split_off(arg_start);
                             let Value::Extern(spec) = self.stack.pop().unwrap() else { unreachable!() };
                             let sp = self.frames[frame_idx].closure.code.spans[ip].clone();
-                            let val = call_extern(&spec, &args, &self.policy, self.result_type_id, &sp)?;
+                            let val = self.invoke_extern(&spec, &args, &sp)?;
                             self.stack.push(val);
                         }
                         _ => {

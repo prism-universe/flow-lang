@@ -1,5 +1,8 @@
 # Rust build artifacts
 flow-rs/target/
+flow-py/target/
+flow-py/dist/
+*.whl
 
 # Python cache
 __pycache__/

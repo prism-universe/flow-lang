@@ -1,0 +1,22 @@
+[package]
+name = "flow-py"
+version = "0.6.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Python bindings (PyO3) for the Flow language compiler, contract prover, and sandboxed VM"
+
+[lib]
+name = "flow_lang"
+crate-type = ["cdylib"]
+
+[features]
+default = []
+regex = ["flow/regex"]
+http = ["flow/http"]
+sqlite = ["flow/sqlite"]
+wasm = ["flow/wasm"]
+full = ["flow/full"]
+
+[dependencies]
+flow = { path = "../flow-rs" }
+pyo3 = { version = "0.30", features = ["extension-module"] }
