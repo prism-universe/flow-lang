@@ -1,0 +1,10 @@
+[
+  { "topic": "Statements", "python": "newline (or `;`)", "flow": "newline only (no semicolons)" },
+  { "topic": "Null / Missing", "python": "None (runtime AttributeError)", "flow": "enum Option<T> { Some(T), None }" },
+  { "topic": "Errors", "python": "try / except Exception", "flow": "Result<T, E> with ? or exhaustive match" },
+  { "topic": "Numeric coercion", "python": "1 + 0.5 -> 1.5 (implicit)", "flow": "Strict: Int and Float never mix (T002)" },
+  { "topic": "Lambdas", "python": "lambda x: x + 1", "flow": "|x| => x + 1 (type-inferred)" },
+  { "topic": "Pipelines", "python": "reduce(..., map(..., filter(...)))", "flow": "xs |> filter(...) |> map(...) |> reduce(...)" },
+  { "topic": "Pre/Postconditions", "python": "runtime assert only", "flow": "require / ensure (statically proven & elided when possible)" },
+  { "topic": "File / Net access", "python": "allowed by default", "flow": "deny-by-default; returns Err(\"Permission denied: ...\")" }
+]

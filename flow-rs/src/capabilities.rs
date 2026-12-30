@@ -71,10 +71,50 @@ fn match_any(value: &str, patterns: &[String]) -> bool {
 
 fn extract_url_host(url: &str) -> Option<&str> {
     let rest = url.split("://").nth(1)?;
-    let authority = rest.split('/').next()?.split('?').next()?;
+    let authority = rest.split('/').next()?.split('?').next()?.split('#').next()?;
     let host_port = authority.rsplit('@').next()?;
-    let host = host_port.split(':').next()?;
+    let host = if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        &host_port[1..end]
+    } else {
+        host_port.split(':').next()?
+    };
     if host.is_empty() { None } else { Some(host) }
+}
+
+fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64 // CGNAT 100.64.0.0/10
+}
+
+fn is_blocked_ssrf_host(host_lower: &str) -> bool {
+    if host_lower == "localhost" || host_lower.ends_with(".localhost") {
+        return true;
+    }
+    let bare = host_lower
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host_lower);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => is_blocked_ipv4(v4),
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    return is_blocked_ipv4(mapped);
+                }
+                let seg0 = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || (seg0 & 0xfe00) == 0xfc00 // fc00::/7 ULA
+                    || (seg0 & 0xffc0) == 0xfe80 // fe80::/10 link-local
+            }
+        };
+    }
+    false
 }
 
 #[allow(dead_code)]
@@ -227,8 +267,20 @@ impl CapabilityPolicy {
         let Some(host) = extract_url_host(url) else {
             return Some(format!("Invalid URL (missing hostname): {:?}", url));
         };
-        if !self.net_hosts.is_empty() && !match_any(host, &self.net_hosts) {
+        let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+        let exact_allowed = self
+            .net_hosts
+            .iter()
+            .any(|p| !p.contains('*') && !p.contains('?') && p.trim_end_matches('.').eq_ignore_ascii_case(&host_lower));
+        if !self.net_hosts.is_empty() && !match_any(&host_lower, &self.net_hosts) {
             return Some(format!("Permission denied: net.http not allowed for host {:?}", host));
+        }
+        // Under wildcard / --allow-net=* grants, block loopback, private, link-local, and cloud metadata targets.
+        if !exact_allowed && is_blocked_ssrf_host(&host_lower) {
+            return Some(format!(
+                "Permission denied: net.http blocked private/metadata host {:?} under wildcard allowlist (allow it explicitly if intentional)",
+                host
+            ));
         }
         None
     }

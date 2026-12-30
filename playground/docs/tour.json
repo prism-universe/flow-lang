@@ -1,0 +1,50 @@
+[
+  {
+    "id": "01-values-types",
+    "title": "1. Values & Strict Types",
+    "body": "No semicolons, no `null`, and no implicit `Int` ↔ `Float` coercions. Bindings are immutable with `let`.",
+    "snippet": "let count: Int = 3\nlet ratio: Float = 0.5\nlet label = \"flow\"\nprint(label + \" x\" + str(count) + \" @ \" + str(ratio))"
+  },
+  {
+    "id": "02-pipelines-lambdas",
+    "title": "2. Pipelines & Lambdas",
+    "body": "Chain transformations with `|>` (newline-friendly). Lambdas use `|x| => ...` with bidirectional parameter type inference.",
+    "snippet": "let sum_sq = range(1, 7)\n  |> filter(|x| => x % 2 == 0)\n  |> map(|x| => x * x)\n  |> reduce(0, |acc, x| => acc + x)\nprint(sum_sq)"
+  },
+  {
+    "id": "03-records",
+    "title": "3. Immutable Records",
+    "body": "Declare structured data with `type`. Missing or unknown fields are rejected statically (`T015`/`T016`).",
+    "snippet": "type User {\n  name: String\n  score: Int\n}\nlet ada = User { name: \"Ada\", score: 98 }\nprint(ada.name + \": \" + str(ada.score))"
+  },
+  {
+    "id": "04-adts-match",
+    "title": "4. Generic ADTs & Exhaustive Match",
+    "body": "Define sum types with `enum`. Forgetting any variant in `match` is a compile-time error (`T014`).",
+    "snippet": "enum Option<T> {\n  Some(T)\n  None\n}\nfn unwrap_or(opt: Option<Int>, fallback: Int) -> Int {\n  match opt {\n    Some(v) => v\n    None => fallback\n  }\n}\nlet maybe: Option<Int> = Some(42)\nprint(unwrap_or(maybe, 0))"
+  },
+  {
+    "id": "05-result-try",
+    "title": "5. Result<T, E> & ? Propagation",
+    "body": "There are no exceptions. Return `Result<T, E>` and propagate failures concisely with `?`.",
+    "snippet": "fn parse_pos(s: String) -> Result<Int, String> {\n  let n = to_int(s)?\n  if n <= 0 { Err(\"must be > 0\") } else { Ok(n) }\n}\nmatch parse_pos(\"7\") {\n  Ok(v) => print(\"ok: \" + str(v))\n  Err(e) => print(\"err: \" + e)\n}"
+  },
+  {
+    "id": "06-contracts",
+    "title": "6. Static Contracts (require / ensure)",
+    "body": "Click **Verify** on this snippet: the prover marks `clamp`'s `ensure` as **proven** using relational interval analysis and elides the runtime check from bytecode.",
+    "snippet": "fn clamp(v: Int, lo: Int, hi: Int) -> Int\n  require lo <= hi\n  ensure result >= lo && result <= hi\n{\n  if v < lo { lo } else if v > hi { hi } else { v }\n}\nprint(clamp(150, 0, 100))"
+  },
+  {
+    "id": "07-sandbox",
+    "title": "7. Deny-by-Default Sandbox",
+    "body": "Side effects are blocked until granted explicitly. Denied calls return `Err(\"Permission denied: ...\")` instead of crashing the VM.",
+    "snippet": "import \"std/fs\"\nmatch read_file(\"/etc/passwd\") {\n  Ok(data) => print(data)\n  Err(msg) => print(msg)\n}"
+  },
+  {
+    "id": "08-testing",
+    "title": "8. Built-In Assertions & Testing",
+    "body": "Use `std/test` inside top-level `test \"name\" { ... }` blocks (run locally via `flow test main.fl`).",
+    "snippet": "import \"std/test\"\nassert_eq(2 + 2, 4, \"arithmetic\")\nassert(approx_eq(0.1 + 0.2, 0.3, 0.0001), \"float tol\")\nprint(\"all assertions passed\")"
+  }
+]

@@ -549,7 +549,211 @@
       transition: opacity 0.18s, transform 0.18s;
       z-index: 50;
     }
-    .toast.show { opacity: 1; transform: translateY(0); }
+    .toast.show { opacity: 1; transform: translateY(0); pointer-events: auto; }
+    .toast-undo {
+      margin-left: 10px;
+      padding: 2px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--accent);
+      background: transparent;
+      color: var(--accent);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .toast-undo:hover { background: var(--elev); }
+
+    /* Docs Drawer & Ctrl+K Palette */
+    .docs-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.55);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.16s;
+      z-index: 60;
+    }
+    .docs-backdrop.open { opacity: 1; pointer-events: auto; }
+    .docs-drawer {
+      position: fixed;
+      top: 0;
+      right: 0;
+      width: min(560px, 96vw);
+      height: 100%;
+      background: var(--panel);
+      border-left: 1px solid var(--border-strong);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      transform: translateX(100%);
+      transition: transform 0.2s ease;
+      z-index: 70;
+    }
+    .docs-drawer.open { transform: translateX(0); }
+    .docs-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .docs-head h2 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: -0.01em; }
+    .docs-search {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .docs-search input {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--panel-2);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+      outline: none;
+    }
+    .docs-search input:focus { border-color: var(--accent); }
+    .docs-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 6px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-2);
+      overflow-x: auto;
+    }
+    .docs-tab {
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .docs-tab.active {
+      background: var(--elev);
+      color: var(--accent);
+      border-color: var(--border-strong);
+    }
+    .docs-body {
+      flex: 1;
+      overflow: auto;
+      padding: 14px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .doc-card {
+      padding: 12px;
+      margin-bottom: 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+    }
+    .doc-card.hl { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .doc-card-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+      font-weight: 700;
+    }
+    .doc-sig {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--tok-bi);
+      word-break: break-word;
+    }
+    .doc-pre {
+      margin: 8px 0;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-family: var(--mono);
+      font-size: 12px;
+      white-space: pre-wrap;
+      overflow-x: auto;
+    }
+    .doc-btn {
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--elev);
+      color: var(--text);
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .doc-btn:hover { border-color: var(--accent); color: var(--accent); }
+    .doc-btn.try { border-color: var(--ok-bd); color: var(--ok); background: var(--ok-bg); }
+    .explain-btn {
+      padding: 2px 8px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: var(--panel-2);
+      color: var(--accent);
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .explain-btn:hover { border-color: var(--accent); }
+    .doc-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .doc-table th, .doc-table td {
+      text-align: left;
+      padding: 8px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .doc-table th { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; }
+    .doc-table code { font-family: var(--mono); font-size: 11.5px; }
+    .cmd-palette-mask {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.6);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 12vh;
+      z-index: 80;
+    }
+    .cmd-palette-mask.open { display: flex; }
+    .cmd-palette {
+      width: min(580px, 92vw);
+      max-height: 68vh;
+      display: flex;
+      flex-direction: column;
+      border-radius: 12px;
+      border: 1px solid var(--border-strong);
+      background: var(--panel);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .cmd-palette input {
+      width: 100%;
+      padding: 13px 16px;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      font-size: 14px;
+      outline: none;
+    }
+    .cmd-results { overflow: auto; padding: 6px; }
+    .cmd-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 12.5px;
+    }
+    .cmd-item:hover, .cmd-item.active { background: var(--elev); }
+    .cmd-item-sub { margin-left: auto; color: var(--dim); font-family: var(--mono); font-size: 11px; }
+    .pill.native { border-color: var(--warn-bd); color: var(--warn); background: var(--warn-bg); }
 
     @media (max-width: 820px) {
       .mobile-switch { display: flex; }
@@ -586,6 +790,10 @@
         <option value="200000" selected>Fuel: 200k</option>
         <option value="1000000">Fuel: 1M</option>
       </select>
+      <button id="docsBtn" title="Docs &amp; Quick Search (Ctrl+K)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        Docs <span class="kbd">Ctrl+K</span>
+      </button>
       <button id="fmtBtn" disabled title="Format code (Shift+Alt+F)">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
         Format
@@ -664,6 +872,32 @@
   </footer>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="docs-backdrop" id="docsBackdrop"></div>
+  <aside class="docs-drawer" id="docsDrawer" aria-label="Flow Documentation">
+    <div class="docs-head">
+      <h2>Flow Docs</h2>
+      <span id="docsMeta" class="pill" style="margin-left:4px">lazy-loaded</span>
+      <button id="docsCloseBtn" class="icon-btn" style="margin-left:auto" aria-label="Close docs">✕</button>
+    </div>
+    <div class="docs-search">
+      <input id="docsSearchInput" type="search" placeholder="Filter tour, builtins, modules, or error codes..." autocomplete="off" />
+    </div>
+    <div class="docs-tabs" id="docsTabs">
+      <button class="docs-tab active" data-dtab="tour">Tour</button>
+      <button class="docs-tab" data-dtab="stdlib">Stdlib</button>
+      <button class="docs-tab" data-dtab="errors">Errors</button>
+      <button class="docs-tab" data-dtab="py">Python ↔ Flow</button>
+    </div>
+    <div class="docs-body" id="docsBody"></div>
+  </aside>
+
+  <div class="cmd-palette-mask" id="cmdMask">
+    <div class="cmd-palette" role="dialog" aria-label="Quick search Flow docs">
+      <input id="cmdInput" type="search" placeholder="Search 129 builtins, 25 modules, 43 error codes, or tour..." autocomplete="off" />
+      <div class="cmd-results" id="cmdResults"></div>
+    </div>
+  </div>
 
   <script>
     const EXAMPLES = [
@@ -835,11 +1069,25 @@ print(str(burn(35)))
     const copyOutBtn = document.getElementById("copyOutBtn");
     const toast = document.getElementById("toast");
 
-    function showToast(msg) {
-      toast.textContent = msg;
+    function showToast(msg, undoFn) {
+      toast.innerHTML = "";
+      const span = document.createElement("span");
+      span.textContent = msg;
+      toast.appendChild(span);
+      if (undoFn) {
+        const btn = document.createElement("button");
+        btn.className = "toast-undo";
+        btn.textContent = "Undo";
+        btn.onclick = () => {
+          toast.classList.remove("show");
+          clearTimeout(toastTimer);
+          undoFn();
+        };
+        toast.appendChild(btn);
+      }
       toast.classList.add("show");
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toast.classList.remove("show"), 1900);
+      toastTimer = setTimeout(() => toast.classList.remove("show"), undoFn ? 6000 : 1900);
     }
 
     function escapeHtml(s) {
@@ -1234,7 +1482,9 @@ print(str(burn(35)))
       const box = document.createElement("div");
       box.className = "err-box";
       const loc = err.span ? `${err.span.file}:${err.span.line}:${err.span.col}` : "";
-      box.innerHTML = `<div class="err-head"><span class="pill err">${escapeHtml(err.code)}</span><span>${escapeHtml(err.kind)}</span>${loc ? `<span style="margin-left:auto;font-family:var(--mono);font-size:11.5px;opacity:.85">${escapeHtml(loc)}</span>` : ""}</div>`;
+      box.innerHTML = `<div class="err-head"><span class="pill err">${escapeHtml(err.code)}</span><span>${escapeHtml(err.kind)}</span><button class="explain-btn" type="button" data-explain="${escapeHtml(err.code)}">? Explain ${escapeHtml(err.code)}</button>${loc ? `<span style="margin-left:auto;font-family:var(--mono);font-size:11.5px;opacity:.85">${escapeHtml(loc)}</span>` : ""}</div>`;
+      const exBtn = box.querySelector("[data-explain]");
+      if (exBtn) exBtn.onclick = () => openDocsError(err.code);
       const msg = document.createElement("div");
       msg.className = "err-msg";
       msg.textContent = err.message;
@@ -1476,6 +1726,287 @@ print(str(burn(35)))
     runBtn.onclick = doRun;
     fmtBtn.onclick = doFmt;
     shareBtn.onclick = shareCode;
+
+    // ==================== Lazy-Loaded Docs Drawer & Ctrl+K Palette ====================
+    const docsBtn = document.getElementById("docsBtn");
+    const docsBackdrop = document.getElementById("docsBackdrop");
+    const docsDrawer = document.getElementById("docsDrawer");
+    const docsCloseBtn = document.getElementById("docsCloseBtn");
+    const docsMeta = document.getElementById("docsMeta");
+    const docsSearchInput = document.getElementById("docsSearchInput");
+    const docsTabs = document.getElementById("docsTabs");
+    const docsBody = document.getElementById("docsBody");
+    const cmdMask = document.getElementById("cmdMask");
+    const cmdInput = document.getElementById("cmdInput");
+    const cmdResults = document.getElementById("cmdResults");
+
+    let refData = null;
+    let refPromise = null;
+    let activeDocsTab = "tour";
+    let highlightId = null;
+    let cmdItems = [];
+    let cmdIndex = 0;
+
+    async function ensureRefLoaded() {
+      if (refData) return refData;
+      if (!refPromise) {
+        refPromise = fetch("./reference.json")
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+          })
+          .then((j) => {
+            refData = j;
+            const g = j.generated_from || {};
+            docsMeta.textContent = `${g.builtins || 0} builtins · ${g.modules || 0} modules · ${g.error_codes || 0} errors`;
+            return j;
+          })
+          .catch((e) => {
+            refPromise = null;
+            docsBody.textContent = "Failed to load ./reference.json: " + e.message;
+            throw e;
+          });
+      }
+      return refPromise;
+    }
+
+    function wasmBadge(status, feature) {
+      if (status === "ok") return `<span class="pill ok">Browser ✓</span>`;
+      if (status === "denied") return `<span class="pill warn">Sandbox-denied</span>`;
+      if (status === "native_feature") return `<span class="pill native">Native --features ${escapeHtml(feature || "")}</span>`;
+      return `<span class="pill native">Native only (OS RNG)</span>`;
+    }
+
+    function loadSnippetWithUndo(code, label) {
+      const prev = editor.value;
+      if (prev === code) {
+        closeDocs();
+        return;
+      }
+      editor.value = code;
+      errorLine = null;
+      updateEditorDecor();
+      closeDocs();
+      if (wasm) doRun();
+      showToast(`Loaded: ${label}`, () => {
+        editor.value = prev;
+        errorLine = null;
+        updateEditorDecor();
+        if (wasm) doRun();
+      });
+    }
+
+    function openDocs(tab, hlId) {
+      if (tab) activeDocsTab = tab;
+      highlightId = hlId || null;
+      for (const b of docsTabs.querySelectorAll(".docs-tab")) {
+        b.classList.toggle("active", b.dataset.dtab === activeDocsTab);
+      }
+      docsBackdrop.classList.add("open");
+      docsDrawer.classList.add("open");
+      ensureRefLoaded().then(() => renderDocsBody());
+    }
+
+    function openDocsError(code) {
+      docsSearchInput.value = "";
+      openDocs("errors", "err-" + code);
+    }
+
+    function closeDocs() {
+      docsBackdrop.classList.remove("open");
+      docsDrawer.classList.remove("open");
+    }
+
+    function renderDocsBody() {
+      if (!refData) return;
+      const q = (docsSearchInput.value || "").trim().toLowerCase();
+      docsBody.innerHTML = "";
+
+      const makeTryBtn = (snip, label) => {
+        const b = document.createElement("button");
+        b.className = "doc-btn try";
+        b.textContent = "Try Snippet";
+        b.onclick = () => loadSnippetWithUndo(snip, label);
+        return b;
+      };
+      const makeCopyCmdBtn = (cmd) => {
+        const b = document.createElement("button");
+        b.className = "doc-btn";
+        b.textContent = "Copy CLI cmd";
+        b.onclick = () => navigator.clipboard?.writeText(cmd).then(() => showToast("Copied: " + cmd));
+        return b;
+      };
+
+      if (activeDocsTab === "tour") {
+        for (const ch of refData.tour || []) {
+          if (q && !`${ch.title} ${ch.body} ${ch.snippet}`.toLowerCase().includes(q)) continue;
+          const card = document.createElement("div");
+          card.className = "doc-card" + (highlightId === "tour-" + ch.id ? " hl" : "");
+          card.id = "tour-" + ch.id;
+          card.innerHTML = `<div class="doc-card-head"><span>${escapeHtml(ch.title)}</span><span class="pill ok">Browser ✓</span></div><div>${escapeHtml(ch.body)}</div><pre class="doc-pre">${escapeHtml(ch.snippet)}</pre>`;
+          card.appendChild(makeTryBtn(ch.snippet, ch.title));
+          docsBody.appendChild(card);
+        }
+      } else if (activeDocsTab === "stdlib") {
+        const modDocs = refData.module_docs || {};
+        const biByMod = new Map();
+        for (const bi of refData.builtins || []) {
+          if (!biByMod.has(bi.module)) biByMod.set(bi.module, []);
+          biByMod.get(bi.module).push(bi);
+        }
+        for (const m of refData.modules || []) {
+          const prose = modDocs[m.id] || {};
+          const bis = (biByMod.get(m.id) || []).filter(
+            (b) => !q || `${m.id} ${b.name} ${b.signature} ${prose.summary || ""}`.toLowerCase().includes(q)
+          );
+          if (q && !bis.length && !`${m.id} ${prose.summary || ""}`.toLowerCase().includes(q)) continue;
+          const card = document.createElement("div");
+          card.className = "doc-card" + (highlightId === "mod-" + m.id ? " hl" : "");
+          card.id = "mod-" + m.id;
+          const capPill = (m.capabilities || []).map((c) => `<span class="pill warn">${escapeHtml(c)}</span>`).join("");
+          card.innerHTML = `<div class="doc-card-head"><code>${escapeHtml(m.id)}</code>${wasmBadge(m.wasm_status, m.feature)}${capPill}</div><div style="color:var(--muted);margin-bottom:8px">${escapeHtml(prose.summary || "")}</div>`;
+          for (const b of bis) {
+            const row = document.createElement("div");
+            row.style.cssText = "padding:4px 0;border-top:1px solid var(--border);font-size:12px;";
+            row.innerHTML = `<b><code>${escapeHtml(b.name)}</code></b> <span class="doc-sig">${escapeHtml(b.signature)}</span> ${b.wasm_status === "native_feature" ? wasmBadge(b.wasm_status, b.feature) : ""}`;
+            card.appendChild(row);
+          }
+          if (prose.example) {
+            const pre = document.createElement("pre");
+            pre.className = "doc-pre";
+            pre.textContent = prose.example;
+            card.appendChild(pre);
+            card.appendChild(makeTryBtn(prose.example, m.id));
+          } else if (m.feature) {
+            card.appendChild(makeCopyCmdBtn(`cargo build --release --manifest-path flow-rs/Cargo.toml --features ${m.feature}`));
+          }
+          docsBody.appendChild(card);
+        }
+      } else if (activeDocsTab === "errors") {
+        for (const e of refData.errors || []) {
+          if (q && !`${e.code} ${e.kind} ${e.title} ${e.why} ${e.fix}`.toLowerCase().includes(q)) continue;
+          const card = document.createElement("div");
+          card.className = "doc-card" + (highlightId === "err-" + e.code ? " hl" : "");
+          card.id = "err-" + e.code;
+          card.innerHTML = `<div class="doc-card-head"><span class="pill err">${escapeHtml(e.code)}</span><span>${escapeHtml(e.title)}</span><span style="margin-left:auto;color:var(--dim);font-size:11px">${escapeHtml(e.kind)}</span></div><div style="margin-bottom:4px"><b>Why:</b> ${escapeHtml(e.why)}</div><div style="color:var(--muted)"><b>Fix:</b> ${escapeHtml(e.fix)}</div>`;
+          if (e.snippet) {
+            const pre = document.createElement("pre");
+            pre.className = "doc-pre";
+            pre.textContent = e.snippet;
+            card.appendChild(pre);
+            card.appendChild(makeTryBtn(e.snippet, `Repro ${e.code}`));
+          }
+          docsBody.appendChild(card);
+        }
+      } else if (activeDocsTab === "py") {
+        const tbl = document.createElement("table");
+        tbl.className = "doc-table";
+        tbl.innerHTML = `<thead><tr><th>Concept</th><th>Python</th><th>Flow</th></tr></thead><tbody></tbody>`;
+        const tb = tbl.querySelector("tbody");
+        for (const row of refData.python_diff || []) {
+          if (q && !`${row.topic} ${row.python} ${row.flow}`.toLowerCase().includes(q)) continue;
+          tb.innerHTML += `<tr><td><b>${escapeHtml(row.topic)}</b></td><td><code>${escapeHtml(row.python)}</code></td><td><code>${escapeHtml(row.flow)}</code></td></tr>`;
+        }
+        docsBody.appendChild(tbl);
+      }
+
+      if (highlightId) {
+        requestAnimationFrame(() => {
+          const el = document.getElementById(highlightId);
+          if (el) el.scrollIntoView({ block: "center", behavior: "smooth" });
+        });
+      }
+      if (!docsBody.children.length) {
+        docsBody.innerHTML = `<div class="note">No matches for "${escapeHtml(docsSearchInput.value)}".</div>`;
+      }
+    }
+
+    function openCmdPalette() {
+      cmdMask.classList.add("open");
+      cmdInput.value = "";
+      cmdInput.focus();
+      ensureRefLoaded().then(() => renderCmdResults());
+    }
+
+    function closeCmdPalette() {
+      cmdMask.classList.remove("open");
+    }
+
+    function renderCmdResults() {
+      if (!refData) return;
+      const q = cmdInput.value.trim().toLowerCase();
+      const all = [];
+      for (const ch of refData.tour || []) {
+        all.push({ kind: "Tour", title: ch.title, sub: "chapter", tab: "tour", id: "tour-" + ch.id, hay: `${ch.title} ${ch.body}` });
+      }
+      for (const e of refData.errors || []) {
+        all.push({ kind: "Error", title: `${e.code} — ${e.title}`, sub: e.kind, tab: "errors", id: "err-" + e.code, hay: `${e.code} ${e.title} ${e.why}` });
+      }
+      for (const m of refData.modules || []) {
+        all.push({ kind: "Module", title: m.id, sub: m.wasm_status, tab: "stdlib", id: "mod-" + m.id, hay: `${m.id} ${(refData.module_docs?.[m.id]?.summary) || ""}` });
+      }
+      for (const b of refData.builtins || []) {
+        all.push({ kind: "Fn", title: b.name, sub: b.module, tab: "stdlib", id: "mod-" + b.module, hay: `${b.name} ${b.module} ${b.signature}` });
+      }
+      cmdItems = (q ? all.filter((x) => `${x.title} ${x.sub} ${x.hay}`.toLowerCase().includes(q)) : all).slice(0, 30);
+      cmdIndex = 0;
+      paintCmdResults();
+    }
+
+    function paintCmdResults() {
+      cmdResults.innerHTML = "";
+      cmdItems.forEach((it, idx) => {
+        const div = document.createElement("div");
+        div.className = "cmd-item" + (idx === cmdIndex ? " active" : "");
+        const pcls = it.kind === "Error" ? "err" : it.kind === "Tour" ? "ok" : "";
+        div.innerHTML = `<span class="pill ${pcls}">${escapeHtml(it.kind)}</span><span>${escapeHtml(it.title)}</span><span class="cmd-item-sub">${escapeHtml(it.sub)}</span>`;
+        div.onclick = () => {
+          closeCmdPalette();
+          docsSearchInput.value = "";
+          openDocs(it.tab, it.id);
+        };
+        cmdResults.appendChild(div);
+      });
+      if (!cmdItems.length) {
+        cmdResults.innerHTML = `<div class="note" style="padding:12px">No matches.</div>`;
+      }
+    }
+
+    docsBtn.onclick = () => openDocs();
+    docsCloseBtn.onclick = closeDocs;
+    docsBackdrop.onclick = closeDocs;
+    docsSearchInput.oninput = () => { highlightId = null; renderDocsBody(); };
+    for (const b of docsTabs.querySelectorAll(".docs-tab")) {
+      b.onclick = () => {
+        activeDocsTab = b.dataset.dtab;
+        highlightId = null;
+        for (const t of docsTabs.querySelectorAll(".docs-tab")) t.classList.toggle("active", t === b);
+        renderDocsBody();
+      };
+    }
+    cmdMask.onclick = (e) => { if (e.target === cmdMask) closeCmdPalette(); };
+    cmdInput.oninput = renderCmdResults;
+    cmdInput.onkeydown = (e) => {
+      if (e.key === "ArrowDown") { e.preventDefault(); cmdIndex = Math.min(cmdItems.length - 1, cmdIndex + 1); paintCmdResults(); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); cmdIndex = Math.max(0, cmdIndex - 1); paintCmdResults(); }
+      else if (e.key === "Enter" && cmdItems[cmdIndex]) {
+        e.preventDefault();
+        const it = cmdItems[cmdIndex];
+        closeCmdPalette();
+        docsSearchInput.value = "";
+        openDocs(it.tab, it.id);
+      } else if (e.key === "Escape") { closeCmdPalette(); }
+    };
+    window.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (cmdMask.classList.contains("open")) closeCmdPalette();
+        else openCmdPalette();
+      } else if (e.key === "Escape") {
+        if (cmdMask.classList.contains("open")) closeCmdPalette();
+        else if (docsDrawer.classList.contains("open")) closeDocs();
+      }
+    });
 
     async function init() {
       try {

@@ -27,6 +27,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - name: Generate playground/reference.json
+        run: cargo run --manifest-path flow-rs/Cargo.toml --example export_docs
       - name: Build zero-dependency flow_wasm.wasm
         run: |
           cargo build --release --target wasm32-unknown-unknown --manifest-path flow-wasm/Cargo.toml

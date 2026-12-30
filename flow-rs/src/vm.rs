@@ -464,7 +464,13 @@ impl<'a> FlowVM<'a> {
                     let b = self.stack.pop().unwrap();
                     let a = self.stack.pop().unwrap();
                     let res = match (a, b) {
-                        (Value::Int(x), Value::Int(y)) => Value::Int(x + y),
+                        (Value::Int(x), Value::Int(y)) => match x.checked_add(y) {
+                            Some(v) => Value::Int(v),
+                            None => {
+                                let sp = code.spans[ip - 1].clone();
+                                return Err(FlowError::new("RuntimeError", "R001", "Integer overflow in addition", Some(sp)));
+                            }
+                        },
                         (Value::Float(x), Value::Float(y)) => Value::Float(x + y),
                         (Value::Str(x), Value::Str(y)) => Value::Str(format!("{}{}", x, y)),
                         _ => unreachable!(),
@@ -475,7 +481,13 @@ impl<'a> FlowVM<'a> {
                     let b = self.stack.pop().unwrap();
                     let a = self.stack.pop().unwrap();
                     let res = match (a, b) {
-                        (Value::Int(x), Value::Int(y)) => Value::Int(x - y),
+                        (Value::Int(x), Value::Int(y)) => match x.checked_sub(y) {
+                            Some(v) => Value::Int(v),
+                            None => {
+                                let sp = code.spans[ip - 1].clone();
+                                return Err(FlowError::new("RuntimeError", "R001", "Integer overflow in subtraction", Some(sp)));
+                            }
+                        },
                         (Value::Float(x), Value::Float(y)) => Value::Float(x - y),
                         _ => unreachable!(),
                     };
@@ -485,7 +497,13 @@ impl<'a> FlowVM<'a> {
                     let b = self.stack.pop().unwrap();
                     let a = self.stack.pop().unwrap();
                     let res = match (a, b) {
-                        (Value::Int(x), Value::Int(y)) => Value::Int(x * y),
+                        (Value::Int(x), Value::Int(y)) => match x.checked_mul(y) {
+                            Some(v) => Value::Int(v),
+                            None => {
+                                let sp = code.spans[ip - 1].clone();
+                                return Err(FlowError::new("RuntimeError", "R001", "Integer overflow in multiplication", Some(sp)));
+                            }
+                        },
                         (Value::Float(x), Value::Float(y)) => Value::Float(x * y),
                         _ => unreachable!(),
                     };
@@ -503,7 +521,13 @@ impl<'a> FlowVM<'a> {
                             let sp = code.spans[ip - 1].clone();
                             return Err(FlowError::new("RuntimeError", "R001", "Division by zero", Some(sp)));
                         }
-                        (Value::Int(x), Value::Int(y)) => self.stack.push(Value::Int(x.div_euclid(y))),
+                        (Value::Int(x), Value::Int(y)) => match x.checked_div_euclid(y) {
+                            Some(v) => self.stack.push(Value::Int(v)),
+                            None => {
+                                let sp = code.spans[ip - 1].clone();
+                                return Err(FlowError::new("RuntimeError", "R001", "Integer overflow in division", Some(sp)));
+                            }
+                        },
                         (Value::Float(x), Value::Float(y)) => self.stack.push(Value::Float(x / y)),
                         _ => unreachable!(),
                     }
@@ -516,13 +540,25 @@ impl<'a> FlowVM<'a> {
                             let sp = code.spans[ip - 1].clone();
                             return Err(FlowError::new("RuntimeError", "R001", "Modulo by zero", Some(sp)));
                         }
-                        (Value::Int(x), Value::Int(y)) => self.stack.push(Value::Int(x.rem_euclid(y))),
+                        (Value::Int(x), Value::Int(y)) => match x.checked_rem_euclid(y) {
+                            Some(v) => self.stack.push(Value::Int(v)),
+                            None => {
+                                let sp = code.spans[ip - 1].clone();
+                                return Err(FlowError::new("RuntimeError", "R001", "Integer overflow in modulo", Some(sp)));
+                            }
+                        },
                         _ => unreachable!(),
                     }
                 }
                 OpCode::Neg => {
                     let v = match self.stack.pop().unwrap() {
-                        Value::Int(i) => Value::Int(-i),
+                        Value::Int(i) => match i.checked_neg() {
+                            Some(n) => Value::Int(n),
+                            None => {
+                                let sp = code.spans[ip - 1].clone();
+                                return Err(FlowError::new("RuntimeError", "R001", "Integer overflow in negation", Some(sp)));
+                            }
+                        },
                         Value::Float(f) => Value::Float(-f),
                         _ => unreachable!(),
                     };

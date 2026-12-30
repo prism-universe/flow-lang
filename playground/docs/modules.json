@@ -1,0 +1,106 @@
+{
+  "core": {
+    "summary": "Always-available globals for printing, formatting, lists, pipelines, and assertions.",
+    "example": "let total = range(1, 6)\n  |> filter(|x| => x % 2 == 1)\n  |> map(|x| => x * x)\n  |> reduce(0, |a, b| => a + b)\nprint(total)"
+  },
+  "std/math": {
+    "summary": "Integer and floating-point math, trig, safe `sqrt`/`log` returning `Result`, and panic-free `clamp_*`.",
+    "example": "import \"std/math\"\nprint(clamp_int(15, 0, 10))\nprint(cos(0.0))"
+  },
+  "std/list": {
+    "summary": "Immutable list sorting, slicing, deduplication, predicates, chunking, flattening, zipping, and `find`.",
+    "example": "import \"std/list\"\nprint(sort_int([5, 1, 3]) |> reverse())\nprint(chunk([1, 2, 3, 4], 2))"
+  },
+  "std/map": {
+    "summary": "Immutable sorted key-value maps (`Map<String, V>`) with `Result`-typed lookup.",
+    "example": "import \"std/map\"\nlet m: Map<String, Int> = map_new() |> map_set(\"a\", 1) |> map_set(\"b\", 2)\nprint(map_keys(m))"
+  },
+  "std/str": {
+    "summary": "UTF-8 string splitting, joining, trimming, case transforms, replacement, and safe numeric parsing.",
+    "example": "import \"std/str\"\nprint(\"  hello flow  \" |> trim() |> to_upper())\nprint(to_int(\"42\"))"
+  },
+  "std/json": {
+    "summary": "Strict zero-dependency JSON validator, typed scalar/list getters, and serializer.",
+    "example": "import \"std/json\"\nlet doc = \"{\\\"tags\\\":[\\\"ai\\\",\\\"rust\\\"]}\"\nprint(json_get_list_str(doc, \"tags\"))"
+  },
+  "std/csv": {
+    "summary": "RFC 4180 CSV parser (quoted fields, doubled quotes, embedded newlines) and serializer.",
+    "example": "import \"std/csv\"\nprint(csv_parse(\"name,note\\n\\\"Ada, L.\\\",\\\"hi\\\"\"))"
+  },
+  "std/toml": {
+    "summary": "Zero-dep flat + `[section]` TOML parser mapping keys to dot paths.",
+    "example": "import \"std/toml\"\nlet cfg = \"[server]\\nport = 8080\\n\"\nprint(toml_get_int(cfg, \"server.port\"))"
+  },
+  "std/yaml": {
+    "summary": "Zero-dep nested YAML subset parser and serializer backed by `Map<String, String>`.",
+    "example": "import \"std/yaml\"\nprint(yaml_parse(\"db:\\n  host: localhost\\n  port: 5432\\n\"))"
+  },
+  "std/hash": {
+    "summary": "Pure-Rust FIPS 180-4 SHA-256, SHA-512, and RFC 2104 HMAC-SHA256.",
+    "example": "import \"std/hash\"\nprint(sha256(\"flow\"))\nprint(hmac_sha256(\"key\", \"message\"))"
+  },
+  "std/base64": {
+    "summary": "Base64, hexadecimal, and URL percent-encoding/decoding.",
+    "example": "import \"std/base64\"\nlet enc = b64_encode(\"flow\")\nprint(enc)\nprint(b64_decode(enc))"
+  },
+  "std/bytes": {
+    "summary": "Byte buffer helpers represented as `List<Int>` (values checked within `0..=255`).",
+    "example": "import \"std/bytes\"\nlet bs = bytes_from_str(\"flow\")\nprint(bytes_len(bs))"
+  },
+  "std/path": {
+    "summary": "Cross-platform path joining, normalization, stem, and extension helpers.",
+    "example": "import \"std/path\"\nprint(path_normalize(\"a/b/../c/main.fl\"))\nprint(path_ext(\"main.fl\"))"
+  },
+  "std/url": {
+    "summary": "Structured URL parsing, safe joining, and query parameter extraction.",
+    "example": "import \"std/url\"\nprint(url_query_params(\"https://example.com/s?q=flow&n=5\"))"
+  },
+  "std/template": {
+    "summary": "Safe `{{key}}` template interpolation with automatic HTML escaping.",
+    "example": "import \"std/template\"\nimport \"std/map\"\nlet vars: Map<String, String> = map_new() |> map_set(\"name\", \"<b>Ada</b>\")\nprint(render_template(\"Hi {{name}}\", vars))"
+  },
+  "std/log": {
+    "summary": "Structured JSON-line logging (`INFO`, `WARN`, `ERROR`) stamped with the active VM clock.",
+    "example": "import \"std/log\"\nimport \"std/map\"\nlet fields: Map<String, String> = map_new() |> map_set(\"job\", \"sync\")\nlog_info(\"started\", fields)"
+  },
+  "std/time": {
+    "summary": "Howard Hinnant calendar ISO-8601 formatting/parsing and deterministic mock clock hooks.",
+    "example": "import \"std/time\"\nset_mock_clock_ms(1700000000000)\nprint(format_iso8601(unix_time_ms()))"
+  },
+  "std/test": {
+    "summary": "Ergonomic assertion helpers (`assert_eq`, `assert_ok`, `assert_err`, `approx_eq`).",
+    "example": "import \"std/test\"\nassert_eq(2 + 2, 4, \"math works\")\nprint(approx_eq(0.1 + 0.2, 0.3, 0.0001))"
+  },
+  "std/fs": {
+    "summary": "Path-canonicalized file read/write gated by `fs.read` and `fs.write` (denied by default).",
+    "example": "import \"std/fs\"\nmatch read_file(\"secret.txt\") {\n  Ok(txt) => print(txt)\n  Err(e) => print(e)\n}"
+  },
+  "std/env": {
+    "summary": "Allowlisted environment variable lookup gated by `env.read` (denied by default).",
+    "example": "import \"std/env\"\nmatch env_get(\"API_KEY\") {\n  Ok(v) => print(v)\n  Err(e) => print(e)\n}"
+  },
+  "std/uuid": {
+    "summary": "UUID v4 and time-ordered v7 using OS entropy (`BCryptGenRandom` / `/dev/urandom`). Unavailable on `wasm32-unknown-unknown`.",
+    "example": ""
+  },
+  "std/http": {
+    "summary": "HTTP/HTTPS client with manual per-hop redirect SSRF checks, global timeout, and 4 MB body cap (`--features http`, `net.http`).",
+    "example": ""
+  },
+  "std/regex": {
+    "summary": "Linear-time regular expressions including `regex_captures` (`--features regex`).",
+    "example": ""
+  },
+  "std/sqlite": {
+    "summary": "Bundled SQLite with `SQLITE_LIMIT_ATTACHED = 0` and parameterized queries (`--features sqlite`, `db.sqlite`).",
+    "example": ""
+  },
+  "std/wasm": {
+    "summary": "Fuel-metered `wasmi` guest execution with i64 and linear-memory string ABI (`--features wasm`, `wasm.exec`).",
+    "example": ""
+  },
+  "std/ai": {
+    "summary": "Pure `cosine_similarity` vector math (works in browser) plus `--features ai` LLM calls gated by `net.http`.",
+    "example": "import \"std/ai\"\nprint(cosine_similarity([1.0, 0.0], [1.0, 1.0]))"
+  }
+}

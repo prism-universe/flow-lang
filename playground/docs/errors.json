@@ -1,0 +1,346 @@
+[
+  {
+    "code": "C001",
+    "kind": "ContractViolation",
+    "title": "Precondition failed (require)",
+    "why": "A caller passed arguments that violated a function's `require` clause (caught statically when constants or intervals prove it false, or at runtime otherwise).",
+    "fix": "Guard the call with an `if` branch that establishes the precondition, or weaken `require` if the input should be accepted.",
+    "snippet": "fn pos(n: Int) -> Int\n  require n > 0\n{\n  n\n}\npos(0)"
+  },
+  {
+    "code": "C002",
+    "kind": "ContractViolation",
+    "title": "Postcondition failed (ensure)",
+    "why": "A function's return value violated its `ensure` clause (proven false at compile time or detected on return at runtime).",
+    "fix": "Fix the function body so every return path satisfies `ensure`, or tighten `require`.",
+    "snippet": "fn bad(n: Int) -> Int\n  ensure result >= 0\n{\n  -1\n}\nbad(5)"
+  },
+  {
+    "code": "E001",
+    "kind": "LexError",
+    "title": "Unterminated block comment",
+    "why": "A `/*` block comment reached the end of the file without a matching `*/`.",
+    "fix": "Close the block comment with `*/` or switch to `//` line comments.",
+    "snippet": "/* missing closer\nlet x = 1"
+  },
+  {
+    "code": "E002",
+    "kind": "LexError",
+    "title": "Unexpected character",
+    "why": "The lexer encountered a character that is not part of Flow syntax (for example `;`, `$`, or `@`).",
+    "fix": "Remove the stray character. Flow uses newlines instead of semicolons.",
+    "snippet": "let x = 1;"
+  },
+  {
+    "code": "E003",
+    "kind": "LexError",
+    "title": "Unknown string escape",
+    "why": "A string literal contained a backslash escape sequence other than `\\n`, `\\r`, `\\t`, `\\\"`, or `\\\\`.",
+    "fix": "Escape the backslash as `\\\\` or use a supported escape sequence.",
+    "snippet": "let s = \"bad\\qescape\""
+  },
+  {
+    "code": "E004",
+    "kind": "LexError",
+    "title": "Unterminated string literal",
+    "why": "A double-quoted string literal was not closed before the end of the line or file.",
+    "fix": "Add the closing `\"` (use `\\n` for multi-line text inside a string literal).",
+    "snippet": "let s = \"hello"
+  },
+  {
+    "code": "I001",
+    "kind": "IOError",
+    "title": "Input file not found",
+    "why": "The Flow CLI could not open the `.fl` file path passed on the command line.",
+    "fix": "Check the file path and working directory before running `flow run` / `flow check`.",
+    "snippet": ""
+  },
+  {
+    "code": "M001",
+    "kind": "ImportError",
+    "title": "Module not found",
+    "why": "An `import \"...\"` statement referenced an unknown `std/*` module name or a local file path that does not exist.",
+    "fix": "Check spelling against the Stdlib catalog or verify the relative `.fl` file path.",
+    "snippet": "import \"std/does_not_exist\""
+  },
+  {
+    "code": "M002",
+    "kind": "ImportError",
+    "title": "Circular import",
+    "why": "Two or more local `.fl` files import each other in a cycle (A -> B -> A).",
+    "fix": "Extract shared types or helpers into a third module that both files import.",
+    "snippet": ""
+  },
+  {
+    "code": "P001",
+    "kind": "ParseError",
+    "title": "Expected newline separator",
+    "why": "Flow separates statements and `match` arms with newlines rather than commas or semicolons.",
+    "fix": "Put each statement or `match` arm on its own line.",
+    "snippet": "match Ok(1) { Ok(v) => v, Err(_) => 0 }"
+  },
+  {
+    "code": "P002",
+    "kind": "ParseError",
+    "title": "Unexpected token",
+    "why": "The parser expected a different syntax construct (such as `{`, `)`, `:`, or an expression) at this position.",
+    "fix": "Check surrounding braces, parentheses, and `fn` / `let` / `type` syntax.",
+    "snippet": "let = 42"
+  },
+  {
+    "code": "P004",
+    "kind": "ParseError",
+    "title": "Chained comparison not allowed",
+    "why": "Expressions like `a < b < c` are rejected to avoid ambiguous precedence.",
+    "fix": "Split the check with `&&`, e.g. `a < b && b < c`.",
+    "snippet": "let ok = 1 < 2 < 3"
+  },
+  {
+    "code": "P005",
+    "kind": "ParseError",
+    "title": "Invalid numeric literal",
+    "why": "An integer or float literal could not be parsed (e.g., overflows 64-bit signed `Int`).",
+    "fix": "Keep integers within `[-9223372036854775808, 9223372036854775807]` or use `Float`.",
+    "snippet": "let huge = 999999999999999999999999999999"
+  },
+  {
+    "code": "P006",
+    "kind": "ParseError",
+    "title": "Empty match expression",
+    "why": "A `match` expression had zero arms inside `{}`.",
+    "fix": "Add at least one `Pattern => expr` arm.",
+    "snippet": "match 1 {}"
+  },
+  {
+    "code": "P007",
+    "kind": "ParseError",
+    "title": "Invalid match pattern",
+    "why": "A `match` arm started with an unsupported pattern token.",
+    "fix": "Use a variant (`Ok(v)`), identifier binding, literal, or wildcard `_`.",
+    "snippet": "match 1 { + => 0 }"
+  },
+  {
+    "code": "P008",
+    "kind": "ParseError",
+    "title": "Maximum expression nesting depth exceeded",
+    "why": "Expressions nested deeper than `MAX_NESTING_DEPTH = 32` are rejected to protect the compiler stack.",
+    "fix": "Break deeply nested expressions into intermediate `let` bindings.",
+    "snippet": "(((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))"
+  },
+  {
+    "code": "R001",
+    "kind": "RuntimeError",
+    "title": "Arithmetic error (zero or overflow)",
+    "why": "Division/modulo by zero or signed 64-bit integer overflow (`checked_add`, `checked_sub`, `checked_mul`, `i64::MIN / -1`, `-i64::MIN`).",
+    "fix": "Guard divisors against `0` and check bounds before extreme integer arithmetic.",
+    "snippet": "fn z(n: Int) -> Int { n }\n10 / z(0)"
+  },
+  {
+    "code": "R002",
+    "kind": "RuntimeError",
+    "title": "Index out of bounds or range limit exceeded",
+    "why": "A list index was negative or `>= len(xs)`, or `range()` exceeded the `1,000,000` element safety cap.",
+    "fix": "Check `i >= 0 && i < len(xs)` before indexing and keep `range()` lengths within `1,000,000`.",
+    "snippet": "let xs = [1, 2]\nxs[5]"
+  },
+  {
+    "code": "R003",
+    "kind": "AssertionError",
+    "title": "Assertion failed",
+    "why": "`assert(...)`, `assert_eq(...)`, `assert_ok(...)`, or `assert_err(...)` evaluated to false.",
+    "fix": "Inspect the printed left/right values and fix either the logic or expectation.",
+    "snippet": "assert(1 == 2, \"expected equality\")"
+  },
+  {
+    "code": "R005",
+    "kind": "RuntimeError",
+    "title": "Call or callback re-entry depth exceeded",
+    "why": "Recursion exceeded `max_call_depth` (`1000`) or nested higher-order callbacks exceeded `max_reentry_depth` (`32`).",
+    "fix": "Ensure recursive functions hit a base case and avoid recursive calls inside `map`/`filter`/`reduce`.",
+    "snippet": "fn spin(n: Int) -> Int { spin(n + 1) }\nspin(0)"
+  },
+  {
+    "code": "R006",
+    "kind": "RuntimeError",
+    "title": "Foreign function (extern) error",
+    "why": "An `extern` call was denied by policy, timed out (`FLOW_CMD_TIMEOUT_MS`), exceeded the `4 MB` output cap, or returned an invalid type.",
+    "fix": "Grant `--allow-ffi` explicitly if trusted, verify the child process output format, and return `Result<T, String>`.",
+    "snippet": ""
+  },
+  {
+    "code": "R007",
+    "kind": "RuntimeError",
+    "title": "Execution fuel limit exceeded (--max-steps)",
+    "why": "The VM exhausted its instruction budget before completing (including elements allocated by `range()`).",
+    "fix": "Check for infinite loops or increase `--max-steps` (or `max_steps` in `flow.toml`).",
+    "snippet": "range(0, 500000)"
+  },
+  {
+    "code": "R999",
+    "kind": "RuntimeError",
+    "title": "Internal or invalid runtime operation",
+    "why": "A catch-all runtime error such as calling a non-function value, unknown builtin, or malformed `csv_stringify` input.",
+    "fix": "Check the error message details and verify the inputs match expected shapes.",
+    "snippet": ""
+  },
+  {
+    "code": "T001",
+    "kind": "TypeError",
+    "title": "Unknown type",
+    "why": "A type annotation named a type that has not been declared as a built-in, `type` record, or `enum`.",
+    "fix": "Fix the spelling (built-ins are `Int`, `Float`, `String`, `Bool`, `Unit`, `List<T>`, `Map<V>`, `Result<T, E>`) or declare the type first.",
+    "snippet": "let x: Nope = 1"
+  },
+  {
+    "code": "T002",
+    "kind": "TypeError",
+    "title": "Type mismatch",
+    "why": "An expression's type did not match the expected type. Flow never implicitly coerces `Int` to `Float` or mixes branch types.",
+    "fix": "Make both sides the exact same type (e.g., use `1.0` instead of `1` for `Float`, or convert explicitly with `str(...)`).",
+    "snippet": "let x: Int = 1.5"
+  },
+  {
+    "code": "T003",
+    "kind": "TypeError",
+    "title": "Wrong argument count",
+    "why": "A function, lambda, or builtin call passed fewer or more arguments than declared.",
+    "fix": "Match the exact parameter count shown in the signature.",
+    "snippet": "fn add(a: Int, b: Int) -> Int { a + b }\nadd(1)"
+  },
+  {
+    "code": "T004",
+    "kind": "TypeError",
+    "title": "Duplicate or reserved name",
+    "why": "A `type`, `enum`, `fn`, field, or variant name conflicted with an existing declaration or reserved name.",
+    "fix": "Rename the duplicate declaration so every top-level symbol and field is unique.",
+    "snippet": "fn f() -> Int { 1 }\nfn f() -> Int { 2 }"
+  },
+  {
+    "code": "T005",
+    "kind": "TypeError",
+    "title": "Contract must return Bool",
+    "why": "A `require` or `ensure` expression evaluated to a non-`Bool` type.",
+    "fix": "Return a boolean predicate such as `n >= 0` or `result <= hi`.",
+    "snippet": "fn f(n: Int) -> Int\n  require n\n{\n  n\n}"
+  },
+  {
+    "code": "T006",
+    "kind": "TypeError",
+    "title": "Polymorphic builtin used as bare value",
+    "why": "A generic builtin like `map` or `print` was passed around unapplied instead of being called directly.",
+    "fix": "Wrap it in a lambda, e.g. `|x| => print(x)`.",
+    "snippet": "let f = print"
+  },
+  {
+    "code": "T007",
+    "kind": "TypeError",
+    "title": "Undefined identifier or missing std import",
+    "why": "A variable, function, or `std/*` builtin was referenced without being declared or imported.",
+    "fix": "Declare the variable with `let` before use, or add the suggested `import \"std/...\"` line (click Quick Fix if available).",
+    "snippet": "sha256(\"hello\")"
+  },
+  {
+    "code": "T008",
+    "kind": "TypeError",
+    "title": "Cannot infer empty list type",
+    "why": "An empty list literal `[]` had no surrounding type annotation to determine `List<T>`.",
+    "fix": "Annotate the binding, e.g. `let xs: List<Int> = []`.",
+    "snippet": "let xs = []"
+  },
+  {
+    "code": "T009",
+    "kind": "TypeError",
+    "title": "Single-branch if must return Unit",
+    "why": "An `if cond { ... }` without an `else` branch returned a non-`Unit` value.",
+    "fix": "Add an `else` branch returning the same type, or make the body return `()`.",
+    "snippet": "if true { 42 }"
+  },
+  {
+    "code": "T010",
+    "kind": "TypeError",
+    "title": "Cannot infer lambda parameter type",
+    "why": "A lambda parameter omitted its type annotation in a position without an expected function type.",
+    "fix": "Add an explicit annotation like `|x: Int| => x + 1`.",
+    "snippet": "let inc = |x| => x + 1"
+  },
+  {
+    "code": "T011",
+    "kind": "TypeError",
+    "title": "Cannot call non-function value",
+    "why": "Call syntax `x(...)` was applied to a value whose type is not a function.",
+    "fix": "Verify you are calling a `fn`, `extern fn`, builtin, or lambda.",
+    "snippet": "let n = 5\nn(1)"
+  },
+  {
+    "code": "T012",
+    "kind": "TypeError",
+    "title": "Cannot infer generic enum type arguments",
+    "why": "A generic variant constructor like `Ok(1)` or `Err(\"x\")` needed context to infer the other type parameter.",
+    "fix": "Annotate the binding or function return type, e.g. `let r: Result<Int, String> = Ok(1)`.",
+    "snippet": "let r = Ok(1)"
+  },
+  {
+    "code": "T013",
+    "kind": "TypeError",
+    "title": "Invalid use of '?' operator",
+    "why": "`?` can only unwrap `Result<T, E>` inside a function returning `Result<U, E>` with a matching error type, and never inside contracts.",
+    "fix": "Change the enclosing function to return `Result<..., E>` or handle the value with `match`.",
+    "snippet": "fn bad(r: Result<Int, String>) -> Int { r? }"
+  },
+  {
+    "code": "T014",
+    "kind": "TypeError",
+    "title": "Non-exhaustive match",
+    "why": "A `match` on an `enum` or `Result` omitted one or more variants without a `_` wildcard arm.",
+    "fix": "Add arms for every variant listed in the diagnostic, or add a `_ => ...` fallback.",
+    "snippet": "enum Color { Red, Blue }\nlet c = Red\nmatch c {\n  Red => 1\n}"
+  },
+  {
+    "code": "T015",
+    "kind": "TypeError",
+    "title": "Unknown record field",
+    "why": "Field access `rec.field` or a record literal named a field not declared on that `type`.",
+    "fix": "Check the field spelling against the `type` declaration.",
+    "snippet": "type Point { x: Int, y: Int }\nlet p = Point { x: 1, y: 2 }\np.z"
+  },
+  {
+    "code": "T016",
+    "kind": "TypeError",
+    "title": "Missing record field in literal",
+    "why": "A `TypeName { ... }` literal omitted one or more required fields.",
+    "fix": "Provide values for every missing field listed in the error.",
+    "snippet": "type Point { x: Int, y: Int }\nlet p = Point { x: 1 }"
+  },
+  {
+    "code": "T017",
+    "kind": "TypeError",
+    "title": "Direct recursive record cycle",
+    "why": "A `type` record contained itself directly without indirection through `List<T>` or an `enum`.",
+    "fix": "Model recursive data with `enum` or wrap the recursive field in `List<T>`.",
+    "snippet": "type Loop { next: Loop }"
+  },
+  {
+    "code": "T018",
+    "kind": "TypeError",
+    "title": "Unknown enum variant",
+    "why": "A `match` pattern named a variant that does not belong to the scrutinee's `enum` type.",
+    "fix": "Check the variant name against the `enum` definition.",
+    "snippet": "enum Color { Red, Blue }\nlet c = Red\nmatch c {\n  Red => 1\n  Green(x) => x\n}"
+  },
+  {
+    "code": "T019",
+    "kind": "TypeError",
+    "title": "Closure cannot cross extern fn boundary",
+    "why": "Function values cannot be passed to or returned from `extern fn` declarations to avoid re-entrant FFI state bugs.",
+    "fix": "Pass serializable data (`Int`, `Float`, `String`, `Bool`, `List`, records, `Result`) across `extern fn`.",
+    "snippet": "extern \"cmd:python w.py\" fn bad(f: (Int) -> Int) -> Int"
+  },
+  {
+    "code": "T999",
+    "kind": "TypeError",
+    "title": "Internal or unsupported operator type",
+    "why": "A catch-all type error raised for an unsupported binary or unary operator.",
+    "fix": "Verify the operator is supported for the operand types.",
+    "snippet": ""
+  }
+]

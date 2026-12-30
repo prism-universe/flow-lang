@@ -111,9 +111,21 @@ fn send_http_checked(
     body: Option<(&str, &str)>,
     extra_auth: Option<&str>,
 ) -> Value {
+    use std::io::Read;
+    use std::time::Duration;
+
+    const DEFAULT_HTTP_TIMEOUT_MS: u64 = 15_000;
+    const MAX_HTTP_BODY_BYTES: u64 = 4 * 1024 * 1024;
+    let timeout_ms = std::env::var("FLOW_HTTP_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_HTTP_TIMEOUT_MS);
+
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_millis(timeout_ms)))
         .build()
         .into();
 
@@ -206,9 +218,24 @@ fn send_http_checked(
         if status >= 400 {
             return vm.make_err(format!("HTTP status {}", status));
         }
-        return match resp.body_mut().read_to_string() {
+        let mut raw = Vec::new();
+        if let Err(e) = resp
+            .body_mut()
+            .as_reader()
+            .take(MAX_HTTP_BODY_BYTES + 1)
+            .read_to_end(&mut raw)
+        {
+            return vm.make_err(format!("Failed reading HTTP response: {}", e));
+        }
+        if raw.len() as u64 > MAX_HTTP_BODY_BYTES {
+            return vm.make_err(format!(
+                "HTTP response body exceeded {} byte limit",
+                MAX_HTTP_BODY_BYTES
+            ));
+        }
+        return match String::from_utf8(raw) {
             Ok(text) => vm.make_ok(Value::Str(text)),
-            Err(e) => vm.make_err(format!("Failed reading HTTP response: {}", e)),
+            Err(e) => vm.make_err(format!("HTTP response is not valid UTF-8: {}", e)),
         };
     }
     vm.make_err("Too many HTTP redirects (max 5)")

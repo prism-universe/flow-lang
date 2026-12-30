@@ -1,0 +1,676 @@
+{
+  "schema_version": 1,
+  "flow_version": "1.0.1",
+  "generated_from": {"builtins": 129, "modules": 25, "error_codes": 43},
+  "modules": [
+    {"id":"core","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["print","str","len","len_str","range","push","concat","map","filter","reduce","assert"]},
+    {"id":"std/fs","feature":null,"wasm_status":"denied","capabilities":["fs.read","fs.write"],"builtins":["read_file","write_file"]},
+    {"id":"std/json","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["json_valid","json_get_str","json_get_int","json_get_float","json_get_bool","json_stringify","json_get_list_str","json_get_list_int"]},
+    {"id":"std/str","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["split","join","trim","starts_with","contains","to_int","to_float","replace","to_upper","to_lower"]},
+    {"id":"std/math","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["abs_int","abs_float","min_int","max_int","sqrt","pow","floor","ceil","round","sin","cos","log","clamp_int","clamp_float"]},
+    {"id":"std/list","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["sort_int","sort_str","reverse","take","drop","unique_int","unique_str","any","all","chunk","flatten","zip","find"]},
+    {"id":"std/map","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["map_new","map_set","map_get","map_has","map_remove","map_keys","map_len","map_merge"]},
+    {"id":"std/hash","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["sha256","sha512","hmac_sha256"]},
+    {"id":"std/time","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["unix_time_ms","format_iso8601","parse_iso8601","add_seconds","diff_ms","set_mock_clock_ms","clear_mock_clock"]},
+    {"id":"std/base64","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["b64_encode","b64_decode","hex_encode","hex_decode","url_encode","url_decode"]},
+    {"id":"std/bytes","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["bytes_from_str","bytes_to_str","bytes_len","bytes_slice","bytes_concat"]},
+    {"id":"std/path","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["path_join","path_ext","path_stem","path_normalize"]},
+    {"id":"std/url","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["url_parse","url_join","url_query_params"]},
+    {"id":"std/template","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["render_template"]},
+    {"id":"std/log","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["log_info","log_warn","log_error"]},
+    {"id":"std/uuid","feature":null,"wasm_status":"unsupported","capabilities":[],"builtins":["uuid_v4","uuid_v7"]},
+    {"id":"std/csv","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["csv_parse","csv_stringify"]},
+    {"id":"std/toml","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["toml_parse","toml_get_str","toml_get_int"]},
+    {"id":"std/yaml","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["yaml_parse","yaml_stringify"]},
+    {"id":"std/test","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["assert_eq","assert_ok","assert_err","approx_eq"]},
+    {"id":"std/env","feature":null,"wasm_status":"denied","capabilities":["env.read"],"builtins":["env_get"]},
+    {"id":"std/http","feature":"http","wasm_status":"native_feature","capabilities":["net.http"],"builtins":["http_get","http_post","http_request"]},
+    {"id":"std/regex","feature":"regex","wasm_status":"native_feature","capabilities":[],"builtins":["regex_match","regex_find","regex_find_all","regex_replace","regex_captures"]},
+    {"id":"std/sqlite","feature":"sqlite","wasm_status":"native_feature","capabilities":["db.sqlite"],"builtins":["db_exec","db_query","db_exec_params","db_query_params"]},
+    {"id":"std/wasm","feature":"wasm","wasm_status":"native_feature","capabilities":["wasm.exec"],"builtins":["wasm_call_i64","wasm_call_str"]},
+    {"id":"std/ai","feature":"ai","wasm_status":"ok","capabilities":["net.http"],"builtins":["cosine_similarity","ai_complete","ai_json"]}
+  ],
+  "module_docs": {
+  "core": {
+    "summary": "Always-available globals for printing, formatting, lists, pipelines, and assertions.",
+    "example": "let total = range(1, 6)\n  |> filter(|x| => x % 2 == 1)\n  |> map(|x| => x * x)\n  |> reduce(0, |a, b| => a + b)\nprint(total)"
+  },
+  "std/math": {
+    "summary": "Integer and floating-point math, trig, safe `sqrt`/`log` returning `Result`, and panic-free `clamp_*`.",
+    "example": "import \"std/math\"\nprint(clamp_int(15, 0, 10))\nprint(cos(0.0))"
+  },
+  "std/list": {
+    "summary": "Immutable list sorting, slicing, deduplication, predicates, chunking, flattening, zipping, and `find`.",
+    "example": "import \"std/list\"\nprint(sort_int([5, 1, 3]) |> reverse())\nprint(chunk([1, 2, 3, 4], 2))"
+  },
+  "std/map": {
+    "summary": "Immutable sorted key-value maps (`Map<String, V>`) with `Result`-typed lookup.",
+    "example": "import \"std/map\"\nlet m: Map<String, Int> = map_new() |> map_set(\"a\", 1) |> map_set(\"b\", 2)\nprint(map_keys(m))"
+  },
+  "std/str": {
+    "summary": "UTF-8 string splitting, joining, trimming, case transforms, replacement, and safe numeric parsing.",
+    "example": "import \"std/str\"\nprint(\"  hello flow  \" |> trim() |> to_upper())\nprint(to_int(\"42\"))"
+  },
+  "std/json": {
+    "summary": "Strict zero-dependency JSON validator, typed scalar/list getters, and serializer.",
+    "example": "import \"std/json\"\nlet doc = \"{\\\"tags\\\":[\\\"ai\\\",\\\"rust\\\"]}\"\nprint(json_get_list_str(doc, \"tags\"))"
+  },
+  "std/csv": {
+    "summary": "RFC 4180 CSV parser (quoted fields, doubled quotes, embedded newlines) and serializer.",
+    "example": "import \"std/csv\"\nprint(csv_parse(\"name,note\\n\\\"Ada, L.\\\",\\\"hi\\\"\"))"
+  },
+  "std/toml": {
+    "summary": "Zero-dep flat + `[section]` TOML parser mapping keys to dot paths.",
+    "example": "import \"std/toml\"\nlet cfg = \"[server]\\nport = 8080\\n\"\nprint(toml_get_int(cfg, \"server.port\"))"
+  },
+  "std/yaml": {
+    "summary": "Zero-dep nested YAML subset parser and serializer backed by `Map<String, String>`.",
+    "example": "import \"std/yaml\"\nprint(yaml_parse(\"db:\\n  host: localhost\\n  port: 5432\\n\"))"
+  },
+  "std/hash": {
+    "summary": "Pure-Rust FIPS 180-4 SHA-256, SHA-512, and RFC 2104 HMAC-SHA256.",
+    "example": "import \"std/hash\"\nprint(sha256(\"flow\"))\nprint(hmac_sha256(\"key\", \"message\"))"
+  },
+  "std/base64": {
+    "summary": "Base64, hexadecimal, and URL percent-encoding/decoding.",
+    "example": "import \"std/base64\"\nlet enc = b64_encode(\"flow\")\nprint(enc)\nprint(b64_decode(enc))"
+  },
+  "std/bytes": {
+    "summary": "Byte buffer helpers represented as `List<Int>` (values checked within `0..=255`).",
+    "example": "import \"std/bytes\"\nlet bs = bytes_from_str(\"flow\")\nprint(bytes_len(bs))"
+  },
+  "std/path": {
+    "summary": "Cross-platform path joining, normalization, stem, and extension helpers.",
+    "example": "import \"std/path\"\nprint(path_normalize(\"a/b/../c/main.fl\"))\nprint(path_ext(\"main.fl\"))"
+  },
+  "std/url": {
+    "summary": "Structured URL parsing, safe joining, and query parameter extraction.",
+    "example": "import \"std/url\"\nprint(url_query_params(\"https://example.com/s?q=flow&n=5\"))"
+  },
+  "std/template": {
+    "summary": "Safe `{{key}}` template interpolation with automatic HTML escaping.",
+    "example": "import \"std/template\"\nimport \"std/map\"\nlet vars: Map<String, String> = map_new() |> map_set(\"name\", \"<b>Ada</b>\")\nprint(render_template(\"Hi {{name}}\", vars))"
+  },
+  "std/log": {
+    "summary": "Structured JSON-line logging (`INFO`, `WARN`, `ERROR`) stamped with the active VM clock.",
+    "example": "import \"std/log\"\nimport \"std/map\"\nlet fields: Map<String, String> = map_new() |> map_set(\"job\", \"sync\")\nlog_info(\"started\", fields)"
+  },
+  "std/time": {
+    "summary": "Howard Hinnant calendar ISO-8601 formatting/parsing and deterministic mock clock hooks.",
+    "example": "import \"std/time\"\nset_mock_clock_ms(1700000000000)\nprint(format_iso8601(unix_time_ms()))"
+  },
+  "std/test": {
+    "summary": "Ergonomic assertion helpers (`assert_eq`, `assert_ok`, `assert_err`, `approx_eq`).",
+    "example": "import \"std/test\"\nassert_eq(2 + 2, 4, \"math works\")\nprint(approx_eq(0.1 + 0.2, 0.3, 0.0001))"
+  },
+  "std/fs": {
+    "summary": "Path-canonicalized file read/write gated by `fs.read` and `fs.write` (denied by default).",
+    "example": "import \"std/fs\"\nmatch read_file(\"secret.txt\") {\n  Ok(txt) => print(txt)\n  Err(e) => print(e)\n}"
+  },
+  "std/env": {
+    "summary": "Allowlisted environment variable lookup gated by `env.read` (denied by default).",
+    "example": "import \"std/env\"\nmatch env_get(\"API_KEY\") {\n  Ok(v) => print(v)\n  Err(e) => print(e)\n}"
+  },
+  "std/uuid": {
+    "summary": "UUID v4 and time-ordered v7 using OS entropy (`BCryptGenRandom` / `/dev/urandom`). Unavailable on `wasm32-unknown-unknown`.",
+    "example": ""
+  },
+  "std/http": {
+    "summary": "HTTP/HTTPS client with manual per-hop redirect SSRF checks, global timeout, and 4 MB body cap (`--features http`, `net.http`).",
+    "example": ""
+  },
+  "std/regex": {
+    "summary": "Linear-time regular expressions including `regex_captures` (`--features regex`).",
+    "example": ""
+  },
+  "std/sqlite": {
+    "summary": "Bundled SQLite with `SQLITE_LIMIT_ATTACHED = 0` and parameterized queries (`--features sqlite`, `db.sqlite`).",
+    "example": ""
+  },
+  "std/wasm": {
+    "summary": "Fuel-metered `wasmi` guest execution with i64 and linear-memory string ABI (`--features wasm`, `wasm.exec`).",
+    "example": ""
+  },
+  "std/ai": {
+    "summary": "Pure `cosine_similarity` vector math (works in browser) plus `--features ai` LLM calls gated by `net.http`.",
+    "example": "import \"std/ai\"\nprint(cosine_similarity([1.0, 0.0], [1.0, 1.0]))"
+  }
+},
+  "builtins": [
+    {"name":"abs_float","module":"std/math","signature":"(Float) -> Float","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"abs_int","module":"std/math","signature":"(Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"add_seconds","module":"std/time","signature":"(Int, Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"ai_complete","module":"std/ai","signature":"(String, String, String, String) -> Result<String, String>","type_params":[],"capability":"net.http","feature":"ai","wasm_status":"native_feature"},
+    {"name":"ai_json","module":"std/ai","signature":"(String, String, String, String) -> Result<String, String>","type_params":[],"capability":"net.http","feature":"ai","wasm_status":"native_feature"},
+    {"name":"all","module":"std/list","signature":"(List<A>, (A) -> Bool) -> Bool","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"any","module":"std/list","signature":"(List<A>, (A) -> Bool) -> Bool","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"approx_eq","module":"std/test","signature":"(Float, Float, Float) -> Bool","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"assert","module":"core","signature":"(Bool, String) -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"assert_eq","module":"std/test","signature":"(A, A, String) -> Unit","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"assert_err","module":"std/test","signature":"(Result<A, B>, String) -> Unit","type_params":["A","B"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"assert_ok","module":"std/test","signature":"(Result<A, B>, String) -> Unit","type_params":["A","B"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"b64_decode","module":"std/base64","signature":"(String) -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"b64_encode","module":"std/base64","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"bytes_concat","module":"std/bytes","signature":"(List<Int>, List<Int>) -> List<Int>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"bytes_from_str","module":"std/bytes","signature":"(String) -> List<Int>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"bytes_len","module":"std/bytes","signature":"(List<Int>) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"bytes_slice","module":"std/bytes","signature":"(List<Int>, Int, Int) -> List<Int>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"bytes_to_str","module":"std/bytes","signature":"(List<Int>) -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"ceil","module":"std/math","signature":"(Float) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"chunk","module":"std/list","signature":"(List<A>, Int) -> Result<List<List<A>>, String>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"clamp_float","module":"std/math","signature":"(Float, Float, Float) -> Float","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"clamp_int","module":"std/math","signature":"(Int, Int, Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"clear_mock_clock","module":"std/time","signature":"() -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"concat","module":"core","signature":"(List<A>, List<A>) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"contains","module":"std/str","signature":"(String, String) -> Bool","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"cos","module":"std/math","signature":"(Float) -> Float","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"cosine_similarity","module":"std/ai","signature":"(List<Float>, List<Float>) -> Result<Float, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"csv_parse","module":"std/csv","signature":"(String) -> Result<List<List<String>>, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"csv_stringify","module":"std/csv","signature":"(List<List<String>>) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"db_exec","module":"std/sqlite","signature":"(String, String) -> Result<Int, String>","type_params":[],"capability":"db.sqlite","feature":"sqlite","wasm_status":"native_feature"},
+    {"name":"db_exec_params","module":"std/sqlite","signature":"(String, String, List<String>) -> Result<Int, String>","type_params":[],"capability":"db.sqlite","feature":"sqlite","wasm_status":"native_feature"},
+    {"name":"db_query","module":"std/sqlite","signature":"(String, String) -> Result<List<List<String>>, String>","type_params":[],"capability":"db.sqlite","feature":"sqlite","wasm_status":"native_feature"},
+    {"name":"db_query_params","module":"std/sqlite","signature":"(String, String, List<String>) -> Result<List<List<String>>, String>","type_params":[],"capability":"db.sqlite","feature":"sqlite","wasm_status":"native_feature"},
+    {"name":"diff_ms","module":"std/time","signature":"(Int, Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"drop","module":"std/list","signature":"(List<A>, Int) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"env_get","module":"std/env","signature":"(String) -> Result<String, String>","type_params":[],"capability":"env.read","feature":null,"wasm_status":"denied"},
+    {"name":"filter","module":"core","signature":"(List<A>, (A) -> Bool) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"find","module":"std/list","signature":"(List<A>, (A) -> Bool) -> Result<A, String>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"flatten","module":"std/list","signature":"(List<List<A>>) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"floor","module":"std/math","signature":"(Float) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"format_iso8601","module":"std/time","signature":"(Int) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"hex_decode","module":"std/base64","signature":"(String) -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"hex_encode","module":"std/base64","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"hmac_sha256","module":"std/hash","signature":"(String, String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"http_get","module":"std/http","signature":"(String) -> Result<String, String>","type_params":[],"capability":"net.http","feature":"http","wasm_status":"native_feature"},
+    {"name":"http_post","module":"std/http","signature":"(String, String, String) -> Result<String, String>","type_params":[],"capability":"net.http","feature":"http","wasm_status":"native_feature"},
+    {"name":"http_request","module":"std/http","signature":"(String, String, String, String) -> Result<String, String>","type_params":[],"capability":"net.http","feature":"http","wasm_status":"native_feature"},
+    {"name":"join","module":"std/str","signature":"(List<String>, String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"json_get_bool","module":"std/json","signature":"(String, String) -> Result<Bool, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"json_get_float","module":"std/json","signature":"(String, String) -> Result<Float, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"json_get_int","module":"std/json","signature":"(String, String) -> Result<Int, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"json_get_list_int","module":"std/json","signature":"(String, String) -> Result<List<Int>, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"json_get_list_str","module":"std/json","signature":"(String, String) -> Result<List<String>, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"json_get_str","module":"std/json","signature":"(String, String) -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"json_stringify","module":"std/json","signature":"(A) -> String","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"json_valid","module":"std/json","signature":"(String) -> Bool","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"len","module":"core","signature":"(List<A>) -> Int","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"len_str","module":"core","signature":"(String) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"log","module":"std/math","signature":"(Float) -> Result<Float, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"log_error","module":"std/log","signature":"(String, Map<String, String>) -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"log_info","module":"std/log","signature":"(String, Map<String, String>) -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"log_warn","module":"std/log","signature":"(String, Map<String, String>) -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map","module":"core","signature":"(List<A>, (A) -> B) -> List<B>","type_params":["A","B"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map_get","module":"std/map","signature":"(Map<String, A>, String) -> Result<A, String>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map_has","module":"std/map","signature":"(Map<String, A>, String) -> Bool","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map_keys","module":"std/map","signature":"(Map<String, A>) -> List<String>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map_len","module":"std/map","signature":"(Map<String, A>) -> Int","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map_merge","module":"std/map","signature":"(Map<String, A>, Map<String, A>) -> Map<String, A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map_new","module":"std/map","signature":"() -> Map<String, A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map_remove","module":"std/map","signature":"(Map<String, A>, String) -> Map<String, A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"map_set","module":"std/map","signature":"(Map<String, A>, String, A) -> Map<String, A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"max_int","module":"std/math","signature":"(Int, Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"min_int","module":"std/math","signature":"(Int, Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"parse_iso8601","module":"std/time","signature":"(String) -> Result<Int, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"path_ext","module":"std/path","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"path_join","module":"std/path","signature":"(String, String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"path_normalize","module":"std/path","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"path_stem","module":"std/path","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"pow","module":"std/math","signature":"(Float, Float) -> Float","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"print","module":"core","signature":"(A) -> Unit","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"push","module":"core","signature":"(List<A>, A) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"range","module":"core","signature":"(Int, Int) -> List<Int>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"read_file","module":"std/fs","signature":"(String) -> Result<String, String>","type_params":[],"capability":"fs.read","feature":null,"wasm_status":"denied"},
+    {"name":"reduce","module":"core","signature":"(List<A>, B, (B, A) -> B) -> B","type_params":["A","B"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"regex_captures","module":"std/regex","signature":"(String, String) -> Result<List<String>, String>","type_params":[],"capability":null,"feature":"regex","wasm_status":"native_feature"},
+    {"name":"regex_find","module":"std/regex","signature":"(String, String) -> Result<String, String>","type_params":[],"capability":null,"feature":"regex","wasm_status":"native_feature"},
+    {"name":"regex_find_all","module":"std/regex","signature":"(String, String) -> Result<List<String>, String>","type_params":[],"capability":null,"feature":"regex","wasm_status":"native_feature"},
+    {"name":"regex_match","module":"std/regex","signature":"(String, String) -> Result<Bool, String>","type_params":[],"capability":null,"feature":"regex","wasm_status":"native_feature"},
+    {"name":"regex_replace","module":"std/regex","signature":"(String, String, String) -> Result<String, String>","type_params":[],"capability":null,"feature":"regex","wasm_status":"native_feature"},
+    {"name":"render_template","module":"std/template","signature":"(String, Map<String, String>) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"replace","module":"std/str","signature":"(String, String, String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"reverse","module":"std/list","signature":"(List<A>) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"round","module":"std/math","signature":"(Float) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"set_mock_clock_ms","module":"std/time","signature":"(Int) -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"sha256","module":"std/hash","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"sha512","module":"std/hash","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"sin","module":"std/math","signature":"(Float) -> Float","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"sort_int","module":"std/list","signature":"(List<Int>) -> List<Int>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"sort_str","module":"std/list","signature":"(List<String>) -> List<String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"split","module":"std/str","signature":"(String, String) -> List<String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"sqrt","module":"std/math","signature":"(Float) -> Result<Float, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"starts_with","module":"std/str","signature":"(String, String) -> Bool","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"str","module":"core","signature":"(A) -> String","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"take","module":"std/list","signature":"(List<A>, Int) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"to_float","module":"std/str","signature":"(String) -> Result<Float, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"to_int","module":"std/str","signature":"(String) -> Result<Int, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"to_lower","module":"std/str","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"to_upper","module":"std/str","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"toml_get_int","module":"std/toml","signature":"(String, String) -> Result<Int, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"toml_get_str","module":"std/toml","signature":"(String, String) -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"toml_parse","module":"std/toml","signature":"(String) -> Result<Map<String, String>, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"trim","module":"std/str","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"unique_int","module":"std/list","signature":"(List<Int>) -> List<Int>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"unique_str","module":"std/list","signature":"(List<String>) -> List<String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"unix_time_ms","module":"std/time","signature":"() -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"url_decode","module":"std/base64","signature":"(String) -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"url_encode","module":"std/base64","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"url_join","module":"std/url","signature":"(String, String) -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"url_parse","module":"std/url","signature":"(String) -> Result<Map<String, String>, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"url_query_params","module":"std/url","signature":"(String) -> Result<Map<String, String>, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"uuid_v4","module":"std/uuid","signature":"() -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"unsupported"},
+    {"name":"uuid_v7","module":"std/uuid","signature":"() -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"unsupported"},
+    {"name":"wasm_call_i64","module":"std/wasm","signature":"(String, String, List<Int>) -> Result<Int, String>","type_params":[],"capability":"wasm.exec","feature":"wasm","wasm_status":"native_feature"},
+    {"name":"wasm_call_str","module":"std/wasm","signature":"(String, String, String) -> Result<String, String>","type_params":[],"capability":"wasm.exec","feature":"wasm","wasm_status":"native_feature"},
+    {"name":"write_file","module":"std/fs","signature":"(String, String) -> Result<Unit, String>","type_params":[],"capability":"fs.write","feature":null,"wasm_status":"denied"},
+    {"name":"yaml_parse","module":"std/yaml","signature":"(String) -> Result<Map<String, String>, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"yaml_stringify","module":"std/yaml","signature":"(Map<String, String>) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"zip","module":"std/list","signature":"(List<A>, List<A>) -> List<List<A>>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"}
+  ],
+  "errors": [
+  {
+    "code": "C001",
+    "kind": "ContractViolation",
+    "title": "Precondition failed (require)",
+    "why": "A caller passed arguments that violated a function's `require` clause (caught statically when constants or intervals prove it false, or at runtime otherwise).",
+    "fix": "Guard the call with an `if` branch that establishes the precondition, or weaken `require` if the input should be accepted.",
+    "snippet": "fn pos(n: Int) -> Int\n  require n > 0\n{\n  n\n}\npos(0)"
+  },
+  {
+    "code": "C002",
+    "kind": "ContractViolation",
+    "title": "Postcondition failed (ensure)",
+    "why": "A function's return value violated its `ensure` clause (proven false at compile time or detected on return at runtime).",
+    "fix": "Fix the function body so every return path satisfies `ensure`, or tighten `require`.",
+    "snippet": "fn bad(n: Int) -> Int\n  ensure result >= 0\n{\n  -1\n}\nbad(5)"
+  },
+  {
+    "code": "E001",
+    "kind": "LexError",
+    "title": "Unterminated block comment",
+    "why": "A `/*` block comment reached the end of the file without a matching `*/`.",
+    "fix": "Close the block comment with `*/` or switch to `//` line comments.",
+    "snippet": "/* missing closer\nlet x = 1"
+  },
+  {
+    "code": "E002",
+    "kind": "LexError",
+    "title": "Unexpected character",
+    "why": "The lexer encountered a character that is not part of Flow syntax (for example `;`, `$`, or `@`).",
+    "fix": "Remove the stray character. Flow uses newlines instead of semicolons.",
+    "snippet": "let x = 1;"
+  },
+  {
+    "code": "E003",
+    "kind": "LexError",
+    "title": "Unknown string escape",
+    "why": "A string literal contained a backslash escape sequence other than `\\n`, `\\r`, `\\t`, `\\\"`, or `\\\\`.",
+    "fix": "Escape the backslash as `\\\\` or use a supported escape sequence.",
+    "snippet": "let s = \"bad\\qescape\""
+  },
+  {
+    "code": "E004",
+    "kind": "LexError",
+    "title": "Unterminated string literal",
+    "why": "A double-quoted string literal was not closed before the end of the line or file.",
+    "fix": "Add the closing `\"` (use `\\n` for multi-line text inside a string literal).",
+    "snippet": "let s = \"hello"
+  },
+  {
+    "code": "I001",
+    "kind": "IOError",
+    "title": "Input file not found",
+    "why": "The Flow CLI could not open the `.fl` file path passed on the command line.",
+    "fix": "Check the file path and working directory before running `flow run` / `flow check`.",
+    "snippet": ""
+  },
+  {
+    "code": "M001",
+    "kind": "ImportError",
+    "title": "Module not found",
+    "why": "An `import \"...\"` statement referenced an unknown `std/*` module name or a local file path that does not exist.",
+    "fix": "Check spelling against the Stdlib catalog or verify the relative `.fl` file path.",
+    "snippet": "import \"std/does_not_exist\""
+  },
+  {
+    "code": "M002",
+    "kind": "ImportError",
+    "title": "Circular import",
+    "why": "Two or more local `.fl` files import each other in a cycle (A -> B -> A).",
+    "fix": "Extract shared types or helpers into a third module that both files import.",
+    "snippet": ""
+  },
+  {
+    "code": "P001",
+    "kind": "ParseError",
+    "title": "Expected newline separator",
+    "why": "Flow separates statements and `match` arms with newlines rather than commas or semicolons.",
+    "fix": "Put each statement or `match` arm on its own line.",
+    "snippet": "match Ok(1) { Ok(v) => v, Err(_) => 0 }"
+  },
+  {
+    "code": "P002",
+    "kind": "ParseError",
+    "title": "Unexpected token",
+    "why": "The parser expected a different syntax construct (such as `{`, `)`, `:`, or an expression) at this position.",
+    "fix": "Check surrounding braces, parentheses, and `fn` / `let` / `type` syntax.",
+    "snippet": "let = 42"
+  },
+  {
+    "code": "P004",
+    "kind": "ParseError",
+    "title": "Chained comparison not allowed",
+    "why": "Expressions like `a < b < c` are rejected to avoid ambiguous precedence.",
+    "fix": "Split the check with `&&`, e.g. `a < b && b < c`.",
+    "snippet": "let ok = 1 < 2 < 3"
+  },
+  {
+    "code": "P005",
+    "kind": "ParseError",
+    "title": "Invalid numeric literal",
+    "why": "An integer or float literal could not be parsed (e.g., overflows 64-bit signed `Int`).",
+    "fix": "Keep integers within `[-9223372036854775808, 9223372036854775807]` or use `Float`.",
+    "snippet": "let huge = 999999999999999999999999999999"
+  },
+  {
+    "code": "P006",
+    "kind": "ParseError",
+    "title": "Empty match expression",
+    "why": "A `match` expression had zero arms inside `{}`.",
+    "fix": "Add at least one `Pattern => expr` arm.",
+    "snippet": "match 1 {}"
+  },
+  {
+    "code": "P007",
+    "kind": "ParseError",
+    "title": "Invalid match pattern",
+    "why": "A `match` arm started with an unsupported pattern token.",
+    "fix": "Use a variant (`Ok(v)`), identifier binding, literal, or wildcard `_`.",
+    "snippet": "match 1 { + => 0 }"
+  },
+  {
+    "code": "P008",
+    "kind": "ParseError",
+    "title": "Maximum expression nesting depth exceeded",
+    "why": "Expressions nested deeper than `MAX_NESTING_DEPTH = 32` are rejected to protect the compiler stack.",
+    "fix": "Break deeply nested expressions into intermediate `let` bindings.",
+    "snippet": "(((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))"
+  },
+  {
+    "code": "R001",
+    "kind": "RuntimeError",
+    "title": "Arithmetic error (zero or overflow)",
+    "why": "Division/modulo by zero or signed 64-bit integer overflow (`checked_add`, `checked_sub`, `checked_mul`, `i64::MIN / -1`, `-i64::MIN`).",
+    "fix": "Guard divisors against `0` and check bounds before extreme integer arithmetic.",
+    "snippet": "fn z(n: Int) -> Int { n }\n10 / z(0)"
+  },
+  {
+    "code": "R002",
+    "kind": "RuntimeError",
+    "title": "Index out of bounds or range limit exceeded",
+    "why": "A list index was negative or `>= len(xs)`, or `range()` exceeded the `1,000,000` element safety cap.",
+    "fix": "Check `i >= 0 && i < len(xs)` before indexing and keep `range()` lengths within `1,000,000`.",
+    "snippet": "let xs = [1, 2]\nxs[5]"
+  },
+  {
+    "code": "R003",
+    "kind": "AssertionError",
+    "title": "Assertion failed",
+    "why": "`assert(...)`, `assert_eq(...)`, `assert_ok(...)`, or `assert_err(...)` evaluated to false.",
+    "fix": "Inspect the printed left/right values and fix either the logic or expectation.",
+    "snippet": "assert(1 == 2, \"expected equality\")"
+  },
+  {
+    "code": "R005",
+    "kind": "RuntimeError",
+    "title": "Call or callback re-entry depth exceeded",
+    "why": "Recursion exceeded `max_call_depth` (`1000`) or nested higher-order callbacks exceeded `max_reentry_depth` (`32`).",
+    "fix": "Ensure recursive functions hit a base case and avoid recursive calls inside `map`/`filter`/`reduce`.",
+    "snippet": "fn spin(n: Int) -> Int { spin(n + 1) }\nspin(0)"
+  },
+  {
+    "code": "R006",
+    "kind": "RuntimeError",
+    "title": "Foreign function (extern) error",
+    "why": "An `extern` call was denied by policy, timed out (`FLOW_CMD_TIMEOUT_MS`), exceeded the `4 MB` output cap, or returned an invalid type.",
+    "fix": "Grant `--allow-ffi` explicitly if trusted, verify the child process output format, and return `Result<T, String>`.",
+    "snippet": ""
+  },
+  {
+    "code": "R007",
+    "kind": "RuntimeError",
+    "title": "Execution fuel limit exceeded (--max-steps)",
+    "why": "The VM exhausted its instruction budget before completing (including elements allocated by `range()`).",
+    "fix": "Check for infinite loops or increase `--max-steps` (or `max_steps` in `flow.toml`).",
+    "snippet": "range(0, 500000)"
+  },
+  {
+    "code": "R999",
+    "kind": "RuntimeError",
+    "title": "Internal or invalid runtime operation",
+    "why": "A catch-all runtime error such as calling a non-function value, unknown builtin, or malformed `csv_stringify` input.",
+    "fix": "Check the error message details and verify the inputs match expected shapes.",
+    "snippet": ""
+  },
+  {
+    "code": "T001",
+    "kind": "TypeError",
+    "title": "Unknown type",
+    "why": "A type annotation named a type that has not been declared as a built-in, `type` record, or `enum`.",
+    "fix": "Fix the spelling (built-ins are `Int`, `Float`, `String`, `Bool`, `Unit`, `List<T>`, `Map<V>`, `Result<T, E>`) or declare the type first.",
+    "snippet": "let x: Nope = 1"
+  },
+  {
+    "code": "T002",
+    "kind": "TypeError",
+    "title": "Type mismatch",
+    "why": "An expression's type did not match the expected type. Flow never implicitly coerces `Int` to `Float` or mixes branch types.",
+    "fix": "Make both sides the exact same type (e.g., use `1.0` instead of `1` for `Float`, or convert explicitly with `str(...)`).",
+    "snippet": "let x: Int = 1.5"
+  },
+  {
+    "code": "T003",
+    "kind": "TypeError",
+    "title": "Wrong argument count",
+    "why": "A function, lambda, or builtin call passed fewer or more arguments than declared.",
+    "fix": "Match the exact parameter count shown in the signature.",
+    "snippet": "fn add(a: Int, b: Int) -> Int { a + b }\nadd(1)"
+  },
+  {
+    "code": "T004",
+    "kind": "TypeError",
+    "title": "Duplicate or reserved name",
+    "why": "A `type`, `enum`, `fn`, field, or variant name conflicted with an existing declaration or reserved name.",
+    "fix": "Rename the duplicate declaration so every top-level symbol and field is unique.",
+    "snippet": "fn f() -> Int { 1 }\nfn f() -> Int { 2 }"
+  },
+  {
+    "code": "T005",
+    "kind": "TypeError",
+    "title": "Contract must return Bool",
+    "why": "A `require` or `ensure` expression evaluated to a non-`Bool` type.",
+    "fix": "Return a boolean predicate such as `n >= 0` or `result <= hi`.",
+    "snippet": "fn f(n: Int) -> Int\n  require n\n{\n  n\n}"
+  },
+  {
+    "code": "T006",
+    "kind": "TypeError",
+    "title": "Polymorphic builtin used as bare value",
+    "why": "A generic builtin like `map` or `print` was passed around unapplied instead of being called directly.",
+    "fix": "Wrap it in a lambda, e.g. `|x| => print(x)`.",
+    "snippet": "let f = print"
+  },
+  {
+    "code": "T007",
+    "kind": "TypeError",
+    "title": "Undefined identifier or missing std import",
+    "why": "A variable, function, or `std/*` builtin was referenced without being declared or imported.",
+    "fix": "Declare the variable with `let` before use, or add the suggested `import \"std/...\"` line (click Quick Fix if available).",
+    "snippet": "sha256(\"hello\")"
+  },
+  {
+    "code": "T008",
+    "kind": "TypeError",
+    "title": "Cannot infer empty list type",
+    "why": "An empty list literal `[]` had no surrounding type annotation to determine `List<T>`.",
+    "fix": "Annotate the binding, e.g. `let xs: List<Int> = []`.",
+    "snippet": "let xs = []"
+  },
+  {
+    "code": "T009",
+    "kind": "TypeError",
+    "title": "Single-branch if must return Unit",
+    "why": "An `if cond { ... }` without an `else` branch returned a non-`Unit` value.",
+    "fix": "Add an `else` branch returning the same type, or make the body return `()`.",
+    "snippet": "if true { 42 }"
+  },
+  {
+    "code": "T010",
+    "kind": "TypeError",
+    "title": "Cannot infer lambda parameter type",
+    "why": "A lambda parameter omitted its type annotation in a position without an expected function type.",
+    "fix": "Add an explicit annotation like `|x: Int| => x + 1`.",
+    "snippet": "let inc = |x| => x + 1"
+  },
+  {
+    "code": "T011",
+    "kind": "TypeError",
+    "title": "Cannot call non-function value",
+    "why": "Call syntax `x(...)` was applied to a value whose type is not a function.",
+    "fix": "Verify you are calling a `fn`, `extern fn`, builtin, or lambda.",
+    "snippet": "let n = 5\nn(1)"
+  },
+  {
+    "code": "T012",
+    "kind": "TypeError",
+    "title": "Cannot infer generic enum type arguments",
+    "why": "A generic variant constructor like `Ok(1)` or `Err(\"x\")` needed context to infer the other type parameter.",
+    "fix": "Annotate the binding or function return type, e.g. `let r: Result<Int, String> = Ok(1)`.",
+    "snippet": "let r = Ok(1)"
+  },
+  {
+    "code": "T013",
+    "kind": "TypeError",
+    "title": "Invalid use of '?' operator",
+    "why": "`?` can only unwrap `Result<T, E>` inside a function returning `Result<U, E>` with a matching error type, and never inside contracts.",
+    "fix": "Change the enclosing function to return `Result<..., E>` or handle the value with `match`.",
+    "snippet": "fn bad(r: Result<Int, String>) -> Int { r? }"
+  },
+  {
+    "code": "T014",
+    "kind": "TypeError",
+    "title": "Non-exhaustive match",
+    "why": "A `match` on an `enum` or `Result` omitted one or more variants without a `_` wildcard arm.",
+    "fix": "Add arms for every variant listed in the diagnostic, or add a `_ => ...` fallback.",
+    "snippet": "enum Color { Red, Blue }\nlet c = Red\nmatch c {\n  Red => 1\n}"
+  },
+  {
+    "code": "T015",
+    "kind": "TypeError",
+    "title": "Unknown record field",
+    "why": "Field access `rec.field` or a record literal named a field not declared on that `type`.",
+    "fix": "Check the field spelling against the `type` declaration.",
+    "snippet": "type Point { x: Int, y: Int }\nlet p = Point { x: 1, y: 2 }\np.z"
+  },
+  {
+    "code": "T016",
+    "kind": "TypeError",
+    "title": "Missing record field in literal",
+    "why": "A `TypeName { ... }` literal omitted one or more required fields.",
+    "fix": "Provide values for every missing field listed in the error.",
+    "snippet": "type Point { x: Int, y: Int }\nlet p = Point { x: 1 }"
+  },
+  {
+    "code": "T017",
+    "kind": "TypeError",
+    "title": "Direct recursive record cycle",
+    "why": "A `type` record contained itself directly without indirection through `List<T>` or an `enum`.",
+    "fix": "Model recursive data with `enum` or wrap the recursive field in `List<T>`.",
+    "snippet": "type Loop { next: Loop }"
+  },
+  {
+    "code": "T018",
+    "kind": "TypeError",
+    "title": "Unknown enum variant",
+    "why": "A `match` pattern named a variant that does not belong to the scrutinee's `enum` type.",
+    "fix": "Check the variant name against the `enum` definition.",
+    "snippet": "enum Color { Red, Blue }\nlet c = Red\nmatch c {\n  Red => 1\n  Green(x) => x\n}"
+  },
+  {
+    "code": "T019",
+    "kind": "TypeError",
+    "title": "Closure cannot cross extern fn boundary",
+    "why": "Function values cannot be passed to or returned from `extern fn` declarations to avoid re-entrant FFI state bugs.",
+    "fix": "Pass serializable data (`Int`, `Float`, `String`, `Bool`, `List`, records, `Result`) across `extern fn`.",
+    "snippet": "extern \"cmd:python w.py\" fn bad(f: (Int) -> Int) -> Int"
+  },
+  {
+    "code": "T999",
+    "kind": "TypeError",
+    "title": "Internal or unsupported operator type",
+    "why": "A catch-all type error raised for an unsupported binary or unary operator.",
+    "fix": "Verify the operator is supported for the operand types.",
+    "snippet": ""
+  }
+],
+  "tour": [
+  {
+    "id": "01-values-types",
+    "title": "1. Values & Strict Types",
+    "body": "No semicolons, no `null`, and no implicit `Int` ↔ `Float` coercions. Bindings are immutable with `let`.",
+    "snippet": "let count: Int = 3\nlet ratio: Float = 0.5\nlet label = \"flow\"\nprint(label + \" x\" + str(count) + \" @ \" + str(ratio))"
+  },
+  {
+    "id": "02-pipelines-lambdas",
+    "title": "2. Pipelines & Lambdas",
+    "body": "Chain transformations with `|>` (newline-friendly). Lambdas use `|x| => ...` with bidirectional parameter type inference.",
+    "snippet": "let sum_sq = range(1, 7)\n  |> filter(|x| => x % 2 == 0)\n  |> map(|x| => x * x)\n  |> reduce(0, |acc, x| => acc + x)\nprint(sum_sq)"
+  },
+  {
+    "id": "03-records",
+    "title": "3. Immutable Records",
+    "body": "Declare structured data with `type`. Missing or unknown fields are rejected statically (`T015`/`T016`).",
+    "snippet": "type User {\n  name: String\n  score: Int\n}\nlet ada = User { name: \"Ada\", score: 98 }\nprint(ada.name + \": \" + str(ada.score))"
+  },
+  {
+    "id": "04-adts-match",
+    "title": "4. Generic ADTs & Exhaustive Match",
+    "body": "Define sum types with `enum`. Forgetting any variant in `match` is a compile-time error (`T014`).",
+    "snippet": "enum Option<T> {\n  Some(T)\n  None\n}\nfn unwrap_or(opt: Option<Int>, fallback: Int) -> Int {\n  match opt {\n    Some(v) => v\n    None => fallback\n  }\n}\nlet maybe: Option<Int> = Some(42)\nprint(unwrap_or(maybe, 0))"
+  },
+  {
+    "id": "05-result-try",
+    "title": "5. Result<T, E> & ? Propagation",
+    "body": "There are no exceptions. Return `Result<T, E>` and propagate failures concisely with `?`.",
+    "snippet": "fn parse_pos(s: String) -> Result<Int, String> {\n  let n = to_int(s)?\n  if n <= 0 { Err(\"must be > 0\") } else { Ok(n) }\n}\nmatch parse_pos(\"7\") {\n  Ok(v) => print(\"ok: \" + str(v))\n  Err(e) => print(\"err: \" + e)\n}"
+  },
+  {
+    "id": "06-contracts",
+    "title": "6. Static Contracts (require / ensure)",
+    "body": "Click **Verify** on this snippet: the prover marks `clamp`'s `ensure` as **proven** using relational interval analysis and elides the runtime check from bytecode.",
+    "snippet": "fn clamp(v: Int, lo: Int, hi: Int) -> Int\n  require lo <= hi\n  ensure result >= lo && result <= hi\n{\n  if v < lo { lo } else if v > hi { hi } else { v }\n}\nprint(clamp(150, 0, 100))"
+  },
+  {
+    "id": "07-sandbox",
+    "title": "7. Deny-by-Default Sandbox",
+    "body": "Side effects are blocked until granted explicitly. Denied calls return `Err(\"Permission denied: ...\")` instead of crashing the VM.",
+    "snippet": "import \"std/fs\"\nmatch read_file(\"/etc/passwd\") {\n  Ok(data) => print(data)\n  Err(msg) => print(msg)\n}"
+  },
+  {
+    "id": "08-testing",
+    "title": "8. Built-In Assertions & Testing",
+    "body": "Use `std/test` inside top-level `test \"name\" { ... }` blocks (run locally via `flow test main.fl`).",
+    "snippet": "import \"std/test\"\nassert_eq(2 + 2, 4, \"arithmetic\")\nassert(approx_eq(0.1 + 0.2, 0.3, 0.0001), \"float tol\")\nprint(\"all assertions passed\")"
+  }
+],
+  "python_diff": [
+  { "topic": "Statements", "python": "newline (or `;`)", "flow": "newline only (no semicolons)" },
+  { "topic": "Null / Missing", "python": "None (runtime AttributeError)", "flow": "enum Option<T> { Some(T), None }" },
+  { "topic": "Errors", "python": "try / except Exception", "flow": "Result<T, E> with ? or exhaustive match" },
+  { "topic": "Numeric coercion", "python": "1 + 0.5 -> 1.5 (implicit)", "flow": "Strict: Int and Float never mix (T002)" },
+  { "topic": "Lambdas", "python": "lambda x: x + 1", "flow": "|x| => x + 1 (type-inferred)" },
+  { "topic": "Pipelines", "python": "reduce(..., map(..., filter(...)))", "flow": "xs |> filter(...) |> map(...) |> reduce(...)" },
+  { "topic": "Pre/Postconditions", "python": "runtime assert only", "flow": "require / ensure (statically proven & elided when possible)" },
+  { "topic": "File / Net access", "python": "allowed by default", "flow": "deny-by-default; returns Err(\"Permission denied: ...\")" }
+]
+}
