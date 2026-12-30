@@ -2,7 +2,7 @@
   "name": "flow-lang",
   "displayName": "Flow Language",
   "description": "Syntax highlighting, live type/contract diagnostics, hover proofs, go-to-definition, outline, Quick Fix, and formatting for Flow (.fl)",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "publisher": "prism-universe",
   "license": "Apache-2.0",
   "engines": {

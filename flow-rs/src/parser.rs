@@ -425,7 +425,7 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, FlowError> {
-        const MAX_NESTING_DEPTH: usize = 64;
+        const MAX_NESTING_DEPTH: usize = 32;
         if self.nesting_depth >= MAX_NESTING_DEPTH {
             let sp = self.peek(0).span.clone();
             return Err(FlowError::new(

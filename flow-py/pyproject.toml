@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "flow-lang"
-version = "1.0.0"
+version = "1.0.1"
 description = "Sandboxed, contract-verified Flow scripting runtime for Python and AI agents"
 readme = "README.md"
 license = { text = "Apache-2.0" }
