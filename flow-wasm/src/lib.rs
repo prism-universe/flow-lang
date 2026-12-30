@@ -3,6 +3,8 @@
 
 use std::sync::Mutex;
 
+use flow::ast::TopItem;
+use flow::bytecode::disassemble;
 use flow::capabilities::{collect_capability_details, CapabilityPolicy};
 use flow::checker::TypeChecker;
 use flow::compiler::BytecodeCompiler;
@@ -185,4 +187,137 @@ pub extern "C" fn flow_fmt(ptr: *const u8, len: usize) {
         Ok(formatted) => store_json(format!("{{\"ok\":true,\"formatted\":{}}}", json_escape(&formatted))),
         Err(e) => store_json(err_json(&e, None)),
     }
+}
+
+/// Disassembles compiled bytecode for the Flow source.
+#[no_mangle]
+pub extern "C" fn flow_dis(ptr: *const u8, len: usize) {
+    let src = read_utf8(ptr, len);
+    let prog = match load_program(&src, "playground.fl") {
+        Ok(p) => p,
+        Err(e) => {
+            store_json(err_json(&e, None));
+            return;
+        }
+    };
+    let mut checker = TypeChecker::new();
+    if let Err(e) = checker.check(&prog) {
+        store_json(err_json(&e, None));
+        return;
+    }
+    let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields).compile(&prog);
+    let text = disassemble(&module.main_code, 0);
+    store_json(format!("{{\"ok\":true,\"disassembly\":{}}}", json_escape(&text)));
+}
+
+/// Exports full static schema (types, enums, functions, externs, tests, std modules, caps, proofs).
+#[no_mangle]
+pub extern "C" fn flow_inspect(ptr: *const u8, len: usize) {
+    let src = read_utf8(ptr, len);
+    let prog = match load_program(&src, "playground.fl") {
+        Ok(p) => p,
+        Err(e) => {
+            store_json(err_json(&e, None));
+            return;
+        }
+    };
+    let mut checker = TypeChecker::new();
+    if let Err(e) = checker.check(&prog) {
+        store_json(err_json(&e, None));
+        return;
+    }
+    let (caps, ffi) = collect_capability_details(&prog);
+    let mut std_mods = checker.imported_std_modules.clone();
+    std_mods.sort();
+    std_mods.dedup();
+
+    let mut types_json = Vec::new();
+    let mut enums_json = Vec::new();
+    let mut fns_json = Vec::new();
+    let mut externs_json = Vec::new();
+    let mut tests_json = Vec::new();
+
+    for item in &prog.items {
+        match item {
+            TopItem::Type(td) => {
+                let mut fnames: Vec<&String> = checker.record_fields[&td.name].keys().collect();
+                fnames.sort();
+                let fs: Vec<String> = fnames
+                    .iter()
+                    .map(|k| format!("{}:{}", json_escape(k), json_escape(&checker.record_fields[&td.name][*k].to_string())))
+                    .collect();
+                types_json.push(format!("{{\"name\":{},\"fields\":{{{}}}}}", json_escape(&td.name), fs.join(",")));
+            }
+            TopItem::Enum(ed) => {
+                let tps = json_str_array(&ed.type_params);
+                let vs: Vec<String> = ed
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        let pt = checker.enum_defs[&ed.name].variant_map[&v.name]
+                            .payload_type
+                            .as_ref()
+                            .map(|t| json_escape(&t.to_string()))
+                            .unwrap_or_else(|| "null".to_string());
+                        format!("{{\"name\":{},\"payload\":{}}}", json_escape(&v.name), pt)
+                    })
+                    .collect();
+                enums_json.push(format!(
+                    "{{\"name\":{},\"type_params\":{},\"variants\":[{}]}}",
+                    json_escape(&ed.name),
+                    tps,
+                    vs.join(",")
+                ));
+            }
+            TopItem::Fn(f) => {
+                let (ptypes, ret) = &checker.fn_sigs[&f.name];
+                let ps: Vec<String> = f
+                    .params
+                    .iter()
+                    .zip(ptypes.iter())
+                    .map(|(p, t)| format!("{{\"name\":{},\"type\":{}}}", json_escape(&p.name), json_escape(&t.to_string())))
+                    .collect();
+                let cs: Vec<String> = f.contracts.iter().map(|c| c.kind.clone()).collect();
+                fns_json.push(format!(
+                    "{{\"name\":{},\"params\":[{}],\"return_type\":{},\"contracts\":{}}}",
+                    json_escape(&f.name),
+                    ps.join(","),
+                    json_escape(&ret.to_string()),
+                    json_str_array(&cs)
+                ));
+            }
+            TopItem::ExternFn(ext) => {
+                let (ptypes, ret) = &checker.fn_sigs[&ext.name];
+                let ps: Vec<String> = ext
+                    .params
+                    .iter()
+                    .zip(ptypes.iter())
+                    .map(|(p, t)| format!("{{\"name\":{},\"type\":{}}}", json_escape(&p.name), json_escape(&t.to_string())))
+                    .collect();
+                let bind = ext.binding.as_deref().map(json_escape).unwrap_or_else(|| "null".to_string());
+                externs_json.push(format!(
+                    "{{\"name\":{},\"binding\":{},\"params\":[{}],\"return_type\":{}}}",
+                    json_escape(&ext.name),
+                    bind,
+                    ps.join(","),
+                    json_escape(&ret.to_string())
+                ));
+            }
+            TopItem::Test(t) => tests_json.push(t.name.clone()),
+            _ => {}
+        }
+    }
+
+    store_json(format!(
+        "{{\"ok\":true,\"types\":[{}],\"enums\":[{}],\"functions\":[{}],\"externs\":[{}],\"tests\":{},\"std_modules\":{},\"required_capabilities\":{},\"required_ffi\":{},\"contract_proofs\":{}}}",
+        types_json.join(","),
+        enums_json.join(","),
+        fns_json.join(","),
+        externs_json.join(","),
+        json_str_array(&tests_json),
+        json_str_array(&std_mods),
+        json_str_array(&caps),
+        json_str_array(&ffi),
+        proofs_json(&checker)
+    ));
 }
