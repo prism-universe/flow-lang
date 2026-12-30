@@ -1,0 +1,17 @@
+[package]
+name = "flow-wasm"
+version = "1.0.1"
+edition = "2021"
+license = "Apache-2.0"
+description = "Zero-dependency WebAssembly build of Flow for the browser playground"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+flow = { path = "../flow-rs" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

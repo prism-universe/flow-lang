@@ -12,6 +12,8 @@
 
 **A zero-dependency Rust scripting & orchestration language with compile-time contracts, generic ADTs, deny-by-default permissions, and a built-in LSP — in one `~2 MB` binary.**
 
+**[Try the Browser Playground (`592 KB` WASM, zero install)](https://prism-universe.github.io/flow-lang/)**
+
 </div>
 
 ---
@@ -161,6 +163,7 @@ res = flow_lang.run(
 | [`flow-rs/src/stdlib_pure.rs`](flow-rs/src/stdlib_pure.rs) | Base64, bytes, path, URL, template, JSON log, Hinnant ISO-8601, OS-entropy UUID |
 | [`flow-rs/src/stdlib_ext.rs`](flow-rs/src/stdlib_ext.rs) | Feature-gated `regex`, `http`, `sqlite`, `wasm` (i64 + string ABI), `ai` |
 | [`flow-py/`](flow-py/) | PyO3 Python bindings (`flow_lang`) with strict `bool`-vs-`int` boundary checks |
+| [`flow-wasm/`](flow-wasm/) + [`playground/`](playground/) | Zero-dep `592 KB` WebAssembly build + static browser playground |
 | [`flow-rs/editors/vscode/`](flow-rs/editors/vscode/) | VS Code extension wired to `flow lsp` |
 | [`flow-rs/scripts/diff_oracle.py`](flow-rs/scripts/diff_oracle.py) | Differential parity harness vs frozen Python v0.5 oracle (`11/11` matched) |
 | [`flow-rs/tests/audit_regressions.rs`](flow-rs/tests/audit_regressions.rs) | Security & soundness regressions (`ATTACH`, `range` OOM/fuel, `RelEnv` shadowing, overflow, `P008`) |

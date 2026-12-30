@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flow Playground — Zero-Install WebAssembly Sandbox</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #11182c;
+      --panel-2: #0f1526;
+      --border: #1e293b;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --err: #fb7185;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-right: auto;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .brand strong { font-size: 18px; letter-spacing: -0.02em; }
+    .badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      background: var(--panel-2);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
+    .badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, 0.35); background: rgba(251, 191, 36, 0.08); }
+    .badge.err { color: var(--err); border-color: rgba(251, 113, 133, 0.35); background: rgba(251, 113, 133, 0.08); }
+    select, button {
+      font: inherit;
+      font-size: 13px;
+      padding: 7px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      cursor: pointer;
+    }
+    button:hover, select:hover { border-color: var(--accent); }
+    button.primary {
+      background: linear-gradient(90deg, #0284c7, #059669);
+      border-color: transparent;
+      font-weight: 600;
+      color: #fff;
+    }
+    button.primary:disabled { opacity: 0.5; cursor: wait; }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+      min-height: 0;
+    }
+    @media (max-width: 820px) {
+      main { grid-template-columns: 1fr; grid-template-rows: 50vh 1fr; }
+    }
+    .pane {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      border-right: 1px solid var(--border);
+    }
+    .pane:last-child { border-right: none; }
+    .pane-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel-2);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .tabs { display: flex; gap: 6px; margin-right: auto; }
+    .tab {
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .tab.active {
+      color: var(--text);
+      background: var(--panel);
+      border-color: var(--border);
+    }
+    textarea#editor {
+      flex: 1;
+      width: 100%;
+      resize: none;
+      border: none;
+      outline: none;
+      padding: 16px;
+      background: var(--bg);
+      color: #f1f5f9;
+      font-family: var(--mono);
+      font-size: 14px;
+      line-height: 1.55;
+      tab-size: 2;
+    }
+    .output {
+      flex: 1;
+      overflow: auto;
+      padding: 16px;
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .section { margin-bottom: 18px; }
+    .section h3 {
+      margin: 0 0 8px 0;
+      font-family: var(--sans);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      margin-bottom: 6px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .err-box {
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(251, 113, 133, 0.4);
+      background: rgba(251, 113, 133, 0.08);
+      color: #fecdd3;
+    }
+    .fix-btn {
+      margin-top: 10px;
+      border-color: rgba(52, 211, 153, 0.5);
+      color: var(--ok);
+    }
+    footer {
+      display: flex;
+      justify-content: space-between;
+      padding: 8px 18px;
+      border-top: 1px solid var(--border);
+      background: var(--panel);
+      font-size: 12px;
+      color: var(--muted);
+    }
+    footer a { color: var(--accent); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="https://github.com/prism-universe/flow-lang" target="_blank" rel="noopener">
+      <svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="4" y="4" width="5" height="24" rx="2.5" fill="#38bdf8"/>
+        <path d="M13 6 L27 16 L13 26" fill="none" stroke="#34d399" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <strong>Flow Playground</strong>
+      <span class="badge" id="statusBadge">Loading WASM…</span>
+    </a>
+    <select id="examples" aria-label="Load example"></select>
+    <button id="fmtBtn" disabled>Format</button>
+    <button id="verifyBtn" disabled>Verify</button>
+    <button id="runBtn" class="primary" disabled>Run ▸</button>
+  </header>
+
+  <main>
+    <section class="pane">
+      <div class="pane-bar">
+        <span>playground.fl</span>
+        <span style="margin-left:auto">Ctrl+Enter to run · Tab inserts 2 spaces</span>
+      </div>
+      <textarea id="editor" spellcheck="false"></textarea>
+    </section>
+
+    <section class="pane">
+      <div class="pane-bar">
+        <div class="tabs">
+          <button class="tab active" data-tab="out">Output</button>
+          <button class="tab" data-tab="proofs">Contracts &amp; Caps</button>
+          <button class="tab" data-tab="json">JSON</button>
+        </div>
+        <span id="timingBadge" class="badge">deny-by-default</span>
+      </div>
+      <div id="output" class="output"></div>
+    </section>
+  </main>
+
+  <footer>
+    <span>Executed locally in your browser via WebAssembly (0 network calls, deny-by-default sandbox, 200k fuel limit).</span>
+    <span><a href="https://github.com/prism-universe/flow-lang/blob/main/docs/SPEC_v1.0.md" target="_blank" rel="noopener">SPEC v1.0</a> · <a href="https://github.com/prism-universe/flow-lang" target="_blank" rel="noopener">GitHub</a></span>
+  </footer>
+
+  <script>
+    const EXAMPLES = [
+      {
+        name: "1. Relational Contract Proof (clamp)",
+        code: `fn clamp(v: Int, lo: Int, hi: Int) -> Int
+  require lo <= hi
+  ensure result >= lo && result <= hi
+{
+  if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+print("clamp(150, 0, 100) = " + str(clamp(150, 0, 100)))
+print("clamp(-25, 0, 100) = " + str(clamp(-25, 0, 100)))
+print("clamp(42, 0, 100)  = " + str(clamp(42, 0, 100)))
+`
+      },
+      {
+        name: "2. Generic ADTs & Exhaustive match",
+        code: `enum Option<T> {
+  Some(T)
+  None
+}
+
+fn unwrap_or(opt: Option<Int>, fallback: Int) -> Int {
+  match opt {
+    Some(v) => v
+    None => fallback
+  }
+}
+
+print(str(unwrap_or(Some(42), 0)))
+print(str(unwrap_or(None, 7)))
+`
+      },
+      {
+        name: "3. Deny-by-Default Sandbox",
+        code: `import "std/fs"
+
+let result = match read_file("secret.txt") {
+  Ok(text) => text
+  Err(msg) => msg
+}
+print(result)
+`
+      },
+      {
+        name: "4. Pipelines & Lambdas",
+        code: `let nums = range(1, 21)
+let evens = nums |> filter(|n| => n % 2 == 0)
+let doubled = evens |> map(|n| => n * 2)
+let total = doubled |> reduce(0, |acc, n| => acc + n)
+
+print("evens: " + str(evens))
+print("sum of doubled evens: " + str(total))
+`
+      },
+      {
+        name: "5. Error Patch / Auto-Fix Demo (T007)",
+        code: `// Flow uses () for the Unit value — click "Apply Fix" after running!
+let nothing = Unit
+print(str(nothing))
+`
+      },
+      {
+        name: "6. Fuel Limit Protection (R007)",
+        code: `// Infinite recursion stops cleanly when the step budget runs out
+fn spin(n: Int) -> Int {
+  spin(n + 1)
+}
+spin(0)
+`
+      }
+    ];
+
+    let wasm = null;
+    let lastRes = null;
+    let activeTab = "out";
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    const editor = document.getElementById("editor");
+    const output = document.getElementById("output");
+    const statusBadge = document.getElementById("statusBadge");
+    const timingBadge = document.getElementById("timingBadge");
+    const examplesSel = document.getElementById("examples");
+    const runBtn = document.getElementById("runBtn");
+    const verifyBtn = document.getElementById("verifyBtn");
+    const fmtBtn = document.getElementById("fmtBtn");
+
+    for (let i = 0; i < EXAMPLES.length; i++) {
+      const opt = document.createElement("option");
+      opt.value = i;
+      opt.textContent = EXAMPLES[i].name;
+      examplesSel.appendChild(opt);
+    }
+    editor.value = EXAMPLES[0].code;
+
+    examplesSel.addEventListener("change", () => {
+      editor.value = EXAMPLES[examplesSel.value].code;
+      if (wasm) doRun();
+    });
+
+    editor.addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        e.preventDefault();
+        if (wasm) doRun();
+      } else if (e.key === "Tab") {
+        e.preventDefault();
+        const s = editor.selectionStart;
+        editor.value = editor.value.slice(0, s) + "  " + editor.value.slice(editor.selectionEnd);
+        editor.selectionStart = editor.selectionEnd = s + 2;
+      }
+    });
+
+    document.querySelectorAll(".tab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        activeTab = btn.dataset.tab;
+        render();
+      });
+    });
+
+    function callWasm(fn, code) {
+      const bytes = encoder.encode(code);
+      const ptr = wasm.flow_alloc(bytes.length);
+      new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+      try {
+        fn(ptr, bytes.length);
+      } finally {
+        wasm.flow_dealloc(ptr, bytes.length);
+      }
+      const rPtr = wasm.flow_result_ptr();
+      const rLen = wasm.flow_result_len();
+      const text = decoder.decode(new Uint8Array(wasm.memory.buffer, rPtr, rLen));
+      return JSON.parse(text);
+    }
+
+    function applyPatch(code, err) {
+      if (!err || !err.span || err.replacement == null) return null;
+      const lines = code.split("\n");
+      const lineColToIdx = (l1, c1) => {
+        let idx = 0;
+        for (let i = 0; i < l1 - 1 && i < lines.length; i++) idx += lines[i].length + 1;
+        return idx + Math.max(0, c1 - 1);
+      };
+      const start = lineColToIdx(err.span.line, err.span.col);
+      const end = lineColToIdx(err.span.end_line, Math.max(err.span.end_col, err.span.col));
+      return code.slice(0, start) + err.replacement + code.slice(end);
+    }
+
+    function render() {
+      output.innerHTML = "";
+      if (!lastRes) return;
+      if (activeTab === "json") {
+        output.textContent = JSON.stringify(lastRes, null, 2);
+        return;
+      }
+      if (activeTab === "proofs") {
+        const sec1 = document.createElement("div");
+        sec1.className = "section";
+        sec1.innerHTML = "<h3>Contract Proofs</h3>";
+        const proofs = (lastRes.contracts && lastRes.contracts.proofs) || [];
+        if (proofs.length === 0) {
+          sec1.innerHTML += `<div class="row"><span>No contracts declared</span><span class="badge">—</span></div>`;
+        } else {
+          for (const p of proofs) {
+            const cls = p.status === "proven" ? "ok" : p.status === "runtime" ? "warn" : "err";
+            sec1.innerHTML += `<div class="row"><span>${escapeHtml(p.fn)} · ${escapeHtml(p.kind)}</span><span class="badge ${cls}">${escapeHtml(p.status)}</span></div>`;
+          }
+        }
+        const sec2 = document.createElement("div");
+        sec2.className = "section";
+        sec2.innerHTML = "<h3>Required Capabilities</h3>";
+        const caps = lastRes.required_capabilities || [];
+        if (caps.length === 0) {
+          sec2.innerHTML += `<div class="row"><span>Pure computation (none requested)</span><span class="badge ok">safe</span></div>`;
+        } else {
+          for (const c of caps) {
+            sec2.innerHTML += `<div class="row"><span>${escapeHtml(c)}</span><span class="badge warn">denied in browser</span></div>`;
+          }
+        }
+        output.appendChild(sec1);
+        output.appendChild(sec2);
+        return;
+      }
+      // Output tab
+      if (lastRes.ok) {
+        const text = (lastRes.stdout || "") + (lastRes.value && lastRes.value !== "()" ? `\n=> ${lastRes.value}` : "");
+        output.textContent = text.trim() || "(ok — no output)";
+      } else {
+        const box = document.createElement("div");
+        box.className = "err-box";
+        const e = lastRes.error;
+        const loc = e.span ? `${e.span.file}:${e.span.line}:${e.span.col} ` : "";
+        let msg = `${loc}[${e.code}] ${e.kind}: ${e.message}`;
+        if (e.hint) msg += `\nhint: ${e.hint}`;
+        box.textContent = msg;
+        if (e.replacement != null) {
+          const fix = document.createElement("button");
+          fix.className = "fix-btn";
+          fix.textContent = `Apply Fix: replace with "${e.replacement}"`;
+          fix.onclick = () => {
+            const patched = applyPatch(editor.value, e);
+            if (patched !== null) {
+              editor.value = patched;
+              doRun();
+            }
+          };
+          box.appendChild(document.createElement("br"));
+          box.appendChild(fix);
+        }
+        if (lastRes.stdout) {
+          const pre = document.createElement("div");
+          pre.style.marginBottom = "10px";
+          pre.textContent = lastRes.stdout;
+          output.appendChild(pre);
+        }
+        output.appendChild(box);
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function doRun() {
+      const t0 = performance.now();
+      lastRes = callWasm((p, l) => wasm.flow_run(p, l, 200000, Date.now()), editor.value);
+      const ms = (performance.now() - t0).toFixed(2);
+      timingBadge.textContent = `${ms} ms · deny-by-default`;
+      render();
+    }
+
+    function doVerify() {
+      const t0 = performance.now();
+      lastRes = callWasm((p, l) => wasm.flow_verify(p, l), editor.value);
+      const ms = (performance.now() - t0).toFixed(2);
+      timingBadge.textContent = `verified in ${ms} ms`;
+      document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === "proofs"));
+      activeTab = "proofs";
+      render();
+    }
+
+    function doFmt() {
+      const res = callWasm((p, l) => wasm.flow_fmt(p, l), editor.value);
+      if (res.ok) {
+        editor.value = res.formatted;
+        timingBadge.textContent = "formatted";
+      } else {
+        lastRes = res;
+        activeTab = "out";
+        render();
+      }
+    }
+
+    runBtn.onclick = doRun;
+    verifyBtn.onclick = doVerify;
+    fmtBtn.onclick = doFmt;
+
+    async function init() {
+      try {
+        let mod;
+        if (WebAssembly.instantiateStreaming) {
+          try {
+            mod = await WebAssembly.instantiateStreaming(fetch("./flow_wasm.wasm"), {});
+          } catch (_) {
+            const bytes = await (await fetch("./flow_wasm.wasm")).arrayBuffer();
+            mod = await WebAssembly.instantiate(bytes, {});
+          }
+        } else {
+          const bytes = await (await fetch("./flow_wasm.wasm")).arrayBuffer();
+          mod = await WebAssembly.instantiate(bytes, {});
+        }
+        wasm = mod.instance.exports;
+        statusBadge.textContent = "WASM Ready";
+        statusBadge.classList.add("ok");
+        runBtn.disabled = false;
+        verifyBtn.disabled = false;
+        fmtBtn.disabled = false;
+        doRun();
+      } catch (err) {
+        statusBadge.textContent = "WASM load failed";
+        statusBadge.classList.add("err");
+        output.textContent = "Could not load ./flow_wasm.wasm — serve this directory over HTTP.\n" + err;
+      }
+    }
+    init();
+  </script>
+</body>
+</html>

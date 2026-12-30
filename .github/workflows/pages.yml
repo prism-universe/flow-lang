@@ -1,0 +1,41 @@
+name: Deploy Flow Playground (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "flow-rs/**"
+      - "flow-wasm/**"
+      - "playground/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Build zero-dependency flow_wasm.wasm
+        run: |
+          cargo build --release --target wasm32-unknown-unknown --manifest-path flow-wasm/Cargo.toml
+          cp flow-wasm/target/wasm32-unknown-unknown/release/flow_wasm.wasm playground/flow_wasm.wasm
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: playground
+      - id: deployment
+        uses: actions/deploy-pages@v4

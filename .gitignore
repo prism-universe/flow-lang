@@ -2,6 +2,8 @@
 flow-rs/target/
 flow-py/target/
 flow-py/dist/
+flow-wasm/target/
+playground/flow_wasm.wasm
 *.whl
 
 # Python cache
