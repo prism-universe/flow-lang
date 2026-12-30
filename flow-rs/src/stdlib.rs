@@ -29,7 +29,11 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool",
     "abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round",
     "sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all",
-    "sha256", "unix_time_ms", "csv_parse", "env_get", "http_get", "http_post",
+    "sha256", "unix_time_ms", "csv_parse", "env_get",
+    "http_get", "http_post", "http_request",
+    "regex_match", "regex_find", "regex_find_all", "regex_replace",
+    "db_exec", "db_query",
+    "wasm_call_i64",
     "map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge",
 ];
 
@@ -45,14 +49,19 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/time" => Some(&["unix_time_ms"]),
         "std/csv" => Some(&["csv_parse"]),
         "std/env" => Some(&["env_get"]),
-        "std/http" => Some(&["http_get", "http_post"]),
+        "std/http" => Some(&["http_get", "http_post", "http_request"]),
+        "std/regex" => Some(&["regex_match", "regex_find", "regex_find_all", "regex_replace"]),
+        "std/sqlite" => Some(&["db_exec", "db_query"]),
+        "std/wasm" => Some(&["wasm_call_i64"]),
         _ => None,
     }
 }
 
 pub fn std_module_for_builtin(name: &str) -> Option<&'static str> {
     let mods = [
-        "std/fs", "std/json", "std/str", "std/math", "std/list", "std/map", "std/hash", "std/time", "std/csv", "std/env", "std/http",
+        "std/fs", "std/json", "std/str", "std/math", "std/list", "std/map",
+        "std/hash", "std/time", "std/csv", "std/env", "std/http",
+        "std/regex", "std/sqlite", "std/wasm",
     ];
     for m in mods {
         if let Some(ns) = std_module_names(m) {
@@ -143,6 +152,17 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "env_get" => s(vec![Str], res(Str, Str), vec![]),
         "http_get" => s(vec![Str], res(Str, Str), vec![]),
         "http_post" => s(vec![Str, Str, Str], res(Str, Str), vec![]),
+        "http_request" => s(vec![Str, Str, Str, Str], res(Str, Str), vec![]),
+        // std/regex (--features regex)
+        "regex_match" => s(vec![Str, Str], res(Bool, Str), vec![]),
+        "regex_find" => s(vec![Str, Str], res(Str, Str), vec![]),
+        "regex_find_all" => s(vec![Str, Str], res(lst(Str), Str), vec![]),
+        "regex_replace" => s(vec![Str, Str, Str], res(Str, Str), vec![]),
+        // std/sqlite (--features sqlite)
+        "db_exec" => s(vec![Str, Str], res(Int, Str), vec![]),
+        "db_query" => s(vec![Str, Str], res(lst(lst(Str)), Str), vec![]),
+        // std/wasm (--features wasm)
+        "wasm_call_i64" => s(vec![Str, Str, lst(Int)], res(Int, Str), vec![]),
         _ => return None,
     })
 }
@@ -449,12 +469,45 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
                 Err(_) => Ok(vm.make_err(format!("Environment variable not set: {:?}", k))),
             }
         }
-        "http_get" | "http_post" => {
+        "http_get" => {
             let Value::Str(url) = &args[0] else { unreachable!() };
-            if let Some(msg) = vm.policy.check_net(url) {
-                return Ok(vm.make_err(msg));
-            }
-            Ok(vm.make_err("HTTP client not bundled in pure-std build; use host bridge or future TLS feature"))
+            Ok(crate::stdlib_ext::http_get(vm, url))
+        }
+        "http_post" => {
+            let (Value::Str(url), Value::Str(body), Value::Str(ct)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::http_post(vm, url, body, ct))
+        }
+        "http_request" => {
+            let (Value::Str(method), Value::Str(url), Value::Str(body), Value::Str(ct)) = (&args[0], &args[1], &args[2], &args[3]) else { unreachable!() };
+            Ok(crate::stdlib_ext::http_request(vm, method, url, body, ct))
+        }
+        "regex_match" => {
+            let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_ext::regex_match(vm, pat, text))
+        }
+        "regex_find" => {
+            let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_ext::regex_find(vm, pat, text))
+        }
+        "regex_find_all" => {
+            let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_ext::regex_find_all(vm, pat, text))
+        }
+        "regex_replace" => {
+            let (Value::Str(pat), Value::Str(text), Value::Str(repl)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::regex_replace(vm, pat, text, repl))
+        }
+        "db_exec" => {
+            let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_ext::db_exec(vm, path, sql))
+        }
+        "db_query" => {
+            let (Value::Str(path), Value::Str(sql)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_ext::db_query(vm, path, sql))
+        }
+        "wasm_call_i64" => {
+            let (Value::Str(path), Value::Str(func), Value::List(xs)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::wasm_call_i64(vm, path, func, xs))
         }
         "json_valid" => {
             let Value::Str(s) = &args[0] else { unreachable!() };

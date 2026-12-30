@@ -16,6 +16,7 @@ mod lsp;
 mod parser;
 mod pkg;
 mod stdlib;
+mod stdlib_ext;
 mod token;
 mod types;
 mod vm;
@@ -55,6 +56,17 @@ struct CliArgs {
     allow_net: Vec<String>,
     allow_env: Vec<String>,
     allow_ffi: Vec<String>,
+    allow_db: Vec<String>,
+    allow_wasm: Vec<String>,
+}
+
+fn format_version() -> String {
+    let feats = crate::stdlib_ext::enabled_features();
+    if feats.is_empty() {
+        format!("flow {}", env!("CARGO_PKG_VERSION"))
+    } else {
+        format!("flow {} (features: {})", env!("CARGO_PKG_VERSION"), feats.join(","))
+    }
 }
 
 fn parse_args() -> Result<CliArgs, String> {
@@ -63,7 +75,7 @@ fn parse_args() -> Result<CliArgs, String> {
         return Err("Usage: flow <run|check|inspect|dis|fmt|init|test|repl|lsp|add|--version> [file.fl] [flags]".to_string());
     }
     if matches!(raw[0].as_str(), "--version" | "-V" | "version") {
-        println!("flow {}", env!("CARGO_PKG_VERSION"));
+        println!("{}", format_version());
         std::process::exit(0);
     }
     if matches!(raw[0].as_str(), "--help" | "-h" | "help") {
@@ -87,6 +99,8 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut allow_net = Vec::new();
     let mut allow_env = Vec::new();
     let mut allow_ffi = Vec::new();
+    let mut allow_db = Vec::new();
+    let mut allow_wasm = Vec::new();
 
     for arg in &raw[1..] {
         if arg == "--json" {
@@ -111,6 +125,10 @@ fn parse_args() -> Result<CliArgs, String> {
             allow_env.push(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--allow-ffi=") {
             allow_ffi.push(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--allow-db=") {
+            allow_db.push(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--allow-wasm=") {
+            allow_wasm.push(v.to_string());
         } else if arg.starts_with("--") {
             return Err(format!("Unknown flag: {}", arg));
         } else if file.is_none() {
@@ -138,6 +156,8 @@ fn parse_args() -> Result<CliArgs, String> {
         allow_net,
         allow_env,
         allow_ffi,
+        allow_db,
+        allow_wasm,
     })
 }
 
@@ -157,6 +177,8 @@ fn build_policy_and_steps(args: &CliArgs, script_path: &str) -> (CapabilityPolic
         || !args.allow_net.is_empty()
         || !args.allow_env.is_empty()
         || !args.allow_ffi.is_empty()
+        || !args.allow_db.is_empty()
+        || !args.allow_wasm.is_empty()
         || args.no_fs;
     if !has_cli_caps {
         if let Some(cfg) = load_flow_toml(script_path) {
@@ -174,7 +196,9 @@ fn build_policy_and_steps(args: &CliArgs, script_path: &str) -> (CapabilityPolic
         args.allow_net.clone(),
         args.allow_env.clone(),
         args.allow_ffi.clone(),
-    );
+    )
+    .with_db_dirs(args.allow_db.clone())
+    .with_wasm_dirs(args.allow_wasm.clone());
     (policy, args.max_steps)
 }
 
@@ -281,14 +305,16 @@ fn build_inspect_json(program: &Program, checker: &TypeChecker) -> String {
         })
         .collect();
 
+    let enabled_feats = crate::stdlib_ext::enabled_features();
     format!(
-        "{{\"ok\":true,\"types\":[{}],\"enums\":[{}],\"functions\":[{}],\"externs\":[{}],\"tests\":{},\"std_modules\":{},\"required_capabilities\":{},\"required_ffi\":{},\"contract_proofs\":[{}]}}",
+        "{{\"ok\":true,\"types\":[{}],\"enums\":[{}],\"functions\":[{}],\"externs\":[{}],\"tests\":{},\"std_modules\":{},\"enabled_features\":{},\"required_capabilities\":{},\"required_ffi\":{},\"contract_proofs\":[{}]}}",
         types_json.join(","),
         enums_json.join(","),
         fns_json.join(","),
         externs_json.join(","),
         json_str_array(&tests_json),
         json_str_array(&std_mods),
+        json_str_array(&enabled_feats),
         json_str_array(&caps),
         json_str_array(&ffi),
         proofs_json.join(",")

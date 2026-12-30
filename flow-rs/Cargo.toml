@@ -8,3 +8,17 @@ description = "Flow v0.5 — statically typed, contract-verified, sandboxed ADT 
 [[bin]]
 name = "flow"
 path = "src/main.rs"
+
+[features]
+default = []
+regex = ["dep:regex"]
+http = ["dep:ureq"]
+sqlite = ["dep:rusqlite"]
+wasm = ["dep:wasmi"]
+full = ["regex", "http", "sqlite", "wasm"]
+
+[dependencies]
+regex = { version = "1", optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled"], optional = true }
+wasmi = { version = "2", optional = true }

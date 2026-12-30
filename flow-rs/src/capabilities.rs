@@ -85,11 +85,15 @@ pub struct CapabilityPolicy {
     pub net_allowed: bool,
     pub env_allowed: bool,
     pub ffi_allowed: bool,
+    pub db_allowed: bool,
+    pub wasm_allowed: bool,
     read_dirs: Vec<PathBuf>,
     write_dirs: Vec<PathBuf>,
     pub net_hosts: Vec<String>,
     pub env_keys: Vec<String>,
     pub ffi_targets: Vec<String>,
+    db_dirs: Vec<PathBuf>,
+    wasm_dirs: Vec<PathBuf>,
 }
 
 #[allow(dead_code)]
@@ -101,11 +105,15 @@ impl CapabilityPolicy {
             net_allowed: true,
             env_allowed: true,
             ffi_allowed: true,
+            db_allowed: true,
+            wasm_allowed: true,
             read_dirs: Vec::new(),
             write_dirs: Vec::new(),
             net_hosts: Vec::new(),
             env_keys: Vec::new(),
             ffi_targets: Vec::new(),
+            db_dirs: Vec::new(),
+            wasm_dirs: Vec::new(),
         }
     }
 
@@ -116,11 +124,15 @@ impl CapabilityPolicy {
             net_allowed: false,
             env_allowed: false,
             ffi_allowed: false,
+            db_allowed: false,
+            wasm_allowed: false,
             read_dirs: Vec::new(),
             write_dirs: Vec::new(),
             net_hosts: Vec::new(),
             env_keys: Vec::new(),
             ffi_targets: Vec::new(),
+            db_dirs: Vec::new(),
+            wasm_dirs: Vec::new(),
         }
     }
 
@@ -142,12 +154,44 @@ impl CapabilityPolicy {
             net_allowed,
             env_allowed,
             ffi_allowed,
+            db_allowed: false,
+            wasm_allowed: false,
             read_dirs: read_dirs.iter().map(|d| canonicalize_dir_or_path(d)).collect(),
             write_dirs: write_dirs.iter().map(|d| canonicalize_dir_or_path(d)).collect(),
             net_hosts,
             env_keys,
             ffi_targets,
+            db_dirs: Vec::new(),
+            wasm_dirs: Vec::new(),
         }
+    }
+
+    pub fn with_db_dirs(mut self, dirs: Vec<String>) -> Self {
+        self.db_allowed = !dirs.is_empty();
+        if dirs.iter().any(|d| d == "*") {
+            self.db_dirs.clear();
+        } else {
+            self.db_dirs = dirs
+                .iter()
+                .filter(|d| d.as_str() != ":memory:")
+                .map(|d| canonicalize_dir_or_path(d))
+                .collect();
+            // Keep marker when only ":memory:" is allowed so arbitrary file paths stay blocked.
+            if self.db_dirs.is_empty() && dirs.iter().any(|d| d == ":memory:") {
+                self.db_dirs.push(PathBuf::from(":memory:"));
+            }
+        }
+        self
+    }
+
+    pub fn with_wasm_dirs(mut self, dirs: Vec<String>) -> Self {
+        self.wasm_allowed = !dirs.is_empty();
+        if dirs.iter().any(|d| d == "*") {
+            self.wasm_dirs.clear();
+        } else {
+            self.wasm_dirs = dirs.iter().map(|d| canonicalize_dir_or_path(d)).collect();
+        }
+        self
     }
 
     pub fn check_read(&self, path: &str) -> Option<String> {
@@ -208,14 +252,45 @@ impl CapabilityPolicy {
         }
         None
     }
+
+    pub fn check_db(&self, path: &str) -> Option<String> {
+        if !self.db_allowed {
+            return Some(format!("Permission denied: db.sqlite is disabled for {:?}", path));
+        }
+        if path == ":memory:" {
+            return None;
+        }
+        if !self.db_dirs.is_empty() {
+            let real = canonicalize_dir_or_path(path);
+            if !self.db_dirs.iter().any(|d| d.as_os_str() != ":memory:" && is_within(&real, d)) {
+                return Some(format!("Permission denied: db.sqlite not allowed for {:?}", path));
+            }
+        }
+        None
+    }
+
+    pub fn check_wasm(&self, path: &str) -> Option<String> {
+        if !self.wasm_allowed {
+            return Some(format!("Permission denied: wasm.exec is disabled for {:?}", path));
+        }
+        if !self.wasm_dirs.is_empty() {
+            let real = canonicalize_dir_or_path(path);
+            if !self.wasm_dirs.iter().any(|d| is_within(&real, d)) {
+                return Some(format!("Permission denied: wasm.exec not allowed for {:?}", path));
+            }
+        }
+        None
+    }
 }
 
 fn builtin_capability(name: &str) -> Option<&'static str> {
     match name {
         "read_file" => Some("fs.read"),
         "write_file" => Some("fs.write"),
-        "http_get" | "http_post" => Some("net.http"),
+        "http_get" | "http_post" | "http_request" => Some("net.http"),
         "env_get" => Some("env.read"),
+        "db_exec" | "db_query" => Some("db.sqlite"),
+        "wasm_call_i64" => Some("wasm.exec"),
         _ => None,
     }
 }

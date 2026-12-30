@@ -12,6 +12,8 @@ pub struct FlowConfig {
     pub allow_net: Vec<String>,
     pub allow_env: Vec<String>,
     pub allow_ffi: Vec<String>,
+    pub allow_db: Vec<String>,
+    pub allow_wasm: Vec<String>,
     pub max_steps: Option<u64>,
 }
 
@@ -52,6 +54,8 @@ pub fn load_flow_toml(script_path: &str) -> Option<FlowConfig> {
             "allow_net" => cfg.allow_net = parse_string_array(val),
             "allow_env" => cfg.allow_env = parse_string_array(val),
             "allow_ffi" => cfg.allow_ffi = parse_string_array(val),
+            "allow_db" => cfg.allow_db = parse_string_array(val),
+            "allow_wasm" => cfg.allow_wasm = parse_string_array(val),
             "max_steps" => cfg.max_steps = val.parse::<u64>().ok(),
             _ => {}
         }
@@ -73,6 +77,8 @@ impl FlowConfig {
             self.allow_env.clone(),
             self.allow_ffi.clone(),
         )
+        .with_db_dirs(self.allow_db.clone())
+        .with_wasm_dirs(self.allow_wasm.clone())
     }
 }
 
@@ -94,6 +100,8 @@ allow_write = []
 allow_net = []
 allow_env = []
 allow_ffi = []
+allow_db = []
+allow_wasm = []
 max_steps = 500000
 "#;
         fs::write(&toml_path, content).map_err(|e| format!("Failed writing flow.toml: {}", e))?;

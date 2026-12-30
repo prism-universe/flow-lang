@@ -102,15 +102,29 @@ flow repl                   # Interactive prompt (=> value : Type)
 
 | Feature | Flow (`flow-rs`) |
 | :--- | :--- |
-| **Core dependencies** | **0** (100% pure Rust `std`, `1.51 MB` binary) |
+| **Core dependencies** | **0** (100% pure Rust `std`, `1.54 MB` binary; optional `--features http,regex,sqlite,wasm,full`) |
 | **Contracts (`require` / `ensure`)** | Header-level, interval-proven statically, enforced at runtime (even on `?` exits) |
 | **Data modeling** | Immutable records (`type`), generic ADTs (`enum`), `Map<String, V>` (`std/map`), exhaustive `match` |
 | **Error handling** | Zero exceptions — `Result<T, E>` + `?` everywhere (including sandbox denials) |
 | **AI diagnostics** | Native `--json` errors with exact spans, hints, and `"replacement"` patches |
-| **Sandboxing** | Deny-by-default (`--allow-read/write/net/env/ffi`), canonicalized paths, `--max-steps` fuel limit (`R007`) |
+| **Sandboxing** | Deny-by-default (`--allow-read/write/net/env/ffi/db/wasm`), canonicalized paths, `--max-steps` fuel limit (`R007`) |
 | **Packages (`flow add`)** | SHA-256 `flow.lock`, **zero `postinstall` scripts**, blocks silent capability escalation |
 | **Polyglot interop** | `extern "cmd:python worker.py"` JSON stdin/stdout bridge with strict validation |
 | **Tooling included** | `run`, `check`, `inspect`, `test`, `fmt`, `repl`, `dis`, `lsp`, `init`, `add` + VS Code grammar |
+
+---
+
+## Optional Cargo Feature Profiles
+
+The default release build compiles with **zero external dependencies** (`1.54 MB`). Enable heavier modules opt-in:
+
+```sh
+cargo build --release --manifest-path flow-rs/Cargo.toml --features regex   # std/regex
+cargo build --release --manifest-path flow-rs/Cargo.toml --features http    # std/http (TLS via ureq + rustls)
+cargo build --release --manifest-path flow-rs/Cargo.toml --features sqlite  # std/sqlite (bundled SQLite3)
+cargo build --release --manifest-path flow-rs/Cargo.toml --features wasm    # std/wasm (fuel-metered wasmi)
+cargo build --release --manifest-path flow-rs/Cargo.toml --features full    # All 4 modules (9.51 MB)
+```
 
 ---
 

@@ -179,9 +179,12 @@ Import local files with `import "./helpers.fl"` (diamond imports deduplicated; c
 | `std/time` | `unix_time_ms` | pure |
 | `std/fs` | `read_file`, `write_file` | `fs.read`, `fs.write` |
 | `std/env` | `env_get` | `env.read` |
-| `std/http` | `http_get`, `http_post` *(pure-std stub in `flow-rs`; capability-gated)* | `net.http` |
+| `std/http` | `http_get`, `http_post`, `http_request` *(requires `--features http`)* | `net.http` |
+| `std/regex` | `regex_match`, `regex_find`, `regex_find_all`, `regex_replace` *(requires `--features regex`)* | pure |
+| `std/sqlite` | `db_exec`, `db_query` *(requires `--features sqlite`; `:memory:` persists per VM run)* | `db.sqlite` |
+| `std/wasm` | `wasm_call_i64` *(requires `--features wasm`; fuel-metered)* | `wasm.exec` |
 
-*(Note: `std/regex` is included in the Python v0.5 oracle; in `flow-rs`, it is reserved for the opt-in `--features regex` Cargo profile.)*
+*(Pass `--allow-db=<dir|:memory:>` or `--allow-wasm=<dir>` on the CLI, or configure `allow_db` / `allow_wasm` in `flow.toml`. Rebuild with `--features full` to enable all four optional modules at once. In default zero-dependency builds, calling these functions returns a typed `Err(...)` naming the required Cargo feature.)*
 
 ### Polyglot Subprocess Interop (`extern "cmd:..."`)
 ```text

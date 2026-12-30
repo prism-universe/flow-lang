@@ -146,6 +146,8 @@ pub struct FlowVM<'a> {
     pub remaining_steps: u64,
     pub result_type_id: u16,
     pub extern_specs: std::collections::HashMap<String, ExternAdapterSpec>,
+    #[cfg(feature = "sqlite")]
+    pub sqlite_mem: Option<rusqlite::Connection>,
     pub stdout: &'a mut dyn Write,
 }
 
@@ -162,6 +164,8 @@ impl<'a> FlowVM<'a> {
             remaining_steps: u64::MAX,
             result_type_id: 0,
             extern_specs: std::collections::HashMap::new(),
+            #[cfg(feature = "sqlite")]
+            sqlite_mem: None,
             stdout,
         }
     }
