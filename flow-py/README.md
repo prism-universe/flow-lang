@@ -1,12 +1,14 @@
-# `flow-lang` — Sandboxed Flow Runtime for Python & AI Agents
+# `prism-flow-lang` — Sandboxed Flow Runtime for Python
 
 Run **contract-verified, deny-by-default sandboxed** Flow scripts directly inside Python at **native Rust speed** (PyO3).
 
 ## Install
 
 ```sh
-pip install flow-lang
+pip install prism-flow-lang
 ```
+
+*(Import name in Python stays `import flow_lang`.)*
 
 ## Quick Start
 

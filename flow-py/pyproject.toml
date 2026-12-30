@@ -3,7 +3,7 @@ requires = ["maturin>=1.7,<2.0"]
 build-backend = "maturin"
 
 [project]
-name = "flow-lang"
+name = "prism-flow-lang"
 version = "1.0.1"
 description = "Sandboxed, contract-verified Flow scripting runtime for Python and AI agents"
 readme = "README.md"
