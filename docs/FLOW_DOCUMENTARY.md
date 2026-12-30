@@ -50,33 +50,35 @@ The Python prototype reached **55/55 passing tests** and was **frozen as the v0.
 
 To ship a single native binary with zero external Cargo dependencies in the core:
 
-- **Bytecode VM & Fuel Limit:** Compact `Copy` `OpCode` with side tables, flat `Vec<Value>` operand/locals stack, dense compile-time record field indices, `remaining_steps: u64` fuel counter (`--max-steps=<N>` → `R007`), and UTF-8 BOM tolerance.
+- **Bytecode VM & Fuel Limit:** Compact `Copy` `OpCode` with side tables, flat `Vec<Value>` operand/locals stack, boxed `Record`/`Extern` keeping `Value <= 48 B`, dense compile-time record field indices, `call_value_1`/`call_value_2` higher-order fast paths, frame-cached dispatch, `remaining_steps: u64` fuel counter (`--max-steps=<N>` → `R007`), `max_reentry_depth = 32` (`R005`), and UTF-8 BOM tolerance.
 - **Developer Toolchain:** `flow init` + `flow.toml`, `flow fmt [--write]`, inline `test "name" { ... }` blocks (`flow test`), `flow repl`, `flow verify --json`, `flow fix --write`, and `flow add` + SHA-256 `flow.lock` (zero `postinstall` scripts).
-- **Static Contract Prover:** `IntRange { min, max, not_zero }` intervals plus a relational ordering graph (`RelEnv` with transitive closure) and branch-sensitive postcondition proving — proving `clamp(v, lo, hi)` statically with zero Z3.
-- **Zero-Dep Stdlib & Optional Features:** 17 zero-dep modules (incl. `base64`, `bytes`, `path`, `url`, `template`, `log`, OS-entropy `uuid`, Hinnant ISO-8601 `time` w/ mock clock, immutable `map`, `list`), plus opt-in Cargo features (`regex`, `http`, `sqlite`, `wasm` w/ string ABI, `ai`, `full`).
-- **IDE & Python Integration:** Zero-dep stdio JSON-RPC `flow lsp` (hover proofs, definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format), VS Code client (`flow-rs/editors/vscode/`), and PyO3 bindings (`flow-py/`).
+- **Static Contract Prover:** `IntRange { min, max, not_zero }` intervals plus a relational ordering graph (`RelEnv` with transitive closure), branch-sensitive postcondition proving (proving `clamp(v, lo, hi)` statically with zero Z3), **bytecode elision of proven `ensure` clauses**, and **interprocedural `ensure` return-range summaries**.
+- **Zero-Dep Stdlib & Optional Features:** 20 zero-dep modules (129 total builtins across 25 modules — incl. `base64`, `bytes`, `path`, `url`, `template`, `log`, OS-entropy `uuid`, Hinnant ISO-8601 `time` w/ mock clock, immutable `map`, `list`, RFC 4180 `csv`, `toml`, `yaml`, `test`, `sha512`, `hmac_sha256`), plus opt-in Cargo features (`regex` incl. captures, `http`, `sqlite` incl. parameterized queries, `wasm` w/ configurable fuel & string ABI, `ai`, `full`).
+- **IDE, Browser & Python Integration:** Zero-dep stdio JSON-RPC `flow lsp` (hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format), VS Code client (`prism-flow-lang`), zero-dep `wasm32` browser playground (`flow-wasm/` + `playground/`), and PyO3 bindings (`prism-flow-lang` / `import flow_lang`).
 - **Ecosystem & Spec:** Frozen [`SPEC_v1.0.md`](SPEC_v1.0.md), Scoop/Homebrew/winget manifests (`packaging/`), static registry prototype (`registry/index.json`), and dual slim/full cross-platform releases.
-- **Security & Soundness Hardening (`v1.0.1`):** Disabled SQLite `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), enforced per-hop `net.http` checks on HTTP/AI redirects (max 5), capped `range()` at `1,000,000` (`R002`) with fuel accounting (`R007`), invalidated `RelEnv` facts on `let` shadowing and guarded `IntRange` against `i64` overflow, and added parser nesting cap `MAX_NESTING_DEPTH = 32` (`P008`).
+- **Security & Soundness Hardening:** Disabled SQLite `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), enforced per-hop `net.http` checks on HTTP/AI redirects (max 5), capped `range()` at `1,000,000` (`R002`) with fuel accounting (`R007`), invalidated `RelEnv` facts on `let` shadowing and guarded `IntRange` against `i64` overflow, added parser nesting cap `MAX_NESTING_DEPTH = 32` (`P008`), enforced `extern "cmd:..."` subprocess timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) & `4 MB` stdout cap, and capped callback re-entry at `32` (`R005`).
 
 ---
 
-## Key Numbers (`v1.0.1`)
+## Key Numbers (`main`, post-`v1.0.1`)
 
 | Metric | Value |
 | :--- | :--- |
 | External Cargo crates in default build | **0** (`std` + OS entropy APIs only) |
-| Active Rust engine (`flow-rs/src/`) | **23 files, 11,218 lines** |
-| Slim binary size (Windows) | **1.93 MB** (`0.73 MB` zipped) |
-| Full binary archive size (Windows, `v1.0.0`) | **4.29 MB** zipped (`~9.5 MB` binary) |
-| Native Rust tests (`flow-rs/tests/`) | **20 default / 25 `--features full`** |
+| Active Rust engine (`flow-rs/src/`) | **23 files, 11,558 lines** |
+| Standard library surface | **25 modules (20 zero-dep), 129 builtins** |
+| Slim binary size (Windows) | **1.92 MB** (`2,014,208` B) |
+| Full binary archive size (Windows) | **~4.5 MB** zipped (`~9.9 MB` binary) |
+| Browser playground WASM | **~592 KB** (zero external deps, GitHub Pages) |
+| Native Rust tests (`flow-rs/tests/`) | **36 default / 43 `--features full`** |
 | Python v0.5 oracle test suite | **55/55 passing** |
 | Differential oracle parity (`diff_oracle.py`) | **11/11 matched** |
-| `fib(22)` vs Python v0.5 oracle VM | **~11.5x faster** (incl. Windows process spawn) |
+| `fib(22)` vs Python v0.5 oracle VM | **`31.3x` faster** (`29.34 ms` vs `918.13 ms`, incl. spawn) |
 
 ---
 
 ## Where Flow Can Go Next
-- In-browser WebAssembly playground (`wasm32` build of `flow-rs` on GitHub Pages)
-- Publishing `flow-lang` to PyPI and the VS Code extension to the Marketplace
-- Cross-file workspace indexing in `flow lsp`
-- Interprocedural `ensure` propagation across function calls
+- Interactive docs drawer, `Ctrl+K` quick-search, and CI drift gate inside the browser playground
+- Publishing `prism-flow-lang` to PyPI and the VS Code Marketplace
+- Full workspace-wide symbol indexing & cross-file rename in `flow lsp`
+- Optional crate-backed `std/crypto` / `std/jwt` / `std/ws` behind Cargo features

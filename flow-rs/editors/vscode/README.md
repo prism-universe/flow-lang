@@ -1,11 +1,11 @@
-# Flow Language for VS Code
+# Flow Language (Prism) for VS Code
 
-Rich editor support for **Flow (`.fl`)** powered by the zero-dependency `flow lsp` server:
+Extension ID: `prism-flow-lang`. Rich editor support for **Flow (`.fl`)** powered by the zero-dependency `flow lsp` server:
 
 - Syntax highlighting & bracket/comment configuration
 - Live type, exhaustiveness, and contract diagnostics (`require` / `ensure`)
 - **Hover:** inferred signatures, static contract proof badges (`proven` / `runtime`), and capability gates
-- **Go to Definition** (`F12`) for `fn`, `extern fn`, `type`, `enum`, variants, and top-level `let`
+- **Go to Definition** (`F12`) for `fn`, `extern fn`, `type`, `enum`, variants, and top-level `let` — including **cross-file jumps** into imported `.fl` modules
 - **Document Outline** (`Ctrl+Shift+O`)
 - **Autocomplete / Completion** for keywords, user symbols, `import "std/..."`, and all `std/*` builtins
 - **Signature Help** (active parameter hints while typing `(` and `,`)

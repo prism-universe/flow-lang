@@ -3,6 +3,25 @@
 All notable changes to **Flow (`flow-lang`)** are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- **Browser Playground (`flow-wasm/` + `playground/`):** Zero-dependency C-ABI `wasm32` build (`~592 KB` `.wasm`) deployed to GitHub Pages via `.github/workflows/pages.yml` (`build`/`deploy` jobs) with Run/Verify/Format/Apply Fix and bytecode disassembly.
+- **Stdlib expansion (25 modules, 129 builtins):**
+  - New pure zero-dep modules: `std/test` (`assert_eq`, `assert_ok`, `assert_err`, `approx_eq`), `std/toml` (`toml_parse`, `toml_get_str`, `toml_get_int`), and `std/yaml` (`yaml_parse`, `yaml_stringify`).
+  - Upgraded `std/csv` to RFC 4180 (`csv_parse` with quoted fields/escaped quotes/embedded newlines) + `csv_stringify`.
+  - Extended `std/json` (`json_stringify`, `json_get_list_str`, `json_get_list_int`), `std/hash` (`sha512` FIPS 180-4, `hmac_sha256` RFC 2104), and `std/math` (`sin`, `cos`, `log`, `clamp_int`, `clamp_float`).
+  - Feature-gated additions: `std/sqlite` parameterized queries (`db_exec_params`, `db_query_params`, mapped to `db.sqlite`) and `std/regex` `regex_captures`.
+- **Interprocedural `ensure` propagation:** `fn_ensure_return_range` records parameter-independent `IntRange` return summaries so callers catch downstream `require` violations (`C001`) statically.
+- **Cross-file LSP go-to-definition:** `textDocument/definition` resolves imported `.fl` files and returns real `file://` URIs.
+- **Configurable WASM fuel:** Added `FlowVM.wasm_fuel` (default `1_000_000`) and `set_wasm_fuel()`.
+- **Distribution:** PyPI distribution renamed to `prism-flow-lang` (`import flow_lang`), opt-in Trusted Publishing in `wheels.yml`, VS Code extension renamed to `prism-flow-lang` (*Flow Language (Prism)*) with automated `.vsix` builds (`vscode.yml`), and idempotent `packaging/update_manifests.py` populated for `v1.0.1`.
+- **Tests:** Added `vm_perf_tests.rs`, `stdlib_gaps_tests.rs`, and `item5_tests.rs` (`36` default / `43` `--features full` Rust tests).
+
+### Changed
+- **VM & pipeline performance:** Elided statically `"proven"` `ensure` contracts in `BytecodeCompiler::with_proofs`, boxed `ExternAdapterSpec` and `RecordData` (shrinking `Value` to `<= 48 B`), added zero-`Vec` `call_value_1` / `call_value_2` fast paths for higher-order builtins, and cached active frame state (`code`/`base`/`ip`) in `FlowVM::dispatch`. Measured wins: `fib(25)` in-proc `106.63 → 75.73 ms`, `fib(22)` vs Python v0.5 oracle `19.3x → 31.3x`, 10k HOF pipeline `14.14 → 7.84 ms`, `sum_n(500)` runtime contract `1.536 → 0.496 ms`, slim binary `1.93 → 1.92 MB`.
+
+### Fixed
+- **Subprocess safety:** Enforced timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()`, threaded pipe draining, and a `4 MB` stdout cap on `extern "cmd:..."` calls in `interop.rs`.
+- **Re-entry stack safety:** Lowered `FlowVM.max_reentry_depth` from `120` to `32` so deeply recursive higher-order callbacks return `R005` cleanly instead of overflowing Windows debug thread stacks.
 
 ## [1.0.1] — 2026-12-30
 ### Fixed

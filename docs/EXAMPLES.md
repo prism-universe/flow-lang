@@ -217,3 +217,32 @@ print(nums)  // [11, 12, 13]
 **What it shows:**
 - First-class functions with immutable upvalue capture.
 - Works identically even if `base` is later shadowed in an outer scope.
+
+---
+
+## 10. Configs, RFC 4180 CSV, HMAC Webhooks & `std/test`
+
+```text
+import "std/csv"
+import "std/toml"
+import "std/hash"
+import "std/test"
+
+test "config, csv, and webhook signing" {
+  let cfg = "[server]\nport = 8080\n"
+  assert_eq(toml_get_int(cfg, "server.port"), Ok(8080), "toml port")
+
+  let rows = match csv_parse("name,note\n\"Ada, L.\",\"said \"\"hi\"\"\"\n") {
+    Ok(r) => r
+    Err(_) => []
+  }
+  assert_eq(len(rows), 2, "two csv rows")
+  assert_eq(rows[1][0], "Ada, L.", "quoted comma preserved")
+
+  let sig = hmac_sha256("Jefe", "what do ya want for nothing?")
+  assert_eq(sig, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "hmac-sha256")
+  assert_eq(approx_eq(0.1 + 0.2, 0.3, 0.0001), true, "float tolerance")
+}
+```
+**What it shows:**
+- Pure zero-dependency modules for everyday orchestration: RFC 4180 CSV, TOML/YAML configs, HMAC-SHA256 / SHA-512 signing, and readable assertion helpers (`assert_eq`, `assert_ok`, `assert_err`, `approx_eq`).

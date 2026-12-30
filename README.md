@@ -10,9 +10,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-38bdf8.svg" alt="Apache 2.0" /></a>
 </p>
 
-**A zero-dependency Rust scripting & orchestration language with compile-time contracts, generic ADTs, deny-by-default permissions, and a built-in LSP — in one `~2 MB` binary.**
+**A zero-dependency Rust scripting & orchestration language with compile-time contracts, generic ADTs, deny-by-default permissions, and a built-in LSP — in one `1.92 MB` binary.**
 
-**[Try the Browser Playground (`592 KB` WASM, zero install)](https://prism-universe.github.io/flow-lang/)**
+**[Try the Browser Playground (`~592 KB` WASM, zero install)](https://prism-universe.github.io/flow-lang/)**
 
 </div>
 
@@ -47,7 +47,7 @@ Run `flow verify --json app.fl` **before executing a single line**:
 }
 ```
 
-`ensure` is proven assuming `require`; callers get `require` checked statically when arguments are known, and at runtime otherwise.
+`ensure` is proven assuming `require` — and **proven `ensure` clauses are elided from compiled bytecode** (zero runtime overhead). Interprocedural return-range summaries let callers verify downstream `require` clauses statically too.
 No semicolons. No `null`. No exceptions. No implicit `Int`/`Float` coercions.
 
 ---
@@ -90,7 +90,7 @@ flowchart LR
 | `flow fmt --write main.fl` | Canonical zero-config formatting |
 | `flow repl` | Interactive prompt printing `=> value : Type` |
 | `flow add pkg.fl [--trust]` | SHA-256 `flow.lock`, zero `postinstall` scripts, blocks capability escalation |
-| `flow lsp` | Built-in stdio JSON-RPC LSP (hover proofs, definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format) |
+| `flow lsp` | Built-in stdio JSON-RPC LSP (hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format) |
 
 ---
 
@@ -130,24 +130,27 @@ res = flow_lang.run(
 )
 # {"ok": True, "value": 20, "required_ffi": ["host:score"], ...}
 ```
-*Note: `flow_lang` wheels are currently published as [GitHub Actions artifacts](https://github.com/prism-universe/flow-lang/actions/workflows/wheels.yml) (not yet on PyPI). Build locally with `cd flow-py && maturin build --release`. See [`flow-py/examples/agent_loop.py`](flow-py/examples/agent_loop.py).*
+*PyPI distribution name: `prism-flow-lang` (import remains `import flow_lang`). Multi-platform wheels are built in [GitHub Actions](https://github.com/prism-universe/flow-lang/actions/workflows/wheels.yml) (Trusted Publishing is opt-in via `ENABLE_PYPI_PUBLISH`). Build locally with `cd flow-py && maturin build --release`. See [`flow-py/examples/agent_loop.py`](flow-py/examples/agent_loop.py).*
 </details>
 
 <details>
 <summary><b>Stdlib &amp; optional Cargo feature profiles</b></summary>
 
-- **17 zero-dep modules:** `fs`, `json`, `str`, `math`, `list`, `map`, `hash`, `time` (mock clock + ISO-8601), `base64`, `bytes`, `path`, `url`, `template`, `log`, `uuid` (OS entropy), `csv`, `env` — plus pure `cosine_similarity` in `std/ai`.
+- **20 zero-dep modules (129 total builtins across 25 modules):** `fs`, `json` (`json_stringify`, list getters), `str`, `math` (`sin`, `cos`, `log`, `clamp_*`), `list`, `map`, `hash` (`sha256`, `sha512`, `hmac_sha256`), `time` (mock clock + ISO-8601), `base64`, `bytes`, `path`, `url`, `template`, `log`, `uuid` (OS entropy), `csv` (RFC 4180 + `csv_stringify`), `toml`, `yaml`, `test` (`assert_eq`/`assert_ok`/`assert_err`/`approx_eq`), `env` — plus pure `cosine_similarity` in `std/ai`.
 - **5 opt-in features** (`cargo build --release --manifest-path flow-rs/Cargo.toml --features <name>`):
-  `regex` (`std/regex`), `http` (`std/http`, `ureq`+`rustls`), `sqlite` (`std/sqlite`, bundled), `wasm` (`std/wasm`, fuel-metered `wasmi` + string ABI), `ai` (`std/ai` LLM calls), or `full`.
+  `regex` (`std/regex`, incl. `regex_captures`), `http` (`std/http`, `ureq`+`rustls`), `sqlite` (`std/sqlite`, bundled + parameterized `db_*_params`), `wasm` (`std/wasm`, fuel-metered `wasmi` + string ABI), `ai` (`std/ai` LLM calls), or `full`.
 </details>
 
 <details>
-<summary><b>Rust Port vs. Original Python v0.5 Oracle (<code>fib(22)</code> = 17711)</b></summary>
+<summary><b>Benchmarks — Rust VM vs. Original Python v0.5 Oracle (Windows, measured on <code>main</code>)</b></summary>
 
-| Engine | Time | Speedup |
-| :--- | :--- | :--- |
-| Python v0.5 Oracle Bytecode VM | `~410 ms` | `1.0x` |
-| Rust `flow.exe` (incl. Windows process spawn) | **`~35 ms`** | **`~11.5x`** |
+| Workload | Python v0.5 Oracle | Rust `flow.exe` / `flow_lang` | Speedup |
+| :--- | ---: | ---: | ---: |
+| `fib(22)` CLI (incl. process spawn) | `918.13 ms` | **`29.34 ms`** | **`31.3x`** |
+| `fib(25)` in-proc (`flow_lang`) | — | **`75.73 ms`** (min `47.37 ms`) | — |
+| `range(10000) \|> filter \|> map \|> reduce` | — | **`7.84 ms`** (min `6.75 ms`) | — |
+| Cold-start CLI (20 runs, median) | — | **`20.50 ms`** (slim) | vs CPython `62.90 ms`, Node `86.60 ms` |
+| `sum_n(500)` runtime contract overhead | — | **`0.496 ms`** (`1.46x` vs `0.340 ms` bare) | — |
 </details>
 
 ---
@@ -156,17 +159,17 @@ res = flow_lang.run(
 
 | Path | What's Inside |
 | :--- | :--- |
-| [`flow-rs/src/contracts.rs`](flow-rs/src/contracts.rs) | Static contract prover: `IntRange` intervals, `RelEnv` ordering graph, branch-sensitive proofs |
-| [`flow-rs/src/vm.rs`](flow-rs/src/vm.rs) | Flat-stack bytecode VM, `Copy` opcodes, fuel limit (`R007`), `host_fns` hook |
+| [`flow-rs/src/contracts.rs`](flow-rs/src/contracts.rs) | Static contract prover: `IntRange` intervals, `RelEnv` ordering graph, branch-sensitive & interprocedural `ensure` summaries |
+| [`flow-rs/src/vm.rs`](flow-rs/src/vm.rs) | Flat-stack bytecode VM, compact `Value` (`<= 48 B`), `Copy` opcodes, HOF fast paths, fuel (`R007`), `wasm_fuel`, `host_fns` |
 | [`flow-rs/src/capabilities.rs`](flow-rs/src/capabilities.rs) | Deny-by-default policy, path canonicalization, static capability scanner |
-| [`flow-rs/src/lsp.rs`](flow-rs/src/lsp.rs) | Zero-dep JSON-RPC LSP (completion, signature help, rename, semantic tokens, Quick Fix) |
-| [`flow-rs/src/stdlib_pure.rs`](flow-rs/src/stdlib_pure.rs) | Base64, bytes, path, URL, template, JSON log, Hinnant ISO-8601, OS-entropy UUID |
-| [`flow-rs/src/stdlib_ext.rs`](flow-rs/src/stdlib_ext.rs) | Feature-gated `regex`, `http`, `sqlite`, `wasm` (i64 + string ABI), `ai` |
-| [`flow-py/`](flow-py/) | PyO3 Python bindings (`flow_lang`) with strict `bool`-vs-`int` boundary checks |
-| [`flow-wasm/`](flow-wasm/) + [`playground/`](playground/) | Zero-dep `592 KB` WebAssembly build + static browser playground |
-| [`flow-rs/editors/vscode/`](flow-rs/editors/vscode/) | VS Code extension wired to `flow lsp` |
+| [`flow-rs/src/lsp.rs`](flow-rs/src/lsp.rs) | Zero-dep JSON-RPC LSP (cross-file definition, completion, signature help, rename, semantic tokens, Quick Fix) |
+| [`flow-rs/src/stdlib_pure.rs`](flow-rs/src/stdlib_pure.rs) | Base64, bytes, path, URL, template, JSON log, Hinnant ISO-8601, OS-entropy UUID, RFC 4180 CSV, SHA-512, HMAC-SHA256, TOML, YAML |
+| [`flow-rs/src/stdlib_ext.rs`](flow-rs/src/stdlib_ext.rs) | Feature-gated `regex` (incl. `regex_captures`), `http`, `sqlite` (incl. parameterized), `wasm` (i64 + string ABI), `ai` |
+| [`flow-py/`](flow-py/) | PyO3 Python bindings (`prism-flow-lang` / `import flow_lang`) with strict `bool`-vs-`int` boundary checks |
+| [`flow-wasm/`](flow-wasm/) + [`playground/`](playground/) | Zero-dep `~592 KB` WebAssembly build + static browser playground |
+| [`flow-rs/editors/vscode/`](flow-rs/editors/vscode/) | VS Code extension (`prism-flow-lang` / *Flow Language (Prism)*) wired to `flow lsp` |
 | [`flow-rs/scripts/diff_oracle.py`](flow-rs/scripts/diff_oracle.py) | Differential parity harness vs frozen Python v0.5 oracle (`11/11` matched) |
-| [`flow-rs/tests/audit_regressions.rs`](flow-rs/tests/audit_regressions.rs) | Security & soundness regressions (`ATTACH`, `range` OOM/fuel, `RelEnv` shadowing, overflow, `P008`) |
+| [`flow-rs/tests/`](flow-rs/tests/) | 7 integration suites: audit regressions, VM perf & contract elision, stdlib gaps, LSP, interproc/parity/timeout (`36` default / `43` `--features full`) |
 | [`registry/index.json`](registry/index.json) | Static registry prototype (1 sample package, `postinstall: false`) |
 
 ---
@@ -175,4 +178,4 @@ res = flow_lang.run(
 
 [SPEC v1.0](docs/SPEC_v1.0.md) · [Getting Started](docs/GETTING_STARTED.md) · [Examples](docs/EXAMPLES.md) · [Story of Flow](docs/FLOW_DOCUMENTARY.md) · [Distribution](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [License (Apache-2.0)](LICENSE)
 
-*Layout: `flow-rs/` (23 files, 11,218 lines, 20 default / 25 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
+*Layout: `flow-rs/` (23 files, 11,558 lines, 36 default / 43 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*

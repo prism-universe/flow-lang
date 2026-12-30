@@ -37,6 +37,8 @@ Flow is a statically typed, contract-verified, capability-sandboxed language bui
   - Relational ordering graph (`RelEnv` over `<=`, `<`, `==` with transitive closure) + branch-sensitive postcondition proving (e.g., `clamp(v, lo, hi)` with `require lo <= hi; ensure result >= lo && result <= hi` is statically **`proven`**).
   - Non-negative / literal `len(xs)` and `len_str(s)` bounds and `match` arm interval joining.
   - **Soundness hardening (`1.0.1`):** `RelEnv` facts are invalidated on variable rebinding / shadowing inside `let`, and `IntRange::add`/`neg` guard against wrapping `i64` overflow (`i64::MAX + 1`, `-i64::MIN`).
+- **Proven-contract elision:** Statically `"proven"` `ensure` clauses are elided from compiled bytecode (while `require` and unproven `ensure` clauses stay enforced at runtime).
+- **Interprocedural `ensure` summaries:** Parameter-independent `ensure` bounds on `Int`-returning functions propagate into caller `IntRange` environments for static `require` checking.
 - Any contract not statically proven remains enforced at runtime.
 
 ## 5. Capability Sandbox Model
@@ -49,13 +51,15 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 | `net.http` | `http_get`, `http_post`, `http_request`, `ai_complete`, `ai_json` | `--allow-net=<host>` / `allow_net` |
 | `env.read` | `env_get` | `--allow-env=<KEY>` / `allow_env` |
 | `ffi.call` | `extern fn` / `extern "cmd:..."` | `--allow-ffi=<pat>` / `allow_ffi` |
-| `db.sqlite` | `db_exec`, `db_query` | `--allow-db=<dir\|:memory:>` / `allow_db` |
+| `db.sqlite` | `db_exec`, `db_query`, `db_exec_params`, `db_query_params` | `--allow-db=<dir\|:memory:>` / `allow_db` |
 | `wasm.exec` | `wasm_call_i64`, `wasm_call_str` | `--allow-wasm=<dir>` / `allow_wasm` |
 
 - Paths are canonicalized before prefix matching to block `../` traversal.
-- Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
+- Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), `max_reentry_depth` is capped at `32` (`R005`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
 - HTTP/AI clients disable automatic redirects and re-check `net.http` on every redirect hop (max 5).
 - SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) so SQL cannot escape `:memory:` or `--allow-db` directories.
+- `extern "cmd:..."` enforces a timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()` and a `4 MB` stdout cap.
+- `std/wasm` fuel is configurable via `FlowVM.wasm_fuel` / `set_wasm_fuel()` (default `1,000,000`).
 
 ## 6. `flow.toml` & `flow.lock` Schemas
 ```toml

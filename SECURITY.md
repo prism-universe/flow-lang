@@ -4,7 +4,9 @@
 Flow's capability sandbox (`fs.read`, `fs.write`, `net.http`, `env.read`, `ffi.call`, `db.sqlite`, `wasm.exec`, and `--max-steps`) is an **application-level policy sandbox** inside the Flow VM — **not** an OS kernel container or VM hypervisor.
 
 - Paths are canonicalized before prefix checks to block `../` traversal.
-- Execution steps are bounded via `--max-steps=<N>` (`R007`), and call/re-entry depth via `R005`.
+- Execution steps are bounded via `--max-steps=<N>` (`R007`), and call/re-entry depth via `R005` (`max_call_depth = 1000`, `max_reentry_depth = 32`).
+- `std/sqlite` disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) and offers parameterized queries (`db_exec_params`, `db_query_params`).
+- `extern "cmd:..."` enforces a subprocess timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) and a `4 MB` stdout cap, though granted host commands still run outside the VM sandbox.
 - `flow add` never runs `postinstall` scripts and blocks silent capability escalation unless `--trust` is passed.
 - **`extern "cmd:..."` warning:** Granting `--allow-ffi="cmd:*"` spawns arbitrary OS subprocesses **outside** Flow's VM sandbox; those child processes inherit host OS privileges.
 - When running untrusted code with elevated privileges (`--allow-ffi`, `--allow-write`, `--allow-wasm`), pair Flow with OS-level isolation (containers, Job Objects, seccomp, or namespaces).
