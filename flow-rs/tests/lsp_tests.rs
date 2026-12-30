@@ -99,3 +99,75 @@ fn test_lsp_full_lifecycle() {
     // shutdown
     assert!(msgs[8].contains("\"result\":null"), "{}", msgs[8]);
 }
+
+#[test]
+fn test_lsp_phase25_features() {
+    let doc = concat!(
+        "import \"std/ba\"\n",
+        "// add_pair comment should NOT be renamed\n",
+        "fn add_pair(a: Int, b: Int) -> Int {\n",
+        "  a + b\n",
+        "}\n",
+        "let label = \"add_pair\"\n",
+        "let total = add_pair(1, 2)\n",
+    );
+    let mut input = Vec::new();
+    input.extend_from_slice(&frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#));
+    input.extend_from_slice(&frame(&format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"file:///p25.fl","languageId":"flow","version":1,"text":{}}}}}}}"#,
+        json_str(doc)
+    )));
+    // Completion inside `import "std/ba"` (line 0 col 14)
+    input.extend_from_slice(&frame(
+        r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///p25.fl"},"position":{"line":0,"character":14}}}"#,
+    ));
+    // Completion for prefix `add_` (line 6 col 16)
+    input.extend_from_slice(&frame(
+        r#"{"jsonrpc":"2.0","id":3,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///p25.fl"},"position":{"line":6,"character":16}}}"#,
+    ));
+    // Signature help inside `add_pair(1, 2)` after comma (line 6 col 24)
+    input.extend_from_slice(&frame(
+        r#"{"jsonrpc":"2.0","id":4,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file:///p25.fl"},"position":{"line":6,"character":24}}}"#,
+    ));
+    // prepareRename on `add_pair` (line 2 col 5)
+    input.extend_from_slice(&frame(
+        r#"{"jsonrpc":"2.0","id":5,"method":"textDocument/prepareRename","params":{"textDocument":{"uri":"file:///p25.fl"},"position":{"line":2,"character":5}}}"#,
+    ));
+    // rename `add_pair` -> `sum_pair` (must produce 2 edits, skipping comment & string!)
+    input.extend_from_slice(&frame(
+        r#"{"jsonrpc":"2.0","id":6,"method":"textDocument/rename","params":{"textDocument":{"uri":"file:///p25.fl"},"position":{"line":2,"character":5},"newName":"sum_pair"}}"#,
+    ));
+    // semanticTokens/full
+    input.extend_from_slice(&frame(
+        r#"{"jsonrpc":"2.0","id":7,"method":"textDocument/semanticTokens/full","params":{"textDocument":{"uri":"file:///p25.fl"}}}"#,
+    ));
+    input.extend_from_slice(&frame(r#"{"jsonrpc":"2.0","id":8,"method":"shutdown"}"#));
+    input.extend_from_slice(&frame(r#"{"jsonrpc":"2.0","method":"exit"}"#));
+
+    let mut reader = Cursor::new(input);
+    let mut output = Vec::new();
+    handle_lsp_stream(&mut reader, &mut output);
+    let msgs = parse_responses(&output);
+
+    assert!(msgs[0].contains("\"completionProvider\""), "{}", msgs[0]);
+    assert!(msgs[0].contains("\"signatureHelpProvider\""), "{}", msgs[0]);
+    assert!(msgs[0].contains("\"renameProvider\""), "{}", msgs[0]);
+    assert!(msgs[0].contains("\"semanticTokensProvider\""), "{}", msgs[0]);
+
+    // import completion returns std/base64
+    assert!(msgs[2].contains("\"label\":\"std/base64\""), "{}", msgs[2]);
+    // identifier completion returns add_pair
+    assert!(msgs[3].contains("\"label\":\"add_pair\""), "{}", msgs[3]);
+    // signatureHelp shows activeParameter: 1 for second arg
+    assert!(msgs[4].contains("fn add_pair(a: Int, b: Int) -> Int"), "{}", msgs[4]);
+    assert!(msgs[4].contains("\"activeParameter\":1"), "{}", msgs[4]);
+    // prepareRename returns placeholder add_pair
+    assert!(msgs[5].contains("\"placeholder\":\"add_pair\""), "{}", msgs[5]);
+    // rename returns exactly 2 edits (definition line 2 + call line 6), NOT comment or string!
+    assert_eq!(msgs[6].matches("\"newText\":\"sum_pair\"").count(), 2, "{}", msgs[6]);
+    // semanticTokens returns non-empty 5-tuple delta array
+    let data_start = msgs[7].find("\"data\":[").expect(&msgs[7]) + 8;
+    let data_end = msgs[7][data_start..].find(']').unwrap() + data_start;
+    let count = msgs[7][data_start..data_end].split(',').filter(|s| !s.is_empty()).count();
+    assert!(count > 0 && count % 5 == 0, "bad semantic token array length {}: {}", count, msgs[7]);
+}

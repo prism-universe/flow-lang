@@ -72,14 +72,15 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+pub const ALL_STD_MODULES: &[&str] = &[
+    "std/fs", "std/json", "std/str", "std/math", "std/list", "std/map",
+    "std/hash", "std/time", "std/base64", "std/bytes", "std/path", "std/url",
+    "std/template", "std/log", "std/uuid", "std/csv", "std/env", "std/http",
+    "std/regex", "std/sqlite", "std/wasm",
+];
+
 pub fn std_module_for_builtin(name: &str) -> Option<&'static str> {
-    let mods = [
-        "std/fs", "std/json", "std/str", "std/math", "std/list", "std/map",
-        "std/hash", "std/time", "std/base64", "std/bytes", "std/path", "std/url",
-        "std/template", "std/log", "std/uuid", "std/csv", "std/env", "std/http",
-        "std/regex", "std/sqlite", "std/wasm",
-    ];
-    for m in mods {
+    for m in ALL_STD_MODULES {
         if let Some(ns) = std_module_names(m) {
             if ns.contains(&name) {
                 return Some(m);

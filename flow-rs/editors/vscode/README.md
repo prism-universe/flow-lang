@@ -7,6 +7,10 @@ Rich editor support for **Flow (`.fl`)** powered by the zero-dependency `flow ls
 - **Hover:** inferred signatures, static contract proof badges (`proven` / `runtime`), and capability gates
 - **Go to Definition** (`F12`) for `fn`, `extern fn`, `type`, `enum`, variants, and top-level `let`
 - **Document Outline** (`Ctrl+Shift+O`)
+- **Autocomplete / Completion** for keywords, user symbols, `import "std/..."`, and all `std/*` builtins
+- **Signature Help** (active parameter hints while typing `(` and `,`)
+- **Rename Symbol** (`F2`, token-based — never touches strings or comments)
+- **Semantic Tokens** for rich highlighting of types, enums, variants, functions, and parameters
 - **Quick Fix** code actions applying Flow's machine-applicable `"replacement"` patches
 - **Format Document** (`Shift+Alt+F`) via `flow fmt`
 

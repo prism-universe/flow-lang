@@ -1,8 +1,9 @@
 //! Zero-dependency stdio JSON-RPC LSP server (`flow lsp`).
 //! Supports live diagnostics, hover (types + contract proofs + capabilities),
-//! go-to-definition, document symbols, Quick Fix code actions, and formatting.
+//! go-to-definition, document symbols, Quick Fix code actions, formatting,
+//! autocomplete/completion, signature help, token-based rename, and semantic tokens.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 
 use crate::ast::{Program, TopItem};
@@ -13,7 +14,8 @@ use crate::fmt::format_program;
 use crate::lexer::Lexer;
 use crate::loader::load_program;
 use crate::parser::Parser;
-use crate::stdlib::{builtin_sig, std_module_for_builtin};
+use crate::stdlib::{builtin_sig, std_module_for_builtin, ALL_BUILTIN_NAMES, ALL_STD_MODULES};
+use crate::token::{lookup_keyword, TokenKind};
 
 // ==================== Minimal Zero-Dep JSON Parser ====================
 
@@ -281,6 +283,13 @@ fn word_at_position(text: &str, line0: usize, col0: usize) -> Option<String> {
 
 // ==================== Per-Document Analysis Cache ====================
 
+#[derive(Clone)]
+struct FnSignatureInfo {
+    label: String,
+    params: Vec<String>,
+    doc: String,
+}
+
 #[derive(Default)]
 struct DocState {
     text: String,
@@ -288,6 +297,13 @@ struct DocState {
     definitions: HashMap<String, SourceSpan>,
     hover_docs: HashMap<String, String>,
     symbols_json: String,
+    signatures: HashMap<String, FnSignatureInfo>,
+    fn_names: HashSet<String>,
+    type_names: HashSet<String>,
+    enum_names: HashSet<String>,
+    variant_names: HashSet<String>,
+    let_names: HashSet<String>,
+    param_names: HashSet<String>,
 }
 
 fn uri_to_filename(uri: &str) -> &str {
@@ -394,17 +410,32 @@ fn build_symbols_json(prog: &Program) -> String {
     format!("[{}]", out.join(","))
 }
 
+fn type_node_str(tn: &crate::ast::TypeNode) -> String {
+    match tn {
+        crate::ast::TypeNode::Named { name, args, .. } => {
+            if args.is_empty() {
+                name.clone()
+            } else {
+                let inner: Vec<String> = args.iter().map(type_node_str).collect();
+                format!("{}<{}>", name, inner.join(", "))
+            }
+        }
+        crate::ast::TypeNode::Fn { params, ret, .. } => {
+            let ps: Vec<String> = params.iter().map(type_node_str).collect();
+            format!("({}) -> {}", ps.join(", "), type_node_str(ret))
+        }
+    }
+}
+
 fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
     let filename = uri_to_filename(uri);
     let mut state = DocState {
         text: text.to_string(),
-        last_error: None,
-        definitions: HashMap::new(),
-        hover_docs: HashMap::new(),
         symbols_json: "[]".to_string(),
+        ..DocState::default()
     };
 
-    // Always try parsing for outline symbols & definitions even if type-checking fails.
+    // Always try parsing for outline symbols, definitions, completion, signature help, and semantic tokens even if type-checking fails.
     let parsed_only = Lexer::new(text, filename).tokenize().and_then(|t| Parser::new(t).parse());
     if let Ok(ref prog) = parsed_only {
         state.symbols_json = build_symbols_json(prog);
@@ -412,21 +443,46 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
             match item {
                 TopItem::Fn(f) => {
                     state.definitions.insert(f.name.clone(), f.span.clone());
+                    state.fn_names.insert(f.name.clone());
+                    let ps: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, type_node_str(&p.type_ann))).collect();
+                    let ret = f.ret_type.as_ref().map(type_node_str).unwrap_or_else(|| "Unit".to_string());
+                    let label = format!("fn {}({}) -> {}", f.name, ps.join(", "), ret);
+                    let doc = format!("```flow\n{}\n```", label);
+                    state.signatures.insert(f.name.clone(), FnSignatureInfo { label, params: ps, doc: doc.clone() });
+                    state.hover_docs.entry(f.name.clone()).or_insert(doc);
+                    for p in &f.params {
+                        state.param_names.insert(p.name.clone());
+                    }
                 }
                 TopItem::ExternFn(ext) => {
                     state.definitions.insert(ext.name.clone(), ext.span.clone());
+                    state.fn_names.insert(ext.name.clone());
+                    let ps: Vec<String> = ext.params.iter().map(|p| format!("{}: {}", p.name, type_node_str(&p.type_ann))).collect();
+                    let ret = type_node_str(&ext.ret_type);
+                    let bind = ext.binding.as_deref().unwrap_or("host");
+                    let label = format!("extern {:?} fn {}({}) -> {}", bind, ext.name, ps.join(", "), ret);
+                    let doc = format!("```flow\n{}\n```\n\nCapability: `ffi.call`", label);
+                    state.signatures.insert(ext.name.clone(), FnSignatureInfo { label, params: ps, doc: doc.clone() });
+                    state.hover_docs.entry(ext.name.clone()).or_insert(doc);
+                    for p in &ext.params {
+                        state.param_names.insert(p.name.clone());
+                    }
                 }
                 TopItem::Type(td) => {
                     state.definitions.insert(td.name.clone(), td.span.clone());
+                    state.type_names.insert(td.name.clone());
                 }
                 TopItem::Enum(ed) => {
                     state.definitions.insert(ed.name.clone(), ed.span.clone());
+                    state.enum_names.insert(ed.name.clone());
                     for v in &ed.variants {
                         state.definitions.insert(v.name.clone(), v.span.clone());
+                        state.variant_names.insert(v.name.clone());
                     }
                 }
                 TopItem::Let(l) => {
                     state.definitions.insert(l.name.clone(), l.span.clone());
+                    state.let_names.insert(l.name.clone());
                 }
                 _ => {}
             }
@@ -464,7 +520,8 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                                         .zip(ptys.iter())
                                         .map(|(p, t)| format!("{}: {}", p.name, t))
                                         .collect();
-                                    let mut doc = format!("```flow\nfn {}({}) -> {}\n```", f.name, ps.join(", "), ret);
+                                    let label = format!("fn {}({}) -> {}", f.name, ps.join(", "), ret);
+                                    let mut doc = format!("```flow\n{}\n```", label);
                                     if let Some(ps_list) = proofs_by_fn.get(&f.name) {
                                         let badges: Vec<String> = ps_list
                                             .iter()
@@ -475,6 +532,10 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                                     if !caps.is_empty() {
                                         doc.push_str(&format!("\n\nFile capabilities: `{}`", caps.join("`, `")));
                                     }
+                                    state.signatures.insert(
+                                        f.name.clone(),
+                                        FnSignatureInfo { label, params: ps, doc: doc.clone() },
+                                    );
                                     state.hover_docs.insert(f.name.clone(), doc);
                                 }
                             }
@@ -487,12 +548,11 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                                         .map(|(p, t)| format!("{}: {}", p.name, t))
                                         .collect();
                                     let bind = ext.binding.as_deref().unwrap_or("host");
-                                    let doc = format!(
-                                        "```flow\nextern {:?} fn {}({}) -> {}\n```\n\nCapability: `ffi.call`",
-                                        bind,
-                                        ext.name,
-                                        ps.join(", "),
-                                        ret
+                                    let label = format!("extern {:?} fn {}({}) -> {}", bind, ext.name, ps.join(", "), ret);
+                                    let doc = format!("```flow\n{}\n```\n\nCapability: `ffi.call`", label);
+                                    state.signatures.insert(
+                                        ext.name.clone(),
+                                        FnSignatureInfo { label, params: ps, doc: doc.clone() },
                                     );
                                     state.hover_docs.insert(ext.name.clone(), doc);
                                 }
@@ -600,6 +660,305 @@ fn ranges_overlap(a: (usize, usize, usize, usize), b: (usize, usize, usize, usiz
     !a_end_before_b && !b_end_before_a
 }
 
+// ==================== Completion, Signature Help, Rename & Semantic Tokens ====================
+
+const FLOW_KEYWORDS: &[&str] = &[
+    "fn", "let", "type", "enum", "extern", "match", "test", "import",
+    "require", "ensure", "if", "else", "true", "false", "result",
+];
+
+const BUILTIN_TYPES: &[&str] = &["Int", "Float", "String", "Bool", "Unit", "List", "Map", "Result"];
+
+const SEMANTIC_TOKEN_LEGEND: &[&str] = &[
+    "keyword", "type", "enum", "enumMember", "function", "variable",
+    "number", "string", "operator", "parameter",
+];
+
+fn line_prefix(text: &str, line0: usize, col0: usize) -> String {
+    let Some(line) = text.lines().nth(line0) else {
+        return String::new();
+    };
+    line.chars().take(col0).collect()
+}
+
+fn ident_prefix(before: &str) -> &str {
+    let mut start = before.len();
+    for (idx, ch) in before.char_indices().rev() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            start = idx;
+        } else {
+            break;
+        }
+    }
+    &before[start..]
+}
+
+fn build_completion_json(state: &DocState, line0: usize, col0: usize) -> String {
+    let before = line_prefix(&state.text, line0, col0);
+    let mut items = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // Context: inside `import "std/..."`
+    if let Some(imp_idx) = before.rfind("import \"") {
+        let partial = &before[imp_idx + 8..];
+        if !partial.contains('"') {
+            for m in ALL_STD_MODULES {
+                if m.starts_with(partial) {
+                    items.push(format!(
+                        "{{\"label\":{},\"kind\":9,\"detail\":\"Flow stdlib module\"}}",
+                        json_escape(m)
+                    ));
+                }
+            }
+            return format!("[{}]", items.join(","));
+        }
+    }
+
+    let prefix = ident_prefix(&before);
+    let matches = |label: &str| prefix.is_empty() || label.starts_with(prefix);
+
+    let mut push_item = |label: &str, kind: u8, detail: &str| {
+        if matches(label) && seen.insert(label.to_string()) {
+            items.push(format!(
+                "{{\"label\":{},\"kind\":{},\"detail\":{}}}",
+                json_escape(label),
+                kind,
+                json_escape(detail)
+            ));
+        }
+    };
+
+    // User-declared functions, types, enums, variants, lets
+    for name in &state.fn_names {
+        let detail = state.signatures.get(name).map(|s| s.label.as_str()).unwrap_or("fn");
+        push_item(name, 3, detail);
+    }
+    for name in &state.type_names {
+        push_item(name, 22, "type");
+    }
+    for name in &state.enum_names {
+        push_item(name, 13, "enum");
+    }
+    for name in &state.variant_names {
+        push_item(name, 20, "variant");
+    }
+    for name in &state.let_names {
+        push_item(name, 6, "let");
+    }
+    // Keywords & builtin types
+    for kw in FLOW_KEYWORDS {
+        push_item(kw, 14, "keyword");
+    }
+    for ty in BUILTIN_TYPES {
+        push_item(ty, 7, "builtin type");
+    }
+    // All builtins / std/*
+    for name in ALL_BUILTIN_NAMES {
+        if let Some(sig) = builtin_sig(name) {
+            let ps: Vec<String> = sig.params.iter().map(|t| t.to_string()).collect();
+            let mut detail = format!("({}) -> {}", ps.join(", "), sig.ret);
+            if let Some(m) = std_module_for_builtin(name) {
+                detail.push_str(&format!("  [{}]", m));
+            }
+            push_item(name, 3, &detail);
+        }
+    }
+    format!("[{}]", items.join(","))
+}
+
+fn find_enclosing_call(text: &str, line0: usize, col0: usize) -> Option<(String, usize)> {
+    // Convert (line0, col0) to char offset.
+    let mut offset = 0usize;
+    let mut cur_line = 0usize;
+    let mut cur_col = 0usize;
+    let chars: Vec<char> = text.chars().collect();
+    while offset < chars.len() && (cur_line < line0 || (cur_line == line0 && cur_col < col0)) {
+        if chars[offset] == '\n' {
+            cur_line += 1;
+            cur_col = 0;
+        } else {
+            cur_col += 1;
+        }
+        offset += 1;
+    }
+
+    let mut depth = 0i32;
+    let mut commas = 0usize;
+    let mut i = offset;
+    while i > 0 {
+        i -= 1;
+        match chars[i] {
+            ')' => depth += 1,
+            '(' => {
+                if depth == 0 {
+                    // Read identifier immediately before '(' (skipping spaces).
+                    let mut j = i;
+                    while j > 0 && chars[j - 1] == ' ' {
+                        j -= 1;
+                    }
+                    let end = j;
+                    while j > 0 && (chars[j - 1].is_ascii_alphanumeric() || chars[j - 1] == '_') {
+                        j -= 1;
+                    }
+                    if j < end {
+                        let name: String = chars[j..end].iter().collect();
+                        return Some((name, commas));
+                    }
+                    return None;
+                }
+                depth -= 1;
+            }
+            ',' if depth == 0 => commas += 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn build_signature_help_json(state: &DocState, line0: usize, col0: usize) -> String {
+    let Some((callee, active_param)) = find_enclosing_call(&state.text, line0, col0) else {
+        return "null".to_string();
+    };
+    let sig_info = state.signatures.get(&callee).cloned().or_else(|| {
+        let sig = builtin_sig(&callee)?;
+        let ps: Vec<String> = sig.params.iter().map(|t| t.to_string()).collect();
+        let label = format!("fn {}({}) -> {}", callee, ps.join(", "), sig.ret);
+        let doc = builtin_hover(&callee).unwrap_or_default();
+        Some(FnSignatureInfo { label, params: ps, doc })
+    });
+    let Some(info) = sig_info else {
+        return "null".to_string();
+    };
+    let active = if info.params.is_empty() {
+        0
+    } else {
+        active_param.min(info.params.len() - 1)
+    };
+    let params_json: Vec<String> = info
+        .params
+        .iter()
+        .map(|p| format!("{{\"label\":{}}}", json_escape(p)))
+        .collect();
+    format!(
+        "{{\"signatures\":[{{\"label\":{},\"documentation\":{{\"kind\":\"markdown\",\"value\":{}}},\"parameters\":[{}]}}],\"activeSignature\":0,\"activeParameter\":{}}}",
+        json_escape(&info.label),
+        json_escape(&info.doc),
+        params_json.join(","),
+        active
+    )
+}
+
+fn valid_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_') && lookup_keyword(name).is_none()
+}
+
+fn token_at_pos<'a>(tokens: &'a [crate::token::Token], line0: usize, col0: usize) -> Option<&'a crate::token::Token> {
+    let line1 = line0 + 1;
+    let col1 = col0 + 1;
+    tokens.iter().find(|t| {
+        t.kind == TokenKind::Ident
+            && t.span.line == line1
+            && col1 >= t.span.col
+            && col1 <= t.span.end_col.max(t.span.col)
+    })
+}
+
+fn build_semantic_tokens_json(state: &DocState, filename: &str) -> String {
+    let Ok(tokens) = Lexer::new(&state.text, filename).tokenize() else {
+        return "{\"data\":[]}".to_string();
+    };
+    let mut data: Vec<u32> = Vec::new();
+    let mut prev_line: usize = 0;
+    let mut prev_col: usize = 0;
+
+    for tok in &tokens {
+        if tok.kind == TokenKind::Eof || tok.span.line != tok.span.end_line {
+            continue;
+        }
+        let token_type: Option<u32> = match tok.kind {
+            TokenKind::Fn
+            | TokenKind::Let
+            | TokenKind::Type
+            | TokenKind::Enum
+            | TokenKind::Extern
+            | TokenKind::Match
+            | TokenKind::Test
+            | TokenKind::Import
+            | TokenKind::Require
+            | TokenKind::Ensure
+            | TokenKind::If
+            | TokenKind::Else
+            | TokenKind::True
+            | TokenKind::False => Some(0), // keyword
+            TokenKind::Int | TokenKind::Float => Some(6), // number
+            TokenKind::Str => Some(7), // string
+            TokenKind::PipeOp
+            | TokenKind::Arrow
+            | TokenKind::FatArrow
+            | TokenKind::Eq
+            | TokenKind::Neq
+            | TokenKind::Lt
+            | TokenKind::Lte
+            | TokenKind::Gt
+            | TokenKind::Gte
+            | TokenKind::And
+            | TokenKind::Or
+            | TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::Bang
+            | TokenKind::Question => Some(8), // operator
+            TokenKind::Ident => {
+                if BUILTIN_TYPES.contains(&tok.lexeme.as_str()) || state.type_names.contains(&tok.lexeme) {
+                    Some(1) // type
+                } else if state.enum_names.contains(&tok.lexeme) {
+                    Some(2) // enum
+                } else if state.variant_names.contains(&tok.lexeme) {
+                    Some(3) // enumMember
+                } else if state.fn_names.contains(&tok.lexeme) || ALL_BUILTIN_NAMES.contains(&tok.lexeme.as_str()) {
+                    Some(4) // function
+                } else if state.param_names.contains(&tok.lexeme) {
+                    Some(9) // parameter
+                } else {
+                    Some(5) // variable
+                }
+            }
+            _ => None,
+        };
+        let Some(tt) = token_type else {
+            continue;
+        };
+        let line0 = tok.span.line.saturating_sub(1);
+        let col0 = tok.span.col.saturating_sub(1);
+        let len = tok.span.end_col.saturating_sub(tok.span.col).max(tok.lexeme.chars().count());
+        let delta_line = line0.saturating_sub(prev_line) as u32;
+        let delta_start = if delta_line == 0 {
+            col0.saturating_sub(prev_col) as u32
+        } else {
+            col0 as u32
+        };
+        data.push(delta_line);
+        data.push(delta_start);
+        data.push(len as u32);
+        data.push(tt);
+        data.push(0); // modifiers
+        prev_line = line0;
+        prev_col = col0;
+    }
+
+    let nums: Vec<String> = data.iter().map(|n| n.to_string()).collect();
+    format!("{{\"data\":[{}]}}", nums.join(","))
+}
+
 // ==================== Main LSP Dispatch Loop ====================
 
 pub fn handle_lsp_stream(reader: &mut impl BufRead, writer: &mut impl Write) {
@@ -615,7 +974,11 @@ pub fn handle_lsp_stream(reader: &mut impl BufRead, writer: &mut impl Write) {
         match method {
             "initialize" => {
                 let req_id = id.unwrap_or_else(|| "1".to_string());
-                let caps = "{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"codeActionProvider\":true,\"documentFormattingProvider\":true}";
+                let legend: Vec<String> = SEMANTIC_TOKEN_LEGEND.iter().map(|t| json_escape(t)).collect();
+                let caps = format!(
+                    "{{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"codeActionProvider\":true,\"documentFormattingProvider\":true,\"completionProvider\":{{\"triggerCharacters\":[\".\",\"/\",\"\\\"\"]}},\"signatureHelpProvider\":{{\"triggerCharacters\":[\"(\",\",\"]}},\"renameProvider\":{{\"prepareProvider\":true}},\"semanticTokensProvider\":{{\"legend\":{{\"tokenTypes\":[{}],\"tokenModifiers\":[]}},\"full\":true}}}}",
+                    legend.join(",")
+                );
                 let resp = format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"capabilities\":{},\"serverInfo\":{{\"name\":\"flow-lsp\",\"version\":{}}}}}}}",
                     req_id,
@@ -753,6 +1116,89 @@ pub fn handle_lsp_stream(reader: &mut impl BufRead, writer: &mut impl Write) {
                         }
                     }
                     None => "[]".to_string(),
+                };
+                write_lsp_message(writer, &format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}", req_id, result));
+            }
+            "textDocument/completion" => {
+                let req_id = id.unwrap_or_else(|| "null".to_string());
+                let uri = msg.get("params").and_then(|p| p.get("textDocument")).and_then(|d| d.get("uri")).and_then(|v| v.as_str());
+                let line = msg.get("params").and_then(|p| p.get("position")).and_then(|pos| pos.get("line")).and_then(|v| v.as_usize());
+                let col = msg.get("params").and_then(|p| p.get("position")).and_then(|pos| pos.get("character")).and_then(|v| v.as_usize());
+                let result = match (uri.and_then(|u| docs.get(u)), line, col) {
+                    (Some(state), Some(l), Some(c)) => build_completion_json(state, l, c),
+                    _ => "[]".to_string(),
+                };
+                write_lsp_message(writer, &format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}", req_id, result));
+            }
+            "textDocument/signatureHelp" => {
+                let req_id = id.unwrap_or_else(|| "null".to_string());
+                let uri = msg.get("params").and_then(|p| p.get("textDocument")).and_then(|d| d.get("uri")).and_then(|v| v.as_str());
+                let line = msg.get("params").and_then(|p| p.get("position")).and_then(|pos| pos.get("line")).and_then(|v| v.as_usize());
+                let col = msg.get("params").and_then(|p| p.get("position")).and_then(|pos| pos.get("character")).and_then(|v| v.as_usize());
+                let result = match (uri.and_then(|u| docs.get(u)), line, col) {
+                    (Some(state), Some(l), Some(c)) => build_signature_help_json(state, l, c),
+                    _ => "null".to_string(),
+                };
+                write_lsp_message(writer, &format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}", req_id, result));
+            }
+            "textDocument/prepareRename" => {
+                let req_id = id.unwrap_or_else(|| "null".to_string());
+                let uri = msg.get("params").and_then(|p| p.get("textDocument")).and_then(|d| d.get("uri")).and_then(|v| v.as_str());
+                let line = msg.get("params").and_then(|p| p.get("position")).and_then(|pos| pos.get("line")).and_then(|v| v.as_usize());
+                let col = msg.get("params").and_then(|p| p.get("position")).and_then(|pos| pos.get("character")).and_then(|v| v.as_usize());
+                let result = match (uri, uri.and_then(|u| docs.get(u)), line, col) {
+                    (Some(u), Some(state), Some(l), Some(c)) => {
+                        match Lexer::new(&state.text, uri_to_filename(u)).tokenize() {
+                            Ok(tokens) => match token_at_pos(&tokens, l, c) {
+                                Some(tok) => {
+                                    let (sl, sc, el, ec) = span_to_range(Some(&tok.span));
+                                    format!("{{\"range\":{},\"placeholder\":{}}}", range_json(sl, sc, el, ec), json_escape(&tok.lexeme))
+                                }
+                                None => "null".to_string(),
+                            },
+                            Err(_) => "null".to_string(),
+                        }
+                    }
+                    _ => "null".to_string(),
+                };
+                write_lsp_message(writer, &format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}", req_id, result));
+            }
+            "textDocument/rename" => {
+                let req_id = id.unwrap_or_else(|| "null".to_string());
+                let uri = msg.get("params").and_then(|p| p.get("textDocument")).and_then(|d| d.get("uri")).and_then(|v| v.as_str());
+                let line = msg.get("params").and_then(|p| p.get("position")).and_then(|pos| pos.get("line")).and_then(|v| v.as_usize());
+                let col = msg.get("params").and_then(|p| p.get("position")).and_then(|pos| pos.get("character")).and_then(|v| v.as_usize());
+                let new_name = msg.get("params").and_then(|p| p.get("newName")).and_then(|v| v.as_str());
+                let result = match (uri, uri.and_then(|u| docs.get(u)), line, col, new_name) {
+                    (Some(u), Some(state), Some(l), Some(c), Some(nn)) if valid_identifier(nn) => {
+                        match Lexer::new(&state.text, uri_to_filename(u)).tokenize() {
+                            Ok(tokens) => match token_at_pos(&tokens, l, c).map(|t| t.lexeme.clone()) {
+                                Some(old_name) => {
+                                    let edits: Vec<String> = tokens
+                                        .iter()
+                                        .filter(|t| t.kind == TokenKind::Ident && t.lexeme == old_name)
+                                        .map(|t| {
+                                            let (sl, sc, el, ec) = span_to_range(Some(&t.span));
+                                            format!("{{\"range\":{},\"newText\":{}}}", range_json(sl, sc, el, ec), json_escape(nn))
+                                        })
+                                        .collect();
+                                    format!("{{\"changes\":{{{}:[{}]}}}}", json_escape(u), edits.join(","))
+                                }
+                                None => "null".to_string(),
+                            },
+                            Err(_) => "null".to_string(),
+                        }
+                    }
+                    _ => "null".to_string(),
+                };
+                write_lsp_message(writer, &format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}", req_id, result));
+            }
+            "textDocument/semanticTokens/full" => {
+                let req_id = id.unwrap_or_else(|| "null".to_string());
+                let uri = msg.get("params").and_then(|p| p.get("textDocument")).and_then(|d| d.get("uri")).and_then(|v| v.as_str());
+                let result = match (uri, uri.and_then(|u| docs.get(u))) {
+                    (Some(u), Some(state)) => build_semantic_tokens_json(state, uri_to_filename(u)),
+                    _ => "{\"data\":[]}".to_string(),
                 };
                 write_lsp_message(writer, &format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{}}}", req_id, result));
             }
