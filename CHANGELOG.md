@@ -3,25 +3,34 @@
 All notable changes to **Flow (`flow-lang`)** are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+
+## [1.1.0] — 2026-12-31
 ### Added
-- **Browser Playground (`flow-wasm/` + `playground/`):** Zero-dependency C-ABI `wasm32` build (`~592 KB` `.wasm`) deployed to GitHub Pages via `.github/workflows/pages.yml` (`build`/`deploy` jobs) with Run/Verify/Format/Apply Fix and bytecode disassembly.
-- **Stdlib expansion (25 modules, 129 builtins):**
+- **Tamper-evident Trust Receipts & `--strict-policy`:** `flow verify` now emits a crisp human receipt card and `verify --json` adds `receipt_version: 1`, `source_sha256`, `fuel_bounded`, `max_steps`, `external_escape`, and `unsafe_external_ffi`. Passing `--strict-policy` to `flow verify` or `flow run` fails closed before execution if any required capability is undeclared.
+- **Self Tail-Call Optimization (`OpCode::TailCall`):** Direct self tail calls reuse the current stack frame with zero-clone `stack.swap` (still checking `require` and burning `--max-steps` fuel `R007`; disabled whenever a runtime `ensure` must run on return).
+- **Browser Playground (`flow-wasm/` + `playground/`):** Zero-dependency C-ABI `wasm32` build (`~592 KB` `.wasm`) deployed to GitHub Pages (`.github/workflows/pages.yml`), flat IDE redesign with custom thin scrollbars and custom `Fuel` dropdown, Trust Receipt tab, lazy-loaded two-column Docs sheet (`Tour`, `Stdlib`, `Errors`, `Python ↔ Flow`), `Ctrl+K` quick-search, `? Explain <code>` buttons, Undo-safe snippet loading, dev-only `examples/export_docs.rs`, and `tests/docs_sync.rs` CI drift gate (`deny_all()` + `200,000` fuel).
+- **Stdlib expansion (25 modules, 133 builtins):**
   - New pure zero-dep modules: `std/test` (`assert_eq`, `assert_ok`, `assert_err`, `approx_eq`), `std/toml` (`toml_parse`, `toml_get_str`, `toml_get_int`), and `std/yaml` (`yaml_parse`, `yaml_stringify`).
-  - Upgraded `std/csv` to RFC 4180 (`csv_parse` with quoted fields/escaped quotes/embedded newlines) + `csv_stringify`.
-  - Extended `std/json` (`json_stringify`, `json_get_list_str`, `json_get_list_int`), `std/hash` (`sha512` FIPS 180-4, `hmac_sha256` RFC 2104), and `std/math` (`sin`, `cos`, `log`, `clamp_int`, `clamp_float`).
-  - Feature-gated additions: `std/sqlite` parameterized queries (`db_exec_params`, `db_query_params`, mapped to `db.sqlite`) and `std/regex` `regex_captures`.
+  - Upgraded `std/csv` to RFC 4180 (`csv_parse` with quoted fields, escaped quotes, embedded newlines) + `csv_stringify`.
+  - Extended `std/fs` (`exists`, `list_dir`, `mkdir_all`, `remove_file`), `std/json` (`json_stringify`, `json_get_list_str`, `json_get_list_int`), `std/hash` (`sha512` FIPS 180-4, `hmac_sha256` RFC 2104), and `std/math` (`sin`, `cos`, `log`, `clamp_int`, `clamp_float`).
+  - Feature-gated additions: `std/sqlite` parameterized queries (`db_exec_params`, `db_query_params`) and `std/regex` `regex_captures`.
 - **Interprocedural `ensure` propagation:** `fn_ensure_return_range` records parameter-independent `IntRange` return summaries so callers catch downstream `require` violations (`C001`) statically.
 - **Cross-file LSP go-to-definition:** `textDocument/definition` resolves imported `.fl` files and returns real `file://` URIs.
 - **Configurable WASM fuel:** Added `FlowVM.wasm_fuel` (default `1_000_000`) and `set_wasm_fuel()`.
-- **Distribution:** PyPI distribution renamed to `prism-flow-lang` (`import flow_lang`), opt-in Trusted Publishing in `wheels.yml`, VS Code extension renamed to `prism-flow-lang` (*Flow Language (Prism)*) with automated `.vsix` builds (`vscode.yml`), and idempotent `packaging/update_manifests.py` populated for `v1.0.1`.
-- **Tests:** Added `vm_perf_tests.rs`, `stdlib_gaps_tests.rs`, and `item5_tests.rs` (`36` default / `43` `--features full` Rust tests).
+- **Distribution:** PyPI package `prism-flow-lang` (`import flow_lang`, opt-in Trusted Publishing in `wheels.yml`), VS Code extension `prism-flow-lang` (*Flow Language (Prism)*) with automated `.vsix` builds (`vscode.yml`), and idempotent `packaging/update_manifests.py`.
+- **Tests:** Added `vm_perf_tests.rs`, `stdlib_gaps_tests.rs`, `item5_tests.rs`, `security_hardening_tests.rs`, `docs_sync.rs`, and `trust_and_tco_tests.rs` (**43 default / 50 `--features full`** Rust tests).
 
 ### Changed
-- **VM & pipeline performance:** Elided statically `"proven"` `ensure` contracts in `BytecodeCompiler::with_proofs`, boxed `ExternAdapterSpec` and `RecordData` (shrinking `Value` to `<= 48 B`), added zero-`Vec` `call_value_1` / `call_value_2` fast paths for higher-order builtins, and cached active frame state (`code`/`base`/`ip`) in `FlowVM::dispatch`. Measured wins: `fib(25)` in-proc `106.63 → 75.73 ms`, `fib(22)` vs Python v0.5 oracle `19.3x → 31.3x`, 10k HOF pipeline `14.14 → 7.84 ms`, `sum_n(500)` runtime contract `1.536 → 0.496 ms`, slim binary `1.93 → 1.92 MB`.
+- **VM & pipeline performance:** Elided statically `"proven"` `ensure` contracts in `BytecodeCompiler::with_proofs`, boxed `ExternAdapterSpec` and `RecordData` (keeping `Value <= 48 B`), added zero-`Vec` `call_value_1` / `call_value_2` fast paths for higher-order builtins, and cached active frame state (`code`/`base`/`ip`) in `FlowVM::dispatch`. Measured wins: `fib(25)` in-proc `106.63 → 75.73 ms`, `fib(22)` vs Python v0.5 oracle `19.3x → 31.3x`, 10k HOF pipeline `14.14 → 7.84 ms`, `sum_n(500)` runtime contract `1.536 → 0.496 ms`.
 
 ### Fixed
-- **Subprocess safety:** Enforced timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()`, threaded pipe draining, and a `4 MB` stdout cap on `extern "cmd:..."` calls in `interop.rs`.
-- **Re-entry stack safety:** Lowered `FlowVM.max_reentry_depth` from `120` to `32` so deeply recursive higher-order callbacks return `R005` cleanly instead of overflowing Windows debug thread stacks.
+- **VS Code LSP `--stdio` crash:** Removed `transport: TransportKind.stdio` from `extension.ts` (which caused `vscode-languageclient` to append `--stdio`) and accepted `--stdio` as a compatibility no-op in `flow lsp`.
+- **HTTP/AI timeouts & body cap:** Added `FLOW_HTTP_TIMEOUT_MS` (default `15,000 ms`) and a `4 MB` response-body cap in `std/http` and `std/ai`.
+- **Checked `i64` arithmetic:** Switched VM `Add`/`Sub`/`Mul`/`Div`/`Mod`/`Neg` to `checked_*`, returning `R001` cleanly instead of panicking in debug or wrapping in release.
+- **Wildcard SSRF IP guard:** Fixed IPv6 bracket & `#fragment` parsing in `extract_url_host` and blocked loopback, RFC1918, CGNAT, link-local/metadata, ULA, IPv4-mapped IPv6, and `localhost`/`*.localhost` under wildcard allowlists.
+- **Subprocess safety:** Enforced timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()`, threaded pipe draining, and a `4 MB` stdout cap on `extern "cmd:..."`.
+- **Re-entry stack safety:** Lowered `FlowVM.max_reentry_depth` from `120` to `32` so deeply recursive higher-order callbacks return `R005` instead of overflowing Windows debug thread stacks.
+- **REPL polish:** Updated banner to use `env!("CARGO_PKG_VERSION")` and enabled `.with_proofs(&checker.contract_proofs)`.
 
 ## [1.0.1] — 2026-12-30
 ### Fixed
@@ -55,7 +64,8 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 - Initial Rust port (`flow-rs/`) with flat-stack `Copy`-opcode VM, `--max-steps` fuel limit (`R007`), `flow init`/`fmt`/`test`/`repl`/`inspect`/`add`, `extern "cmd:..."`, `std/map`, deny-by-default sandboxing, and cross-platform installers.
 - Frozen Python v0.5 reference oracle (`flow/`, `55/55` tests).
 
-[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/prism-universe/flow-lang/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/prism-universe/flow-lang/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/prism-universe/flow-lang/compare/v0.6.0...v1.0.0
 [0.6.0]: https://github.com/prism-universe/flow-lang/compare/v0.5.0...v0.6.0

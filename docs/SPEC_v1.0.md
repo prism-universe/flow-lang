@@ -1,6 +1,6 @@
 # Flow Language Specification — v1.0.0
 
-**Status:** Stable (`1.0.x`, current `1.0.1`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
+**Status:** Stable (`1.x`, current `1.1.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
 
 ---
 
@@ -46,8 +46,8 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 
 | Capability Tag | Triggering APIs | CLI Flag / `flow.toml` Key |
 | :--- | :--- | :--- |
-| `fs.read` | `read_file` | `--allow-read=<dir>` / `allow_read` |
-| `fs.write` | `write_file` | `--allow-write=<dir>` / `allow_write` |
+| `fs.read` | `read_file`, `exists`, `list_dir` | `--allow-read=<dir>` / `allow_read` |
+| `fs.write` | `write_file`, `mkdir_all`, `remove_file` | `--allow-write=<dir>` / `allow_write` |
 | `net.http` | `http_get`, `http_post`, `http_request`, `ai_complete`, `ai_json` | `--allow-net=<host>` / `allow_net` |
 | `env.read` | `env_get` | `--allow-env=<KEY>` / `allow_env` |
 | `ffi.call` | `extern fn` / `extern "cmd:..."` | `--allow-ffi=<pat>` / `allow_ffi` |
@@ -56,10 +56,12 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 
 - Paths are canonicalized before prefix matching to block `../` traversal.
 - Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), `max_reentry_depth` is capped at `32` (`R005`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
-- HTTP/AI clients disable automatic redirects and re-check `net.http` on every redirect hop (max 5).
+- HTTP/AI clients disable automatic redirects, re-check `net.http` on every redirect hop (max 5), enforce `FLOW_HTTP_TIMEOUT_MS` (default `15,000 ms`) and a `4 MB` response-body cap, and block private/loopback/link-local/metadata IPs under wildcard allowlists.
 - SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) so SQL cannot escape `:memory:` or `--allow-db` directories.
 - `extern "cmd:..."` enforces a timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()` and a `4 MB` stdout cap.
 - `std/wasm` fuel is configurable via `FlowVM.wasm_fuel` / `set_wasm_fuel()` (default `1,000,000`).
+- VM integer arithmetic uses `checked_*` returning `R001` on overflow; direct self tail calls reuse stack frames (`OpCode::TailCall`) while still burning fuel (`R007`) and checking `require`.
+- `flow verify` emits tamper-evident Trust Receipts (`source_sha256`, `fuel_bounded`, `external_escape`, `contracts`); `--strict-policy` fails closed before execution on undeclared capabilities.
 
 ## 6. `flow.toml` & `flow.lock` Schemas
 ```toml

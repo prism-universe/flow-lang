@@ -82,8 +82,8 @@ flowchart LR
 | Command | Purpose |
 | :--- | :--- |
 | `flow init my-app` | Scaffold `flow.toml`, `main.fl`, and `tests/basic.fl` |
-| `flow run main.fl` | Run inside deny-by-default sandbox (auto-reads `flow.toml` & `--max-steps`) |
-| `flow verify --json main.fl` | Type check + contract proof counts + capability diff vs `flow.toml` |
+| `flow run [--strict-policy] main.fl` | Run inside deny-by-default sandbox (auto-reads `flow.toml` & `--max-steps`; `--strict-policy` fails closed on undeclared capabilities) |
+| `flow verify [--json] [--strict-policy] main.fl` | Tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, fuel bound, VM-escape check, capability diff vs `flow.toml`) |
 | `flow fix --write main.fl` | Apply machine-applicable error patches and re-check |
 | `flow inspect --json main.fl` | Export types, enums, signatures, `std_modules`, proofs & capabilities |
 | `flow test main.fl` | Execute inline `test "name" { ... }` blocks (`~1–2 ms` on small suites) |
@@ -136,7 +136,7 @@ res = flow_lang.run(
 <details>
 <summary><b>Stdlib &amp; optional Cargo feature profiles</b></summary>
 
-- **20 zero-dep modules (129 total builtins across 25 modules):** `fs`, `json` (`json_stringify`, list getters), `str`, `math` (`sin`, `cos`, `log`, `clamp_*`), `list`, `map`, `hash` (`sha256`, `sha512`, `hmac_sha256`), `time` (mock clock + ISO-8601), `base64`, `bytes`, `path`, `url`, `template`, `log`, `uuid` (OS entropy), `csv` (RFC 4180 + `csv_stringify`), `toml`, `yaml`, `test` (`assert_eq`/`assert_ok`/`assert_err`/`approx_eq`), `env` — plus pure `cosine_similarity` in `std/ai`.
+- **20 zero-dep modules (133 total builtins across 25 modules):** `fs` (`read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file`), `json` (`json_stringify`, list getters), `str`, `math` (`sin`, `cos`, `log`, `clamp_*`), `list`, `map`, `hash` (`sha256`, `sha512`, `hmac_sha256`), `time` (mock clock + ISO-8601), `base64`, `bytes`, `path`, `url`, `template`, `log`, `uuid` (OS entropy), `csv` (RFC 4180 + `csv_stringify`), `toml`, `yaml`, `test` (`assert_eq`/`assert_ok`/`assert_err`/`approx_eq`), `env` — plus pure `cosine_similarity` in `std/ai`.
 - **5 opt-in features** (`cargo build --release --manifest-path flow-rs/Cargo.toml --features <name>`):
   `regex` (`std/regex`, incl. `regex_captures`), `http` (`std/http`, `ureq`+`rustls`), `sqlite` (`std/sqlite`, bundled + parameterized `db_*_params`), `wasm` (`std/wasm`, fuel-metered `wasmi` + string ABI), `ai` (`std/ai` LLM calls), or `full`.
 </details>
@@ -169,7 +169,7 @@ res = flow_lang.run(
 | [`flow-wasm/`](flow-wasm/) + [`playground/`](playground/) | Zero-dep `~592 KB` WebAssembly build + static browser playground |
 | [`flow-rs/editors/vscode/`](flow-rs/editors/vscode/) | VS Code extension (`prism-flow-lang` / *Flow Language (Prism)*) wired to `flow lsp` |
 | [`flow-rs/scripts/diff_oracle.py`](flow-rs/scripts/diff_oracle.py) | Differential parity harness vs frozen Python v0.5 oracle (`11/11` matched) |
-| [`flow-rs/tests/`](flow-rs/tests/) | 7 integration suites: audit regressions, VM perf & contract elision, stdlib gaps, LSP, interproc/parity/timeout (`36` default / `43` `--features full`) |
+| [`flow-rs/tests/`](flow-rs/tests/) | 9 integration suites: audit regressions, VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interproc/parity/timeout, `docs_sync` (`43` default / `50` `--features full`) |
 | [`registry/index.json`](registry/index.json) | Static registry prototype (1 sample package, `postinstall: false`) |
 
 ---
@@ -178,4 +178,4 @@ res = flow_lang.run(
 
 [SPEC v1.0](docs/SPEC_v1.0.md) · [Getting Started](docs/GETTING_STARTED.md) · [Examples](docs/EXAMPLES.md) · [Story of Flow](docs/FLOW_DOCUMENTARY.md) · [Distribution](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [License (Apache-2.0)](LICENSE)
 
-*Layout: `flow-rs/` (23 files, 11,558 lines, 36 default / 43 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
+*Layout: `flow-rs/` (23 files, 12,004 lines, 43 default / 50 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*

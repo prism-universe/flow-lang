@@ -91,9 +91,9 @@ max_steps = 500000
 
 | Command | Purpose |
 | :--- | :--- |
-| `flow run <file.fl> [flags]` | Execute a Flow script (deny-by-default sandbox; auto-loads sibling `flow.toml`). |
+| `flow run <file.fl> [flags]` | Execute a Flow script (deny-by-default sandbox; auto-loads sibling `flow.toml`; `--strict-policy` fails closed on undeclared capabilities). |
 | `flow check <file.fl> [--json]` | Type-check, verify static contracts, and emit capability manifest. |
-| `flow verify <file.fl> [--json]` | Type-check, summarize `proven`/`runtime` contracts, and diff capabilities vs `flow.toml`. |
+| `flow verify <file.fl> [--json] [--strict-policy]` | Print tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, fuel bound, VM-escape check, capability diff vs `flow.toml`). |
 | `flow fix <file.fl> [--write] [--json]` | Iteratively apply machine-applicable `FlowError.replacement` patches (BOM-safe) and re-check. |
 | `flow inspect --json <file.fl>` | Emit full schema: types, enums, functions, externs, tests, `std_modules`, `enabled_features`, `required_capabilities`, `required_ffi`, and `contract_proofs`. |
 | `flow test <file.fl> [flags]` | Run all `test "name" { ... }` blocks in isolation with timing. |
@@ -105,6 +105,7 @@ max_steps = 500000
 | `flow init [dir]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`). |
 
 ### Sandbox & Execution Flags (`flow run` / `flow test`)
+- `--strict-policy` — Fail closed before execution if any required capability is undeclared (`flow run` / `flow verify`)
 - `--allow-all` — Grant all capabilities (for trusted local scripts only)
 - `--allow-read=<dir>` — Allow reading strictly inside `<dir>` (canonicalized against `../` traversal)
 - `--allow-write=<dir>` — Allow writing strictly inside `<dir>`
@@ -202,7 +203,7 @@ Import local files with `import "./helpers.fl"` (diamond imports deduplicated; c
 | `std/test` | `assert_eq`, `assert_ok`, `assert_err`, `approx_eq` | pure |
 | `std/hash` | `sha256`, `sha512`, `hmac_sha256` | pure |
 | `std/time` | `unix_time_ms`, `format_iso8601`, `parse_iso8601`, `add_seconds`, `diff_ms`, `set_mock_clock_ms`, `clear_mock_clock` | pure |
-| `std/fs` | `read_file`, `write_file` | `fs.read`, `fs.write` |
+| `std/fs` | `read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file` | `fs.read`, `fs.write` |
 | `std/env` | `env_get` | `env.read` |
 | `std/http` | `http_get`, `http_post`, `http_request` *(requires `--features http`)* | `net.http` |
 | `std/regex` | `regex_match`, `regex_find`, `regex_find_all`, `regex_replace`, `regex_captures` *(requires `--features regex`)* | pure |
