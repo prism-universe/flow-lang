@@ -1731,7 +1731,7 @@ print(str(burn(35)))
       const box = document.createElement("div");
       box.className = "err-box";
       const loc = err.span ? `${err.span.file}:${err.span.line}:${err.span.col}` : "";
-      box.innerHTML = `<div class="err-head"><span class="pill err">${escapeHtml(err.code)}</span><span>${escapeHtml(err.kind)}</span><button class="explain-btn" type="button" data-explain="${escapeHtml(err.code)}">? Explain ${escapeHtml(err.code)}</button>${loc ? `<span style="margin-left:auto;font-family:var(--mono);font-size:11.5px;opacity:.85">${escapeHtml(loc)}</span>` : ""}</div>`;
+      box.innerHTML = `<div class="err-head"><span class="pill err">${escapeHtml(err.code)}</span><span>${escapeHtml(err.kind)}</span><button class="explain-btn" type="button" data-explain="${escapeHtml(err.code)}">? Explain ${escapeHtml(err.code)}</button><a class="explain-btn" style="text-decoration:none" href="./handbook.html#err=${encodeURIComponent(err.code)}" target="_blank" rel="noopener">Handbook ↗</a>${loc ? `<span style="margin-left:auto;font-family:var(--mono);font-size:11.5px;opacity:.85">${escapeHtml(loc)}</span>` : ""}</div>`;
       const exBtn = box.querySelector("[data-explain]");
       if (exBtn) exBtn.onclick = () => openDocsError(err.code);
       const msg = document.createElement("div");

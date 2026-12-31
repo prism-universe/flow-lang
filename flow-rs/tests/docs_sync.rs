@@ -13,7 +13,9 @@ use std::process::Command;
 use flow::capabilities::CapabilityPolicy;
 use flow::checker::TypeChecker;
 use flow::compiler::BytecodeCompiler;
+use flow::lexer::Lexer;
 use flow::loader::load_program;
+use flow::parser::Parser;
 use flow::stdlib::{ALL_BUILTIN_NAMES, ALL_STD_MODULES};
 use flow::vm::FlowVM;
 
@@ -385,6 +387,12 @@ fn test_handbook_chapters_and_examples_execute_cleanly() {
             }
             "native_feature" => {
                 let _ = ex.get("explanation").and_then(JVal::as_str).expect("native_feature explanation");
+                let toks = Lexer::new(code, id)
+                    .tokenize()
+                    .unwrap_or_else(|e| panic!("native_feature example '{}' failed to lex: {:?}", id, e));
+                Parser::new(toks)
+                    .parse()
+                    .unwrap_or_else(|e| panic!("native_feature example '{}' failed to parse: {:?}", id, e));
             }
             other => panic!("invalid run_mode '{}' in example '{}'", other, id),
         }

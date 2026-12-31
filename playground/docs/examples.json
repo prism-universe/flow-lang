@@ -127,7 +127,7 @@
     "run_mode": "wasm_ok",
     "tags": ["Result", "?", "validation"],
     "summary": "Validate a user purchase workflow with short-circuiting `?` operators.",
-    "explanation": "Any `Err(msg)` returns immediately from `buy_item` without exceptions or hidden control flow.",
+    "explanation": "Any `Err(msg)` returns immediately from `buy` without exceptions or hidden control flow.",
     "code": "type User { name: String\n  age: Int\n  balance: Float }\nfn check_age(u: User, min_age: Int) -> Result<Unit, String> {\n  if u.age < min_age { Err(\"too young\") } else { Ok(()) }\n}\nfn charge(u: User, price: Float) -> Result<Float, String> {\n  if u.balance < price { Err(\"insufficient funds\") } else { Ok(u.balance - price) }\n}\nfn buy(u: User, price: Float, min_age: Int) -> Result<String, String> {\n  let _ = check_age(u, min_age)?\n  let rem = charge(u, price)?\n  Ok(u.name + \" left:\" + str(rem))\n}\nlet ada = User { name: \"Ada\", age: 25, balance: 50.0 }\nmatch buy(ada, 20.0, 18) {\n  Ok(msg) => print(msg)\n  Err(e) => print(\"ERR:\" + e)\n}",
     "expected_output": "Ada left:30.0\n"
   },
@@ -234,10 +234,10 @@
     "difficulty": "Intermediate",
     "run_mode": "wasm_ok",
     "tags": ["std/csv", "Result"],
-    "summary": "Parse quoted CSV fields with embedded commas and serialize back safely.",
-    "explanation": "`csv_parse` returns `Result<List<List<String>>, String>` following RFC 4180 quoting rules.",
-    "code": "import \"std/csv\"\nlet src = \"name,note\\nAda,\\\"hi, world\\\"\"\nmatch csv_parse(src) {\n  Ok(rows) => print(\"rows=\" + str(len(rows)) + \" note=\" + rows[1][1])\n  Err(e) => print(\"err=\" + e)\n}",
-    "expected_output": "rows=2 note=hi, world\n"
+    "summary": "Parse quoted CSV fields with embedded commas and serialize back with `csv_stringify`.",
+    "explanation": "`csv_parse` returns `Result<List<List<String>>, String>` following RFC 4180 quoting rules, and `csv_stringify` escapes quoted fields on output.",
+    "code": "import \"std/csv\"\nlet src = \"name,note\\nAda,\\\"hi, world\\\"\"\nmatch csv_parse(src) {\n  Ok(rows) => {\n    print(\"rows=\" + str(len(rows)) + \" note=\" + rows[1][1])\n    print(csv_stringify(rows))\n  }\n  Err(e) => print(\"err=\" + e)\n}",
+    "expected_output": "rows=2 note=hi, world\nname,note\nAda,\"hi, world\"\n"
   },
   {
     "id": "ex21-std-toml-yaml",
@@ -269,11 +269,11 @@
     "category": "Encoding & Crypto",
     "difficulty": "Beginner",
     "run_mode": "wasm_ok",
-    "tags": ["std/base64", "std/url", "std/path"],
-    "summary": "Round-trip Base64 and normalize cross-platform paths safely.",
-    "explanation": "Encoding helpers catch invalid input via `Result<String, String>` instead of throwing.",
-    "code": "import \"std/base64\"\nimport \"std/path\"\nlet enc = b64_encode(\"flow\")\nlet dec = match b64_decode(enc) {\n  Ok(s) => s\n  Err(e) => e\n}\nprint(enc + \" -> \" + dec + \" | \" + path_stem(\"dir/main.fl\"))",
-    "expected_output": "Zmxvdw== -> flow | main\n"
+    "tags": ["std/base64", "hex_encode", "url_encode"],
+    "summary": "Encode text using Base64, hexadecimal, and URL percent-encoding in one pass.",
+    "explanation": "Decoding counterparts (`b64_decode`, `hex_decode`, `url_decode`) return `Result<String, String>` instead of throwing.",
+    "code": "import \"std/base64\"\nlet b64 = b64_encode(\"flow\")\nlet dec = match b64_decode(b64) {\n  Ok(s) => s\n  Err(e) => e\n}\nprint(b64 + \" -> \" + dec)\nprint(\"hex=\" + hex_encode(\"hi\") + \" url=\" + url_encode(\"a b&c\"))",
+    "expected_output": "Zmxvdw== -> flow\nhex=6869 url=a%20b%26c\n"
   },
   {
     "id": "ex24-std-template",
@@ -318,7 +318,7 @@
     "difficulty": "Beginner",
     "run_mode": "wasm_denied",
     "tags": ["std/fs", "sandbox", "Result"],
-    "summary": "Denied filesystem calls return `Err(\"Permission denied: fs.read\")` cleanly.",
+    "summary": "Denied filesystem calls return `Err(\"Permission denied: fs.read is disabled for ...\")` cleanly.",
     "explanation": "Flow never crashes on denied capabilities — programs handle denials explicitly through `match` or `?`.",
     "code": "import \"std/fs\"\nmatch read_file(\"/etc/passwd\") {\n  Ok(s) => print(s)\n  Err(e) => print(e)\n}",
     "expected_output": "Permission denied: fs.read is disabled for \"/etc/passwd\"\n"
@@ -382,5 +382,53 @@
     "explanation": "Requires `--allow-ffi=cmd:python worker.py`. Enforces `FLOW_CMD_TIMEOUT_MS` (default `5,000 ms`) and a `4 MB` stdout cap.",
     "code": "extern \"cmd:python worker.py\" fn analyze(payload: String) -> Result<String, String>\nmatch analyze(\"{\\\"ok\\\":true}\") {\n  Ok(res) => print(res)\n  Err(e) => print(\"err:\" + e)\n}",
     "expected_output": "(depends on worker.py stdout JSON)"
+  },
+  {
+    "id": "ex33-std-bytes",
+    "title": "Byte Buffers (std/bytes)",
+    "category": "Encoding & Crypto",
+    "difficulty": "Beginner",
+    "run_mode": "wasm_ok",
+    "tags": ["std/bytes", "List", "UTF-8"],
+    "summary": "Convert strings to byte lists (`List<Int>`), slice safely, and decode back to UTF-8.",
+    "explanation": "`bytes_to_str` validates UTF-8 and returns `Result<String, String>`.",
+    "code": "import \"std/bytes\"\nlet bs = bytes_from_str(\"flow-lang\")\nlet sub = bytes_slice(bs, 0, 4)\nmatch bytes_to_str(sub) {\n  Ok(s) => print(s + \" len=\" + str(bytes_len(bs)))\n  Err(e) => print(\"err:\" + e)\n}",
+    "expected_output": "flow len=9\n"
+  },
+  {
+    "id": "ex34-std-url",
+    "title": "Safe URL & Query Parsing (std/url)",
+    "category": "Encoding & Crypto",
+    "difficulty": "Beginner",
+    "run_mode": "wasm_ok",
+    "tags": ["std/url", "std/map", "Result"],
+    "summary": "Parse URL components and query parameters without fragile regex splitting.",
+    "explanation": "`url_query_params` returns `Result<Map<String, String>, String>`.",
+    "code": "import \"std/url\"\nimport \"std/map\"\nmatch url_query_params(\"https://example.com/search?lang=flow&ver=1\") {\n  Ok(q) => print(str(map_get(q, \"lang\")) + \" keys=\" + str(map_len(q)))\n  Err(e) => print(\"err:\" + e)\n}",
+    "expected_output": "Ok(flow) keys=2\n"
+  },
+  {
+    "id": "ex35-std-log",
+    "title": "Structured JSON Logging (std/log)",
+    "category": "Testing & AI",
+    "difficulty": "Beginner",
+    "run_mode": "wasm_ok",
+    "tags": ["std/log", "std/map", "observability"],
+    "summary": "Emit machine-parseable JSON log lines with key-value fields.",
+    "explanation": "`log_info` outputs structured JSON using the VM's active clock (`set_mock_clock_ms` makes logs deterministic).",
+    "code": "import \"std/log\"\nimport \"std/map\"\nimport \"std/time\"\nset_mock_clock_ms(0)\nlet f: Map<String, String> = map_new()\nlet fields = map_set(f, \"service\", \"demo\")\nlog_info(\"started\", fields)\nclear_mock_clock()",
+    "expected_output": "{\"ts\":\"1970-01-01T00:00:00.000Z\",\"level\":\"INFO\",\"msg\":\"started\",\"service\":\"demo\"}\n"
+  },
+  {
+    "id": "ex36-test-decl",
+    "title": "Top-Level test Declaration (flow test)",
+    "category": "Testing & AI",
+    "difficulty": "Beginner",
+    "run_mode": "wasm_ok",
+    "tags": ["test", "std/test", "assertions"],
+    "summary": "Colocate `test \"name\" { ... }` blocks beside your functions and run them via `flow test`.",
+    "explanation": "Top-level `test` blocks are skipped by `flow run` (and WASM) so production execution only runs real program code.",
+    "code": "import \"std/test\"\nfn double(n: Int) -> Int { n * 2 }\ntest \"double works\" {\n  assert_eq(double(21), 42, \"21 * 2\")\n}\nprint(\"run tests with: flow test\")",
+    "expected_output": "run tests with: flow test\n"
   }
 ]

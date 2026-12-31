@@ -446,13 +446,13 @@
       min-width: 0;
       overflow-y: auto;
       scroll-behavior: smooth;
-      padding: 36px 40px 80px;
     }
     .content-wrap {
-      max-width: 780px;
+      max-width: 860px;
       margin: 0 auto;
+      padding: 36px 40px 80px;
     }
-    .content-wrap.wide { max-width: 920px; }
+    .content-wrap.wide { max-width: 1000px; }
 
     /* Right rail ("On this page" / metadata) on wide screens */
     .rail {
@@ -706,8 +706,8 @@
     /* Sticky filter toolbar (Examples & Reference) */
     .filter-bar {
       position: sticky;
-      top: -36px;
-      z-index: 5;
+      top: 0;
+      z-index: 6;
       background: var(--bg);
       padding: 12px 0;
       margin: -4px 0 8px;
@@ -716,6 +716,51 @@
       flex-direction: column;
       gap: 8px;
     }
+    .active-tag-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 4px;
+      background: var(--accent-bg);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 500;
+      border: 0;
+      cursor: pointer;
+    }
+    .active-tag-chip:hover { filter: brightness(1.12); }
+    .match-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      margin-left: 6px;
+    }
+    .match-chip.pass { color: var(--ok); background: var(--ok-bg); }
+    .match-chip.fail { color: var(--err); background: var(--err-bg); }
+    .ref-note {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 12px;
+      margin: 14px 0;
+      border-radius: 6px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+    @keyframes targetFlash {
+      0% { background: var(--accent-bg); }
+      100% { background: transparent; }
+    }
+    .flash-hit { animation: targetFlash 1.4s ease-out; border-radius: 4px; }
     .filter-row {
       display: flex;
       flex-wrap: wrap;
@@ -895,9 +940,15 @@
       }
       .sidebar.open { transform: translateX(0); }
       .sidebar-backdrop.open { display: block; }
-      main { padding: 24px 18px 64px; }
-      .filter-bar { top: -24px; }
+      main { padding: 0; }
+      .content-wrap { padding: 24px 18px 64px; }
       .ch-pager { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .tab-count, .pg-lbl { display: none; }
+      .btn.primary { width: 28px; padding: 0; justify-content: center; }
+      .top-tab { padding: 0 8px; font-size: 12px; }
+      .brand strong { font-size: 12.5px; }
     }
   </style>
 </head>
@@ -927,16 +978,16 @@
 
       <nav class="top-tabs" aria-label="Handbook sections">
         <button class="top-tab active" data-view="learn">Learn <span class="tab-count" id="cntCh">18</span></button>
-        <button class="top-tab" data-view="examples">Examples <span class="tab-count" id="cntEx">32</span></button>
+        <button class="top-tab" data-view="examples">Examples <span class="tab-count" id="cntEx">36</span></button>
         <button class="top-tab" data-view="ref">Reference <span class="tab-count" id="cntRef">133</span></button>
         <button class="top-tab" data-view="internals">Internals</button>
       </nav>
 
       <div class="head-right">
         <button class="btn icon-btn" id="themeBtn" title="Toggle dark/light theme" aria-label="Toggle theme"></button>
-        <a class="btn primary" href="./index.html">
+        <a class="btn primary" href="./index.html" title="Open Flow Playground">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
-          Playground
+          <span class="pg-lbl">Playground</span>
         </a>
       </div>
       <div class="read-progress" id="readProgress"></div>
@@ -1022,33 +1073,58 @@
     }
 
     function inlineMd(text) {
-      return escapeHtml(text)
+      const links = [];
+      let safe = escapeHtml(text).replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, url) => {
+        const ok = /^(https?:\/\/|\.\/|#)/i.test(url);
+        if (!ok) return label;
+        const ext = /^https?:\/\//i.test(url) ? ` target="_blank" rel="noopener noreferrer"` : "";
+        const idx = links.push(`<a href="${url}"${ext}>${label}</a>`) - 1;
+        return `\u0000L${idx}\u0000`;
+      });
+      safe = safe
         .replace(/`([^`]+)`/g, "<code>$1</code>")
         .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
         .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+      return safe.replace(/\u0000L(\d+)\u0000/g, (_, i) => links[Number(i)]);
     }
 
     function renderMd(md) {
       const lines = md.split("\n");
-      let html = "", inCode = false, codeBuf = [], inUl = false, inOl = false;
+      let html = "", inCode = false, codeLang = "", codeBuf = [], inUl = false, inOl = false;
       const closeLists = () => {
         if (inUl) { html += "</ul>"; inUl = false; }
         if (inOl) { html += "</ol>"; inOl = false; }
       };
+      const flushCode = () => {
+        const raw = codeBuf.join("\n");
+        const encoded = encodeURIComponent(raw);
+        const body = (!codeLang || codeLang === "flow") ? highlightFlow(raw) : escapeHtml(raw);
+        const lbl = codeLang || "flow";
+        html += `<div class="code-block"><div class="code-bar"><span class="code-bar-title">${escapeHtml(lbl)}</span><div class="code-bar-actions"><button type="button" class="btn sm" data-mdcopy="${encoded}">${ICONS.copy} Copy</button></div></div><pre class="code">${body}</pre></div>`;
+        codeBuf = [];
+        codeLang = "";
+      };
       for (const line of lines) {
-        if (line.trimStart().startsWith("```")) {
+        const fence = line.trimStart().match(/^```(\w*)/);
+        if (fence) {
           if (inCode) {
-            html += `<div class="code-block"><pre class="code">${highlightFlow(codeBuf.join("\n"))}</pre></div>`;
-            codeBuf = [];
+            flushCode();
             inCode = false;
           } else {
             closeLists();
+            codeLang = (fence[1] || "").toLowerCase();
             inCode = true;
           }
           continue;
         }
         if (inCode) { codeBuf.push(line); continue; }
         if (!line.trim()) { closeLists(); continue; }
+        const h3 = line.match(/^###\s+(.*)$/);
+        if (h3) {
+          closeLists();
+          html += `<h3>${inlineMd(h3[1])}</h3>`;
+          continue;
+        }
         if (line.startsWith("- ")) {
           if (inOl) { html += "</ol>"; inOl = false; }
           if (!inUl) { html += "<ul>"; inUl = true; }
@@ -1066,8 +1142,20 @@
         html += `<p>${inlineMd(line)}</p>`;
       }
       closeLists();
-      if (inCode) html += `<div class="code-block"><pre class="code">${highlightFlow(codeBuf.join("\n"))}</pre></div>`;
+      if (inCode) flushCode();
       return html;
+    }
+
+    function wireMdCopyButtons(root) {
+      root.querySelectorAll("[data-mdcopy]").forEach((btn) => {
+        btn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(decodeURIComponent(btn.dataset.mdcopy));
+            btn.innerHTML = `${ICONS.check} Copied`;
+            setTimeout(() => { btn.innerHTML = `${ICONS.copy} Copy`; }, 1200);
+          } catch (_) {}
+        };
+      });
     }
 
     // Lazy zero-dep WASM runner
@@ -1099,7 +1187,7 @@
       return { res: JSON.parse(json), elapsedMs };
     }
 
-    function makeCodeBlock(code, label, canRun, runMode) {
+    function makeCodeBlock(code, label, canRun, runMode, expected) {
       const wrap = document.createElement("div");
       wrap.className = "code-block";
       const runBtn = canRun ? `<button type="button" class="btn sm primary" data-run>${ICONS.play} Run</button>` : "";
@@ -1135,18 +1223,33 @@
           }
           try {
             const { res, elapsedMs } = await runInWasm(code);
+            let badgeHtml = "";
             if (res.ok) {
               outEl.className = runMode === "wasm_denied" ? "run-out warn" : "run-out";
               const proven = res.contracts?.proven ?? 0;
               const rt = res.contracts?.runtime ?? 0;
               const metaParts = [`${elapsedMs.toFixed(1)} ms`, "deny-all sandbox"];
               if (proven || rt) metaParts.push(`${proven} proven · ${rt} runtime`);
-              outEl.innerHTML = escapeHtml(res.stdout || "(no output)") + `<span class="run-meta">${escapeHtml(metaParts.join(" · "))}</span>`;
+              if (expected?.error) {
+                badgeHtml = `<span class="match-chip fail">✗ Expected ${escapeHtml(expected.error)}</span>`;
+              } else if (typeof expected?.output === "string") {
+                const ok = res.stdout === expected.output;
+                badgeHtml = ok
+                  ? `<span class="match-chip pass">✓ Output matched</span>`
+                  : `<span class="match-chip fail">✗ Output mismatch</span>`;
+              }
+              outEl.innerHTML = escapeHtml(res.stdout || "(no output)") + `<span class="run-meta">${escapeHtml(metaParts.join(" · "))}${badgeHtml}</span>`;
             } else {
-              outEl.className = "run-out err";
+              const matchedErr = expected?.error && res.error.code === expected.error;
+              outEl.className = matchedErr ? "run-out warn" : "run-out err";
               const body = `[${res.error.code}] ${res.error.kind}: ${res.error.message}` +
                 (res.error.replacement ? `\nreplacement: ${res.error.replacement}` : "");
-              outEl.innerHTML = escapeHtml(body) + `<span class="run-meta">${escapeHtml(elapsedMs.toFixed(1) + " ms")}</span>`;
+              if (expected?.error) {
+                badgeHtml = matchedErr
+                  ? `<span class="match-chip pass">✓ Matched expected ${escapeHtml(expected.error)}</span>`
+                  : `<span class="match-chip fail">✗ Expected ${escapeHtml(expected.error)}</span>`;
+              }
+              outEl.innerHTML = escapeHtml(body) + `<span class="run-meta">${escapeHtml(elapsedMs.toFixed(1) + " ms")}${badgeHtml}</span>`;
             }
           } catch (err) {
             outEl.className = "run-out err";
@@ -1185,9 +1288,38 @@
 
     let chapters = [], examples = [], refData = null;
     let currentView = "learn", currentChapterId = null;
-    let exFilterMode = "all", exFilterDiff = "all", exQuery = "";
+    let exFilterMode = "all", exFilterDiff = "all", exFilterTag = "", exQuery = "";
     let refFilter = "all", refQuery = "";
     let sideQuery = "";
+    let spyObserver = null;
+
+    function resetSpy() {
+      if (spyObserver) { spyObserver.disconnect(); spyObserver = null; }
+    }
+    function setActiveSideId(targetId) {
+      sideNavEl.querySelectorAll(".nav-item[data-target]").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.target === targetId);
+      });
+    }
+    function setupScrollSpy(selector) {
+      resetSpy();
+      const targets = contentEl.querySelectorAll(selector);
+      if (!targets.length || typeof IntersectionObserver === "undefined") return;
+      spyObserver = new IntersectionObserver((entries) => {
+        const hit = entries
+          .filter((e) => e.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+        if (hit && hit.target.id) setActiveSideId(hit.target.id);
+      }, { root: mainPaneEl, rootMargin: "-10% 0px -70% 0px", threshold: 0 });
+      targets.forEach((el) => spyObserver.observe(el));
+    }
+    function flashElement(el) {
+      if (!el) return;
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      el.classList.remove("flash-hit");
+      void el.offsetWidth;
+      el.classList.add("flash-hit");
+    }
 
     function closeMobileNav() {
       sidebarEl.classList.remove("open");
@@ -1261,12 +1393,13 @@
           for (const ex of list) {
             const btn = document.createElement("button");
             btn.className = "nav-item";
+            btn.dataset.target = ex.id;
             btn.title = ex.title;
             btn.innerHTML = `<span class="nav-lbl">${escapeHtml(ex.title)}</span>`;
             btn.onclick = () => {
               closeMobileNav();
-              const target = document.getElementById(ex.id);
-              if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+              setActiveSideId(ex.id);
+              flashElement(document.getElementById(ex.id));
             };
             det.appendChild(btn);
           }
@@ -1283,12 +1416,13 @@
           for (const it of filtered) {
             const btn = document.createElement("button");
             btn.className = "nav-item";
+            btn.dataset.target = prefix + it;
             btn.title = it;
             btn.innerHTML = `<span class="nav-lbl">${escapeHtml(it)}</span>`;
             btn.onclick = () => {
               closeMobileNav();
-              const el = document.getElementById(prefix + it);
-              if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+              setActiveSideId(prefix + it);
+              flashElement(document.getElementById(prefix + it));
             };
             det.appendChild(btn);
           }
@@ -1390,8 +1524,10 @@
         contentEl.appendChild(renderPipelineBar(ch.id));
       }
 
+      resetSpy();
       const bodyDiv = document.createElement("div");
       bodyDiv.innerHTML = renderMd(ch.body);
+      wireMdCopyButtons(bodyDiv);
       contentEl.appendChild(bodyDiv);
 
       if (ch.gotchas && ch.gotchas.length) {
@@ -1491,17 +1627,24 @@
       const filtered = examples.filter((ex) => {
         if (exFilterMode !== "all" && ex.run_mode !== exFilterMode) return false;
         if (exFilterDiff !== "all" && ex.difficulty !== exFilterDiff) return false;
+        if (exFilterTag && !ex.tags.includes(exFilterTag)) return false;
         if (q && !`${ex.title} ${ex.summary} ${ex.category} ${ex.tags.join(" ")} ${ex.code}`.toLowerCase().includes(q)) return false;
         return true;
       });
-      countEl.textContent = `Showing ${filtered.length} of ${examples.length}`;
+      countEl.innerHTML = (exFilterTag ? `<button type="button" class="active-tag-chip" id="clearTagBtn" title="Clear tag filter">#${escapeHtml(exFilterTag)} ×</button> ` : "") +
+        `Showing ${filtered.length} of ${examples.length}`;
+      const clearTagBtn = countEl.querySelector("#clearTagBtn");
+      if (clearTagBtn) {
+        clearTagBtn.onclick = () => { exFilterTag = ""; paintExamplesList(); };
+      }
       listEl.innerHTML = "";
       if (!filtered.length) {
         listEl.innerHTML = `<div class="empty-state"><p>No examples match those filters.</p><button type="button" class="btn outlined" id="resetExBtn">Reset filters</button></div>`;
         listEl.querySelector("#resetExBtn").onclick = () => {
-          exQuery = ""; exFilterMode = "all"; exFilterDiff = "all";
+          exQuery = ""; exFilterMode = "all"; exFilterDiff = "all"; exFilterTag = "";
           renderExamplesShell();
         };
+        resetSpy();
         return;
       }
       for (const ex of filtered) {
@@ -1518,7 +1661,12 @@
           <div class="ex-summary">${escapeHtml(ex.summary)}</div>
         `;
         const canRun = ex.run_mode !== "native_feature";
-        card.appendChild(makeCodeBlock(ex.code, `${ex.id}.fl` + (ex.expected_error ? ` · expects ${ex.expected_error}` : ""), canRun, ex.run_mode));
+        const expected = ex.expected_error
+          ? { error: ex.expected_error }
+          : (ex.run_mode === "wasm_ok" || ex.run_mode === "wasm_denied")
+            ? { output: ex.expected_output }
+            : null;
+        card.appendChild(makeCodeBlock(ex.code, `${ex.id}.fl` + (ex.expected_error ? ` · expects ${ex.expected_error}` : ""), canRun, ex.run_mode, expected));
         const expectedText = ex.expected_error
           ? `Diagnostic: ${ex.expected_error}`
           : ex.expected_output
@@ -1534,12 +1682,11 @@
           for (const tg of ex.tags) {
             const tb = document.createElement("button");
             tb.type = "button";
-            tb.className = "pill tag-btn";
+            tb.className = "pill tag-btn" + (exFilterTag === tg ? " accent" : "");
             tb.textContent = "#" + tg;
+            tb.title = exFilterTag === tg ? "Remove tag filter" : "Filter by #" + tg;
             tb.onclick = () => {
-              exQuery = tg;
-              const inp = contentEl.querySelector("#exSearchInput");
-              if (inp) inp.value = tg;
+              exFilterTag = exFilterTag === tg ? "" : tg;
               paintExamplesList();
             };
             tags.appendChild(tb);
@@ -1548,6 +1695,7 @@
         }
         listEl.appendChild(card);
       }
+      setupScrollSpy(".ex-item[id]");
     }
 
     function renderReferenceShell() {
@@ -1614,7 +1762,9 @@
       if (!modCount) html += `<p style="color:var(--muted)">No modules match that filter.</p>`;
 
       const errs = refData.errors.filter((e) => !q || `${e.code} ${e.title} ${e.cause} ${e.fix}`.toLowerCase().includes(q));
-      if (errs.length && refFilter === "all") {
+      if (refFilter !== "all") {
+        html += `<div class="ref-note"><span>Error codes (${refData.errors.length}) are hidden while filtering modules by runtime.</span><button type="button" class="btn sm outlined" id="showAllRefBtn">Show All</button></div>`;
+      } else if (errs.length) {
         html += `<h2>Error Codes (${errs.length})</h2><table class="ref-tbl"><thead><tr><th>Code</th><th>Summary &amp; Fix</th></tr></thead><tbody>`;
         for (const e of errs) {
           html += `<tr id="ref-err-${escapeHtml(e.code)}"><td><span class="pill err">${escapeHtml(e.code)}</span></td><td><strong>${escapeHtml(e.title)}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px">${inlineMd(e.cause)} Fix: ${inlineMd(e.fix)}</div></td></tr>`;
@@ -1622,6 +1772,14 @@
         html += `</tbody></table>`;
       }
       body.innerHTML = html;
+      const showAllBtn = body.querySelector("#showAllRefBtn");
+      if (showAllBtn) {
+        showAllBtn.onclick = () => {
+          refFilter = "all";
+          contentEl.querySelectorAll("[data-rfilt]").forEach((x) => x.classList.toggle("active", x.dataset.rfilt === "all"));
+          paintReferenceBody();
+        };
+      }
       body.querySelectorAll("[data-cp]").forEach((btn) => {
         btn.onclick = async () => {
           const name = btn.dataset.cp;
@@ -1632,6 +1790,7 @@
           } catch (_) {}
         };
       });
+      setupScrollSpy(".ref-section-head[id], tr[id^='ref-err-']");
     }
 
     function applyRoute() {
@@ -1649,10 +1808,19 @@
         setActiveTab("examples");
         renderSidebar();
         renderExamplesShell();
-      } else if (h === "ref") {
+      } else if (h === "ref" || h.startsWith("ref=") || h.startsWith("err=")) {
         setActiveTab("ref");
+        refFilter = "all";
+        refQuery = "";
         renderSidebar();
         renderReferenceShell();
+        if (h.startsWith("ref=") || h.startsWith("err=")) {
+          const targetId = h.startsWith("err=") ? "ref-err-" + h.slice(4) : "ref-mod-" + h.slice(4);
+          setTimeout(() => {
+            setActiveSideId(targetId);
+            flashElement(document.getElementById(targetId));
+          }, 40);
+        }
       } else if (h === "internals" || h.startsWith("internals=")) {
         setActiveTab("internals");
         const id = h.startsWith("internals=") ? h.slice(10) : null;
@@ -1708,12 +1876,20 @@
       renderSidebar();
     };
 
-    // Keyboard navigation: "/" focuses search, Esc closes drawer, ←/→ steps chapters
+    // Keyboard navigation: "/" focuses search, Esc clears then blurs (two-step), ←/→ steps chapters
     document.addEventListener("keydown", (e) => {
-      const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+      const active = document.activeElement;
+      const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(active?.tagName);
       if (e.key === "Escape") {
         closeMobileNav();
-        if (inInput) document.activeElement.blur();
+        if (inInput) {
+          if (active.value) {
+            active.value = "";
+            active.dispatchEvent(new Event("input", { bubbles: true }));
+          } else {
+            active.blur();
+          }
+        }
         return;
       }
       if (e.key === "/" && !inInput && !e.metaKey && !e.ctrlKey) {
@@ -1745,6 +1921,9 @@
         examples = await exRes.json();
         refData = await refRes.json();
         if (refData?.flow_version) hbVerEl.textContent = "v" + refData.flow_version;
+        if (Array.isArray(refData?.builtins)) {
+          for (const b of refData.builtins) BI.add(b.name);
+        }
         document.getElementById("cntCh").textContent = chapters.length;
         document.getElementById("cntEx").textContent = examples.length;
         if (refData?.generated_from?.builtins) {
