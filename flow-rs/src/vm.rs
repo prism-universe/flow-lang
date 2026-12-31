@@ -1,5 +1,7 @@
 //! High-speed flat-stack bytecode VM for Flow v0.5 (zero-clone Copy opcodes, dense records, fuel limit).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
 
@@ -7,8 +9,9 @@ use crate::bytecode::{CodeObject, Constant, OpCode};
 use crate::capabilities::CapabilityPolicy;
 use crate::compiler::CompiledModule;
 use crate::error::{FlowError, SourceSpan};
-use crate::interop::{call_extern, ExternAdapterSpec};
+use crate::interop::{call_extern, ExternAdapterSpec, WorkerPool};
 use crate::stdlib::call_builtin;
+use crate::types::FlowType;
 
 #[derive(Debug, Clone)]
 pub struct Closure {
@@ -152,8 +155,10 @@ pub struct FlowVM<'a> {
     pub wasm_fuel: u64,
     pub result_type_id: u16,
     pub mock_clock_ms: Option<i64>,
-    pub extern_specs: std::collections::HashMap<String, ExternAdapterSpec>,
-    pub host_fns: std::collections::HashMap<String, HostCallback>,
+    pub extern_specs: HashMap<String, ExternAdapterSpec>,
+    pub host_fns: HashMap<String, HostCallback>,
+    pub record_fields: HashMap<String, HashMap<String, FlowType>>,
+    workers: RefCell<WorkerPool>,
     #[cfg(feature = "sqlite")]
     pub sqlite_mem: Option<rusqlite::Connection>,
     pub stdout: &'a mut dyn Write,
@@ -173,12 +178,18 @@ impl<'a> FlowVM<'a> {
             wasm_fuel: 1_000_000,
             result_type_id: 0,
             mock_clock_ms: None,
-            extern_specs: std::collections::HashMap::new(),
-            host_fns: std::collections::HashMap::new(),
+            extern_specs: HashMap::new(),
+            host_fns: HashMap::new(),
+            record_fields: HashMap::new(),
+            workers: RefCell::new(WorkerPool::default()),
             #[cfg(feature = "sqlite")]
             sqlite_mem: None,
             stdout,
         }
+    }
+
+    pub fn get_global(&self, slot: usize) -> Option<&Value> {
+        self.globals.get(slot)
     }
 
     pub fn set_max_steps(&mut self, steps: u64) {
@@ -261,7 +272,15 @@ impl<'a> FlowVM<'a> {
                 return cb(spec, args, span);
             }
         }
-        call_extern(spec, args, &self.policy, self.result_type_id, span)
+        call_extern(
+            spec,
+            args,
+            &self.policy,
+            &self.record_fields,
+            &mut self.workers.borrow_mut(),
+            self.result_type_id,
+            span,
+        )
     }
 
     #[inline]

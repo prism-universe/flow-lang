@@ -132,6 +132,7 @@ pub struct CapabilityPolicy {
     pub net_hosts: Vec<String>,
     pub env_keys: Vec<String>,
     pub ffi_targets: Vec<String>,
+    pub cmd_timeout_ms: u64,
     db_dirs: Vec<PathBuf>,
     wasm_dirs: Vec<PathBuf>,
 }
@@ -152,6 +153,7 @@ impl CapabilityPolicy {
             net_hosts: Vec::new(),
             env_keys: Vec::new(),
             ffi_targets: Vec::new(),
+            cmd_timeout_ms: 5_000,
             db_dirs: Vec::new(),
             wasm_dirs: Vec::new(),
         }
@@ -171,6 +173,7 @@ impl CapabilityPolicy {
             net_hosts: Vec::new(),
             env_keys: Vec::new(),
             ffi_targets: Vec::new(),
+            cmd_timeout_ms: 5_000,
             db_dirs: Vec::new(),
             wasm_dirs: Vec::new(),
         }
@@ -201,9 +204,22 @@ impl CapabilityPolicy {
             net_hosts,
             env_keys,
             ffi_targets,
+            cmd_timeout_ms: 5_000,
             db_dirs: Vec::new(),
             wasm_dirs: Vec::new(),
         }
+    }
+
+    pub fn with_cmd_timeout_ms(mut self, ms: u64) -> Self {
+        if ms > 0 {
+            self.cmd_timeout_ms = ms;
+        }
+        self
+    }
+
+    /// Returns true only when unrestricted env access was explicitly granted (e.g. `--allow-all` or `--allow-env=*`).
+    pub fn allow_all_env(&self) -> bool {
+        self.env_allowed && (self.env_keys.is_empty() || self.env_keys.iter().any(|k| k == "*"))
     }
 
     pub fn with_db_dirs(mut self, dirs: Vec<String>) -> Self {

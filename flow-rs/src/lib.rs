@@ -1,6 +1,7 @@
 //! Flow library crate — exposes the pure-Rust compiler, contract prover, sandbox, stdlib, and bytecode VM.
 
 pub mod ast;
+pub mod bind;
 pub mod bytecode;
 pub mod capabilities;
 pub mod checker;

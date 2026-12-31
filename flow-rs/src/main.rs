@@ -6,20 +6,23 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use flow::ast::{Program, TopItem};
+use flow::bind::{emit_dts, emit_json_schema, emit_pyi};
 use flow::bytecode::disassemble;
 use flow::capabilities::{collect_capability_details, CapabilityPolicy};
 use flow::checker::TypeChecker;
 use flow::compiler::BytecodeCompiler;
 use flow::config::{init_project, load_flow_toml};
-use flow::error::{json_escape, FlowError};
+use flow::error::{json_escape, FlowError, SourceSpan};
 use flow::fmt::format_program;
-use flow::interop::ExternAdapterSpec;
+use flow::interop::{json_to_value, value_to_json_strict, ExternAdapterSpec};
 use flow::lexer::Lexer;
 use flow::loader::load_program;
 use flow::lsp::run_lsp_server;
 use flow::parser::Parser;
 use flow::pkg::add_package;
+use flow::stdlib::parse_json;
 use flow::stdlib_ext;
+use flow::types::FlowType;
 use flow::vm::{FlowVM, Value};
 
 struct CliArgs {
@@ -39,6 +42,9 @@ struct CliArgs {
     allow_ffi: Vec<String>,
     allow_db: Vec<String>,
     allow_wasm: Vec<String>,
+    fn_name: Option<String>,
+    fn_arg_json: Option<String>,
+    bind_format: Option<String>,
 }
 
 fn format_version() -> String {
@@ -106,11 +112,11 @@ fn parse_args() -> Result<CliArgs, String> {
     }
     if matches!(raw[0].as_str(), "--help" | "-h" | "help") {
         println!("flow {} — statically typed, contract-verified, sandboxed ADT language", env!("CARGO_PKG_VERSION"));
-        println!("Usage: flow <run|check|verify|fix|inspect|dis|fmt|init|test|repl|lsp|add|update|--update|--version> [file.fl] [flags]");
+        println!("Usage: flow <run|check|verify|fix|inspect|dis|fmt|bind|init|test|repl|lsp|add|update|--update|--version> [file.fl] [flags]");
         std::process::exit(0);
     }
     let command = raw[0].clone();
-    if !matches!(command.as_str(), "run" | "check" | "verify" | "fix" | "inspect" | "dis" | "fmt" | "init" | "test" | "repl" | "lsp" | "add") {
+    if !matches!(command.as_str(), "run" | "check" | "verify" | "fix" | "inspect" | "dis" | "fmt" | "bind" | "init" | "test" | "repl" | "lsp" | "add") {
         return Err(format!("Unknown command: {}", command));
     }
     let mut file = None;
@@ -128,6 +134,9 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut allow_ffi = Vec::new();
     let mut allow_db = Vec::new();
     let mut allow_wasm = Vec::new();
+    let mut fn_name: Option<String> = None;
+    let mut fn_arg_json: Option<String> = None;
+    let mut bind_format: Option<String> = None;
 
     for arg in &raw[1..] {
         if arg == "--json" {
@@ -158,6 +167,16 @@ fn parse_args() -> Result<CliArgs, String> {
             allow_db.push(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--allow-wasm=") {
             allow_wasm.push(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--fn=") {
+            fn_name = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--arg=") {
+            fn_arg_json = Some(v.to_string());
+        } else if arg == "--pyi" {
+            bind_format = Some("pyi".to_string());
+        } else if arg == "--dts" {
+            bind_format = Some("dts".to_string());
+        } else if arg == "--json-schema" {
+            bind_format = Some("json-schema".to_string());
         } else if arg == "--stdio" && command == "lsp" {
             // Accepted for compatibility with LSP clients (e.g. vscode-languageclient).
         } else if arg.starts_with("--") {
@@ -190,6 +209,9 @@ fn parse_args() -> Result<CliArgs, String> {
         allow_ffi,
         allow_db,
         allow_wasm,
+        fn_name,
+        fn_arg_json,
+        bind_format,
     })
 }
 
@@ -874,6 +896,23 @@ fn main() -> ExitCode {
             "inspect" => {
                 println!("{}", build_inspect_json(&program, &checker));
             }
+            "bind" => {
+                let fmt = args.bind_format.as_deref().unwrap_or("json-schema");
+                let output = match fmt {
+                    "pyi" => emit_pyi(&program, &checker),
+                    "dts" => emit_dts(&program, &checker),
+                    "json-schema" => emit_json_schema(&program, &checker),
+                    other => {
+                        return Err(FlowError::new(
+                            "CliError",
+                            "R006",
+                            format!("Unknown bind format '{}' (use --pyi, --dts, or --json-schema)", other),
+                            None,
+                        ));
+                    }
+                };
+                print!("{}", output);
+            }
             "dis" => {
                 let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
                     .with_proofs(&checker.contract_proofs)
@@ -897,6 +936,8 @@ fn main() -> ExitCode {
                     }
                 }
                 let result_tid = compute_result_tid(&checker);
+                let rec_fields = checker.record_fields.clone();
+                let cfg = load_flow_toml(&file_path);
                 let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
                     .with_proofs(&checker.contract_proofs)
                     .compile(&program);
@@ -904,7 +945,12 @@ fn main() -> ExitCode {
                 let mut out = io::stdout();
                 let mut vm = FlowVM::new(policy, &mut out);
                 vm.result_type_id = result_tid;
+                vm.record_fields = rec_fields.clone();
                 for (name, spec) in checker.extern_specs {
+                    let ext_cfg = cfg.as_ref().and_then(|c| c.externs.get(&name));
+                    let argv_override = ext_cfg.and_then(|e| if e.cmd.is_empty() { None } else { Some(e.cmd.clone()) });
+                    let persistent = ext_cfg.and_then(|e| e.mode.as_deref()) == Some("persistent");
+                    let timeout_ms = ext_cfg.and_then(|e| e.timeout_ms);
                     vm.extern_specs.insert(
                         name,
                         ExternAdapterSpec {
@@ -912,6 +958,9 @@ fn main() -> ExitCode {
                             binding: spec.binding,
                             param_types: spec.param_types,
                             ret_type: spec.ret_type,
+                            argv_override,
+                            persistent,
+                            timeout_ms,
                         },
                     );
                 }
@@ -919,6 +968,103 @@ fn main() -> ExitCode {
                     vm.set_max_steps(steps);
                 }
                 let _ = vm.run(&module)?;
+
+                if let Some(ref target_fn) = args.fn_name {
+                    let (param_types, _) = checker.fn_sigs.get(target_fn).ok_or_else(|| {
+                        FlowError::new(
+                            "RuntimeError",
+                            "R006",
+                            format!("Function '{}' not found in {}", target_fn, file_path),
+                            None,
+                        )
+                    })?;
+                    let slot = module
+                        .global_names
+                        .iter()
+                        .position(|n| n == target_fn)
+                        .ok_or_else(|| {
+                            FlowError::new(
+                                "RuntimeError",
+                                "R006",
+                                format!("Function '{}' has no compiled global slot", target_fn),
+                                None,
+                            )
+                        })?;
+                    let callee = vm
+                        .get_global(slot)
+                        .cloned()
+                        .ok_or_else(|| FlowError::new("RuntimeError", "R006", format!("Function '{}' unavailable", target_fn), None))?;
+                    let call_args: Vec<Value> = match args.fn_arg_json.as_deref() {
+                        None => {
+                            if !param_types.is_empty() {
+                                return Err(FlowError::new(
+                                    "RuntimeError",
+                                    "R006",
+                                    format!("Function '{}' expects {} argument(s); pass --arg=<json>", target_fn, param_types.len()),
+                                    None,
+                                ));
+                            }
+                            Vec::new()
+                        }
+                        Some(raw_json) => {
+                            let jv = parse_json(raw_json).map_err(|e| {
+                                FlowError::new("RuntimeError", "R006", format!("Invalid --arg JSON: {}", e), None)
+                            })?;
+                            match jv {
+                                flow::stdlib::JsonVal::Arr(items) => {
+                                    // For a single List<T> parameter, pass the array directly unless it's a 1-element wrapper [[...]].
+                                    let single_list_direct = param_types.len() == 1
+                                        && matches!(param_types[0], FlowType::List(_))
+                                        && !(items.len() == 1 && matches!(items[0], flow::stdlib::JsonVal::Arr(_)));
+                                    if single_list_direct {
+                                        vec![json_to_value(&flow::stdlib::JsonVal::Arr(items), &param_types[0], &rec_fields, result_tid).map_err(|e| {
+                                            FlowError::new("RuntimeError", "R006", format!("Argument type error: {}", e), None)
+                                        })?]
+                                    } else {
+                                        if items.len() != param_types.len() {
+                                            return Err(FlowError::new(
+                                                "RuntimeError",
+                                                "R006",
+                                                format!("Function '{}' expects {} argument(s), got {}", target_fn, param_types.len(), items.len()),
+                                                None,
+                                            ));
+                                        }
+                                        let mut conv = Vec::with_capacity(items.len());
+                                        for (it, ty) in items.iter().zip(param_types.iter()) {
+                                            conv.push(json_to_value(it, ty, &rec_fields, result_tid).map_err(|e| {
+                                                FlowError::new("RuntimeError", "R006", format!("Argument type error: {}", e), None)
+                                            })?);
+                                        }
+                                        conv
+                                    }
+                                }
+                                single => {
+                                    if param_types.len() != 1 {
+                                        return Err(FlowError::new(
+                                            "RuntimeError",
+                                            "R006",
+                                            format!("Function '{}' expects {} argument(s); pass a JSON array to --arg", target_fn, param_types.len()),
+                                            None,
+                                        ));
+                                    }
+                                    vec![json_to_value(&single, &param_types[0], &rec_fields, result_tid).map_err(|e| {
+                                        FlowError::new("RuntimeError", "R006", format!("Argument type error: {}", e), None)
+                                    })?]
+                                }
+                            }
+                        }
+                    };
+                    let span = SourceSpan { file: file_path.clone(), line: 1, col: 1, end_line: 1, end_col: 1 };
+                    let ret_val = vm.call_value(callee, call_args, &span)?;
+                    if args.json {
+                        let json_out = value_to_json_strict(&ret_val).map_err(|e| {
+                            FlowError::new("RuntimeError", "R006", format!("Cannot serialize return value to JSON: {}", e), None)
+                        })?;
+                        println!("{{\"ok\":true,\"value\":{}}}", json_out);
+                    } else {
+                        println!("{}", ret_val.format_flow());
+                    }
+                }
             }
             _ => unreachable!(),
         }

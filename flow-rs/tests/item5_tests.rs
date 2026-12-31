@@ -47,6 +47,9 @@ fn run_with_policy(src: &str, policy: CapabilityPolicy) -> Result<(Value, String
                     binding: s.binding.clone(),
                     param_types: s.param_types.clone(),
                     ret_type: s.ret_type.clone(),
+                    argv_override: None,
+                    persistent: false,
+                    timeout_ms: None,
                 },
             )
         })

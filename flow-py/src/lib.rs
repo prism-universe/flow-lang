@@ -440,6 +440,7 @@ fn run<'py>(
     let mut stdout_buf = Vec::<u8>::new();
     let mut vm = FlowVM::new(policy, &mut stdout_buf);
     vm.result_type_id = result_tid;
+    vm.record_fields = checker.record_fields.clone();
     vm.mock_clock_ms = mock_clock_ms;
     if let Some(steps) = max_steps {
         vm.set_max_steps(steps);
@@ -452,6 +453,9 @@ fn run<'py>(
                 binding: spec.binding.clone(),
                 param_types: spec.param_types.clone(),
                 ret_type: spec.ret_type.clone(),
+                argv_override: None,
+                persistent: false,
+                timeout_ms: None,
             },
         );
     }

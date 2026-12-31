@@ -1092,9 +1092,8 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
 
 // ==================== Minimal Zero-Dep JSON Parser ====================
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
-enum JsonVal {
+pub enum JsonVal {
     Null,
     Bool(bool),
     Int(i64),
@@ -1297,7 +1296,7 @@ impl JsonParser {
     }
 }
 
-fn parse_json(text: &str) -> Result<JsonVal, String> {
+pub fn parse_json(text: &str) -> Result<JsonVal, String> {
     let mut p = JsonParser { chars: text.chars().collect(), pos: 0, depth: 0 };
     let v = p.parse_val()?;
     p.skip_ws();
