@@ -12,6 +12,7 @@ use flow::capabilities::{collect_capability_details, CapabilityPolicy};
 use flow::checker::TypeChecker;
 use flow::compiler::BytecodeCompiler;
 use flow::config::{init_project, load_flow_toml};
+use flow::effects::infer_effects;
 use flow::error::{json_escape, FlowError, SourceSpan};
 use flow::fmt::format_program;
 use flow::interop::{json_to_value, value_to_json_strict, ExternAdapterSpec};
@@ -287,6 +288,7 @@ fn json_str_array(items: &[String]) -> String {
 
 fn build_inspect_json(program: &Program, checker: &TypeChecker) -> String {
     let (caps, ffi) = collect_capability_details(program);
+    let fn_effects = infer_effects(program);
     let mut std_mods = checker.imported_std_modules.clone();
     std_mods.sort();
     std_mods.dedup();
@@ -338,12 +340,16 @@ fn build_inspect_json(program: &Program, checker: &TypeChecker) -> String {
                     .map(|(p, t)| format!("{{\"name\":{},\"type\":{}}}", json_escape(&p.name), json_escape(&t.to_string())))
                     .collect();
                 let cs: Vec<String> = f.contracts.iter().map(|c| c.kind.clone()).collect();
+                let effs = fn_effects.get(&f.name).cloned().unwrap_or_default();
+                let is_pure = effs.is_empty();
                 fns_json.push(format!(
-                    "{{\"name\":{},\"params\":[{}],\"return_type\":{},\"contracts\":{}}}",
+                    "{{\"name\":{},\"params\":[{}],\"return_type\":{},\"contracts\":{},\"effects\":{},\"pure\":{}}}",
                     json_escape(&f.name),
                     ps.join(","),
                     json_escape(&ret.to_string()),
-                    json_str_array(&cs)
+                    json_str_array(&cs),
+                    json_str_array(&effs),
+                    if is_pure { "true" } else { "false" }
                 ));
             }
             TopItem::ExternFn(ext) => {
@@ -695,7 +701,7 @@ fn format_trust_receipt_human(script_path: &str, r: &TrustReceipt) -> String {
     )
 }
 
-fn build_verify_json(receipt: &TrustReceipt, checker: &TypeChecker) -> String {
+fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeChecker) -> String {
     let proofs_json: Vec<String> = checker
         .contract_proofs
         .iter()
@@ -713,8 +719,13 @@ fn build_verify_json(receipt: &TrustReceipt, checker: &TypeChecker) -> String {
         None => "null".to_string(),
     };
 
+    let fn_eff_map = infer_effects(program);
+    let fn_eff_entries: Vec<String> = fn_eff_map
+        .iter()
+        .map(|(k, v)| format!("{}:{}", json_escape(k), json_str_array(v)))
+        .collect();
     format!(
-        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
+        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
         json_escape(&receipt.source_sha256),
         if receipt.policy_ok { "true" } else { "false" },
         if receipt.max_steps.is_some() { "true" } else { "false" },
@@ -725,6 +736,7 @@ fn build_verify_json(receipt: &TrustReceipt, checker: &TypeChecker) -> String {
         json_str_array(&receipt.allowed_capabilities),
         json_str_array(&receipt.missing_capabilities),
         json_str_array(&receipt.required_ffi),
+        fn_eff_entries.join(","),
         receipt.proven_count,
         receipt.runtime_count,
         proofs_json.join(",")
@@ -900,7 +912,7 @@ fn main() -> ExitCode {
             "verify" => {
                 let receipt = compute_trust_receipt(&file_path, &source, &program, &checker, &args);
                 if args.json {
-                    println!("{}", build_verify_json(&receipt, &checker));
+                    println!("{}", build_verify_json(&receipt, &program, &checker));
                 } else {
                     println!("{}", format_trust_receipt_human(&file_path, &receipt));
                 }

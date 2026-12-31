@@ -16,7 +16,10 @@ pub fn format_program(prog: &Program) -> String {
 
 fn fmt_top_item(item: &TopItem) -> String {
     match item {
-        TopItem::Import(i) => format!("import {}", fmt_str(&i.path)),
+        TopItem::Import(i) => match &i.alias {
+            Some(a) => format!("import {} as {}", fmt_str(&i.path), a),
+            None => format!("import {}", fmt_str(&i.path)),
+        },
         TopItem::Type(t) => {
             if t.fields.is_empty() {
                 format!("type {} {{}}", t.name)

@@ -41,6 +41,7 @@ pub struct Contract {
 #[derive(Debug, Clone)]
 pub struct ImportDecl {
     pub path: String,
+    pub alias: Option<String>,
     pub span: SourceSpan,
 }
 

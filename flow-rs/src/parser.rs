@@ -136,9 +136,20 @@ impl Parser {
     fn parse_import_decl(&mut self) -> Result<ImportDecl, FlowError> {
         let imp = self.expect(TokenKind::Import, "Expected 'import'", None)?;
         let path = self.expect(TokenKind::Str, "Expected module path string after 'import'", None)?;
+        let (alias, end_span) = if self.check(TokenKind::Ident)
+            && self.peek(0).lexeme == "as"
+            && !self.peek(0).has_newline_before
+        {
+            self.advance();
+            let a = self.expect(TokenKind::Ident, "Expected module alias after 'as'", None)?;
+            (Some(a.lexeme), a.span)
+        } else {
+            (None, path.span.clone())
+        };
         Ok(ImportDecl {
-            span: imp.span.merge(&path.span),
+            span: imp.span.merge(&end_span),
             path: path.lexeme,
+            alias,
         })
     }
 

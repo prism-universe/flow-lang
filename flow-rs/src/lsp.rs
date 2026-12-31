@@ -519,6 +519,7 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                 }
                 Ok(()) => {
                     let (caps, _ffi) = collect_capability_details(&prog);
+                    let fn_effects = crate::effects::infer_effects(&prog);
                     let mut proofs_by_fn: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
                     for p in &checker.contract_proofs {
                         proofs_by_fn.entry(p.fn_name.clone()).or_default().push((&p.kind, p.status));
@@ -543,6 +544,13 @@ fn analyze_doc(uri: &str, text: &str) -> (DocState, String) {
                                             .map(|(k, st)| format!("`{}`: **{}**", k, st))
                                             .collect();
                                         doc.push_str(&format!("\n\nContracts: {}", badges.join(" | ")));
+                                    }
+                                    if let Some(effs) = fn_effects.get(&f.name) {
+                                        if effs.is_empty() {
+                                            doc.push_str("\n\nEffects: **pure**");
+                                        } else {
+                                            doc.push_str(&format!("\n\nEffects: `{}`", effs.join("`, `")));
+                                        }
                                     }
                                     if !caps.is_empty() {
                                         doc.push_str(&format!("\n\nFile capabilities: `{}`", caps.join("`, `")));
