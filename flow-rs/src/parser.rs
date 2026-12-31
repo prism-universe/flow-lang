@@ -4,6 +4,8 @@ use crate::ast::*;
 use crate::error::FlowError;
 use crate::token::{Token, TokenKind};
 
+const MAX_NESTING_DEPTH: usize = 32;
+
 fn infix_bp(kind: TokenKind) -> Option<(u8, u8)> {
     match kind {
         TokenKind::PipeOp => Some((10, 11)),
@@ -425,7 +427,6 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr, FlowError> {
-        const MAX_NESTING_DEPTH: usize = 32;
         if self.nesting_depth >= MAX_NESTING_DEPTH {
             let sp = self.peek(0).span.clone();
             return Err(FlowError::new(
@@ -578,7 +579,29 @@ impl Parser {
     fn parse_unary(&mut self) -> Result<Expr, FlowError> {
         if self.check(TokenKind::Bang) || self.check(TokenKind::Minus) {
             let op = self.advance();
-            let operand = self.parse_unary()?;
+            // Allow exact i64::MIN literal (-9223372036854775808).
+            if op.kind == TokenKind::Minus
+                && self.peek(0).kind == TokenKind::Int
+                && self.peek(0).lexeme == "9223372036854775808"
+            {
+                let num = self.advance();
+                let span = op.span.merge(&num.span);
+                return Ok(Expr::Int { value: i64::MIN, span });
+            }
+            self.nesting_depth += 1;
+            if self.nesting_depth > MAX_NESTING_DEPTH {
+                self.nesting_depth -= 1;
+                return Err(FlowError::new(
+                    "ParseError",
+                    "P008",
+                    format!("Maximum expression nesting depth ({}) exceeded", MAX_NESTING_DEPTH),
+                    Some(op.span),
+                )
+                .with_hint("Simplify deeply nested expressions using intermediate 'let' bindings."));
+            }
+            let operand_res = self.parse_unary();
+            self.nesting_depth -= 1;
+            let operand = operand_res?;
             let span = op.span.merge(operand.span());
             return Ok(Expr::Unary {
                 op: op.lexeme,

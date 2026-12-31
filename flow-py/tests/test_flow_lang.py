@@ -1,10 +1,14 @@
 """Integration tests for the PyO3 `flow_lang` Python package."""
 
+import pathlib
+import tomllib
+
 import flow_lang
 
 
 def test_version():
-    assert flow_lang.version() == "1.0.1"
+    pyproject = tomllib.loads((pathlib.Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    assert flow_lang.version() == pyproject["project"]["version"]
 
 
 def test_check_and_replacement_patch():

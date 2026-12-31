@@ -1094,9 +1094,12 @@ enum JsonVal {
     Obj(HashMap<String, JsonVal>),
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 struct JsonParser {
     chars: Vec<char>,
     pos: usize,
+    depth: usize,
 }
 
 impl JsonParser {
@@ -1149,6 +1152,28 @@ impl JsonParser {
                     Some('n') => s.push('\n'),
                     Some('r') => s.push('\r'),
                     Some('t') => s.push('\t'),
+                    Some('b') => s.push('\u{0008}'),
+                    Some('f') => s.push('\u{000c}'),
+                    Some('u') => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.next() != Some('\\') || self.next() != Some('u') {
+                                return Err("Unpaired high surrogate in JSON string".to_string());
+                            }
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("Invalid low surrogate in JSON string".to_string());
+                            }
+                            let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+                            let ch = char::from_u32(combined)
+                                .ok_or_else(|| "Invalid surrogate pair in JSON string".to_string())?;
+                            s.push(ch);
+                        } else {
+                            let ch = char::from_u32(code)
+                                .ok_or_else(|| format!("Invalid unicode scalar in JSON: \\u{:04X}", code))?;
+                            s.push(ch);
+                        }
+                    }
                     _ => return Err("Invalid escape in JSON string".to_string()),
                 }
             } else {
@@ -1156,6 +1181,14 @@ impl JsonParser {
             }
         }
         Err("Unterminated JSON string".to_string())
+    }
+    fn parse_hex4(&mut self) -> Result<u32, String> {
+        let mut hex = String::with_capacity(4);
+        for _ in 0..4 {
+            hex.push(self.next().ok_or_else(|| "Incomplete \\uXXXX escape".to_string())?);
+        }
+        u32::from_str_radix(&hex, 16)
+            .map_err(|_| format!("Invalid \\u escape: {:?}", hex))
     }
     fn parse_num(&mut self) -> Result<JsonVal, String> {
         let start = self.pos;
@@ -1191,11 +1224,16 @@ impl JsonParser {
         }
     }
     fn parse_arr(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting depth exceeded ({})", MAX_JSON_DEPTH));
+        }
         self.next();
         let mut out = Vec::new();
         self.skip_ws();
         if self.peek() == Some(']') {
             self.next();
+            self.depth -= 1;
             return Ok(JsonVal::Arr(out));
         }
         loop {
@@ -1203,17 +1241,25 @@ impl JsonParser {
             self.skip_ws();
             match self.next() {
                 Some(',') => continue,
-                Some(']') => return Ok(JsonVal::Arr(out)),
+                Some(']') => {
+                    self.depth -= 1;
+                    return Ok(JsonVal::Arr(out));
+                }
                 _ => return Err("Expected ',' or ']' in JSON array".to_string()),
             }
         }
     }
     fn parse_obj(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting depth exceeded ({})", MAX_JSON_DEPTH));
+        }
         self.next();
         let mut map = HashMap::new();
         self.skip_ws();
         if self.peek() == Some('}') {
             self.next();
+            self.depth -= 1;
             return Ok(JsonVal::Obj(map));
         }
         loop {
@@ -1231,7 +1277,10 @@ impl JsonParser {
             self.skip_ws();
             match self.next() {
                 Some(',') => continue,
-                Some('}') => return Ok(JsonVal::Obj(map)),
+                Some('}') => {
+                    self.depth -= 1;
+                    return Ok(JsonVal::Obj(map));
+                }
                 _ => return Err("Expected ',' or '}' in JSON object".to_string()),
             }
         }
@@ -1239,7 +1288,7 @@ impl JsonParser {
 }
 
 fn parse_json(text: &str) -> Result<JsonVal, String> {
-    let mut p = JsonParser { chars: text.chars().collect(), pos: 0 };
+    let mut p = JsonParser { chars: text.chars().collect(), pos: 0, depth: 0 };
     let v = p.parse_val()?;
     p.skip_ws();
     if p.pos != p.chars.len() {

@@ -121,3 +121,55 @@ fn test_regression_sqlite_attach_blocked() {
     assert!(out.contains("Err("), "expected ATTACH to fail, got {}", out);
     assert!(!tmp.exists(), "ATTACH escaped :memory: and created {:?}", tmp);
 }
+
+#[test]
+fn test_regression_i64_min_literal_and_scientific_floats() {
+    let src = r#"
+let m = -9223372036854775808
+let a = 1e-5
+let b = 1.0e300
+let c = 2E+3
+print(str(m))
+print(str(a > 0.0))
+print(str(b > 1.0e299))
+print(str(c == 2000.0))
+"#;
+    let out = run_with(src, CapabilityPolicy::deny_all(), None).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines, vec!["-9223372036854775808", "true", "true", "true"]);
+}
+
+#[test]
+fn test_regression_deep_unary_nesting_returns_p008() {
+    let deep_neg = format!("{}{}", "-".repeat(100), "1");
+    let err = check(&deep_neg).unwrap_err();
+    assert_eq!(err.code, "P008");
+
+    let deep_not = format!("{}{}", "!".repeat(100), "true");
+    let err2 = check(&deep_not).unwrap_err();
+    assert_eq!(err2.code, "P008");
+}
+
+#[test]
+fn test_regression_json_depth_and_escapes() {
+    let src = r#"
+import "std/json"
+let deep = "["
+fn repeat_str(s: String, n: Int) -> String {
+  if n <= 0 { "" } else { s + repeat_str(s, n - 1) }
+}
+let nested = repeat_str("[", 100) + repeat_str("]", 100)
+print(str(json_valid(nested)))
+let decoded = match json_get_str("{\"a\":\"\\u0041\\b\\f\\uD83D\\uDE00\"}", "a") {
+  Ok(v) => v
+  Err(e) => "ERR:" + e
+}
+print(str(len_str(decoded) > 0))
+print(decoded)
+"#;
+    let out = run_with(src, CapabilityPolicy::deny_all(), None).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "false");
+    assert_eq!(lines[1], "true");
+    assert_eq!(lines[2], "A\u{0008}\u{000c}\u{1F600}");
+}

@@ -19,4 +19,4 @@ full = ["flow/full"]
 
 [dependencies]
 flow = { path = "../flow-rs" }
-pyo3 = { version = "0.30", features = ["extension-module"] }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }

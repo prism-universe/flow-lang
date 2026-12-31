@@ -32,10 +32,17 @@ jobs:
         with:
           working-directory: flow-py
           args: --release --out dist
+      - name: Build sdist (Linux only)
+        if: matrix.os == 'ubuntu-latest'
+        uses: PyO3/maturin-action@v1
+        with:
+          working-directory: flow-py
+          command: sdist
+          args: --out dist
       - uses: actions/upload-artifact@v4
         with:
           name: wheels-${{ matrix.os }}
-          path: flow-py/dist/*.whl
+          path: flow-py/dist/*
 
   publish-pypi:
     needs: wheels

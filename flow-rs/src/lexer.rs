@@ -263,6 +263,20 @@ impl Lexer {
                 text.push(self.advance());
             }
         }
+        if matches!(self.peek(0), 'e' | 'E') {
+            let has_sign = matches!(self.peek(1), '+' | '-');
+            let digit_pos = if has_sign { 2 } else { 1 };
+            if self.peek(digit_pos).is_ascii_digit() {
+                is_float = true;
+                text.push(self.advance()); // 'e' / 'E'
+                if has_sign {
+                    text.push(self.advance()); // '+' / '-'
+                }
+                while !self.at_end() && self.peek(0).is_ascii_digit() {
+                    text.push(self.advance());
+                }
+            }
+        }
         Token {
             kind: if is_float { TokenKind::Float } else { TokenKind::Int },
             lexeme: text,
