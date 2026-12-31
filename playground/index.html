@@ -2318,7 +2318,7 @@ print(str(burn(35)))
       for (const e of refData.errors || []) {
         all.push({ kind: "Error", title: `${e.code} — ${e.title}`, sub: e.kind, tab: "errors", id: "err-" + e.code, hay: `${e.code} ${e.title} ${e.why}` });
       }
-      all.push({ kind: "Handbook", title: "Open Full Flow Handbook", sub: "18 chapters · 32 examples", tab: "handbook", id: "", hay: "handbook guide chapters examples reference internals" });
+      all.push({ kind: "Handbook", title: "Open Full Flow Handbook", sub: "18 chapters · 36 examples", tab: "handbook", id: "", hay: "handbook guide chapters examples reference internals" });
       for (const m of refData.modules || []) {
         all.push({ kind: "Module", title: m.id, sub: m.wasm_status, tab: "stdlib", id: "mod-" + m.id, hay: `${m.id} ${(refData.module_docs?.[m.id]?.summary) || ""}` });
       }
