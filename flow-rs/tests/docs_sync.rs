@@ -77,6 +77,13 @@ impl JParser {
             }
         }
     }
+    fn parse_hex4(&mut self) -> u32 {
+        let mut hex = String::with_capacity(4);
+        for _ in 0..4 {
+            hex.push(self.next().expect("incomplete \\uXXXX escape"));
+        }
+        u32::from_str_radix(&hex, 16).unwrap_or_else(|_| panic!("invalid \\u escape: {:?}", hex))
+    }
     fn parse_str(&mut self) -> String {
         assert_eq!(self.next(), Some('"'));
         let mut s = String::new();
@@ -90,7 +97,22 @@ impl JParser {
                     'n' => s.push('\n'),
                     'r' => s.push('\r'),
                     't' => s.push('\t'),
-                    other => s.push(other),
+                    'b' => s.push('\u{0008}'),
+                    'f' => s.push('\u{000c}'),
+                    'u' => {
+                        let code = self.parse_hex4();
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            assert_eq!(self.next(), Some('\\'), "expected low surrogate");
+                            assert_eq!(self.next(), Some('u'), "expected \\u for low surrogate");
+                            let low = self.parse_hex4();
+                            assert!((0xDC00..=0xDFFF).contains(&low), "invalid low surrogate");
+                            let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+                            s.push(char::from_u32(combined).expect("invalid surrogate pair"));
+                        } else {
+                            s.push(char::from_u32(code).expect("invalid unicode scalar"));
+                        }
+                    }
+                    other => panic!("invalid JSON escape '\\{}'", other),
                 }
             } else {
                 s.push(c);
@@ -140,7 +162,7 @@ fn parse_json(text: &str) -> JVal {
     p.parse_val()
 }
 
-fn run_like_wasm(src: &str) -> Result<(), flow::error::FlowError> {
+fn run_like_wasm(src: &str) -> Result<String, flow::error::FlowError> {
     let prog = load_program(src, "playground.fl")?;
     let mut checker = TypeChecker::new();
     checker.check(&prog)?;
@@ -156,7 +178,7 @@ fn run_like_wasm(src: &str) -> Result<(), flow::error::FlowError> {
     vm.result_type_id = result_tid;
     vm.set_max_steps(WASM_SMOKE_FUEL);
     vm.run(&module)?;
-    Ok(())
+    Ok(String::from_utf8(out).expect("utf8 stdout"))
 }
 
 fn collect_emitted_error_codes(src_dir: &PathBuf) -> HashSet<String> {
@@ -283,5 +305,88 @@ fn test_playground_reference_json_is_fresh_and_complete() {
             "error snippet for '{}' produced '{}' instead ({})",
             code, err.code, err.message
         );
+    }
+}
+
+#[test]
+fn test_handbook_chapters_and_examples_execute_cleanly() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+    let docs_dir = root.join("playground").join("docs");
+
+    // 1. Validate every chapter in handbook.json.
+    let hb_raw = fs::read_to_string(docs_dir.join("handbook.json")).unwrap();
+    let hb = parse_json(&hb_raw);
+    let chapters = hb.as_arr().expect("handbook.json must be an array");
+    assert!(chapters.len() >= 15, "expected comprehensive handbook chapters, got {}", chapters.len());
+
+    let mut ch_ids = HashSet::new();
+    for ch in chapters {
+        let id = ch.get("id").and_then(JVal::as_str).expect("chapter id");
+        let part = ch.get("part").and_then(JVal::as_str).expect("chapter part");
+        let title = ch.get("title").and_then(JVal::as_str).expect("chapter title");
+        let summary = ch.get("summary").and_then(JVal::as_str).expect("chapter summary");
+        let body = ch.get("body").and_then(JVal::as_str).expect("chapter body");
+        let snip = ch.get("snippet").and_then(JVal::as_str).expect("chapter snippet");
+        assert!(ch_ids.insert(id.to_string()), "duplicate chapter id '{}'", id);
+        assert!(!part.is_empty() && !title.is_empty() && !summary.is_empty() && !body.is_empty());
+        assert!(!snip.is_empty(), "empty snippet in chapter '{}'", id);
+        run_like_wasm(snip)
+            .unwrap_or_else(|e| panic!("handbook chapter '{}' snippet failed under deny_all(): {:?}", id, e));
+    }
+
+    // 2. Validate every example in examples.json (exact stdout or exact error code!).
+    let ex_raw = fs::read_to_string(docs_dir.join("examples.json")).unwrap();
+    let ex_doc = parse_json(&ex_raw);
+    let examples = ex_doc.as_arr().expect("examples.json must be an array");
+    assert!(examples.len() >= 30, "expected >= 30 handbook examples, got {}", examples.len());
+
+    let mut ex_ids = HashSet::new();
+    for ex in examples {
+        let id = ex.get("id").and_then(JVal::as_str).expect("example id");
+        let title = ex.get("title").and_then(JVal::as_str).expect("example title");
+        let cat = ex.get("category").and_then(JVal::as_str).expect("example category");
+        let diff = ex.get("difficulty").and_then(JVal::as_str).expect("example difficulty");
+        let mode = ex.get("run_mode").and_then(JVal::as_str).expect("example run_mode");
+        let code = ex.get("code").and_then(JVal::as_str).expect("example code");
+        assert!(ex_ids.insert(id.to_string()), "duplicate example id '{}'", id);
+        assert!(!title.is_empty() && !cat.is_empty() && !code.is_empty());
+        assert!(
+            matches!(diff, "Beginner" | "Intermediate" | "Advanced"),
+            "invalid difficulty '{}' in '{}'",
+            diff,
+            id
+        );
+        match mode {
+            "wasm_ok" | "wasm_denied" => {
+                let expected = ex
+                    .get("expected_output")
+                    .and_then(JVal::as_str)
+                    .unwrap_or_else(|| panic!("missing expected_output for '{}'", id));
+                let actual = run_like_wasm(code)
+                    .unwrap_or_else(|e| panic!("example '{}' ({}) failed under deny_all(): {:?}", id, mode, e));
+                assert_eq!(
+                    actual, expected,
+                    "example '{}' stdout mismatch\nexpected: {:?}\nactual:   {:?}",
+                    id, expected, actual
+                );
+            }
+            "expect_error" => {
+                let expected_code = ex
+                    .get("expected_error")
+                    .and_then(JVal::as_str)
+                    .unwrap_or_else(|| panic!("missing expected_error for '{}'", id));
+                let err = run_like_wasm(code)
+                    .expect_err(&format!("expect_error example '{}' unexpectedly succeeded", id));
+                assert_eq!(
+                    err.code, expected_code,
+                    "example '{}' produced '{}' instead of '{}' ({})",
+                    id, err.code, expected_code, err.message
+                );
+            }
+            "native_feature" => {
+                let _ = ex.get("explanation").and_then(JVal::as_str).expect("native_feature explanation");
+            }
+            other => panic!("invalid run_mode '{}' in example '{}'", other, id),
+        }
     }
 }

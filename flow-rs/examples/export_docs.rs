@@ -67,8 +67,11 @@ fn build_reference_json(root: &PathBuf) -> Result<String, String> {
     let tour_raw = read_doc("tour.json")?;
     let py_diff_raw = read_doc("python_diff.json")?;
 
-    // Extract distinct error code count from errors.json cheaply & safely.
-    let error_code_count = errors_raw.matches("\"code\":").count();
+    // Count error entries structurally by scanning top-level array object headers.
+    let error_code_count = errors_raw
+        .lines()
+        .filter(|l| l.trim_start().starts_with("\"code\":"))
+        .count();
 
     // Build sorted module catalog (core + ALL_STD_MODULES).
     let mut mod_entries: Vec<String> = Vec::new();

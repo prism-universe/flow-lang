@@ -1123,6 +1123,7 @@
     <div class="docs-head">
       <h2>Documentation</h2>
       <span id="docsMeta" class="pill">lazy-loaded</span>
+      <a href="./handbook.html" style="font-size:12px;color:var(--accent);text-decoration:none;margin-left:8px;white-space:nowrap" title="Open full Flow Language Handbook">Full Handbook ↗</a>
       <button id="docsCloseBtn" class="icon-btn" style="margin-left:auto" aria-label="Close docs">Esc ✕</button>
     </div>
     <div class="docs-tabs" id="docsTabs">
@@ -2317,6 +2318,7 @@ print(str(burn(35)))
       for (const e of refData.errors || []) {
         all.push({ kind: "Error", title: `${e.code} — ${e.title}`, sub: e.kind, tab: "errors", id: "err-" + e.code, hay: `${e.code} ${e.title} ${e.why}` });
       }
+      all.push({ kind: "Handbook", title: "Open Full Flow Handbook", sub: "18 chapters · 32 examples", tab: "handbook", id: "", hay: "handbook guide chapters examples reference internals" });
       for (const m of refData.modules || []) {
         all.push({ kind: "Module", title: m.id, sub: m.wasm_status, tab: "stdlib", id: "mod-" + m.id, hay: `${m.id} ${(refData.module_docs?.[m.id]?.summary) || ""}` });
       }
@@ -2337,6 +2339,10 @@ print(str(burn(35)))
         div.innerHTML = `<span class="pill ${pcls}">${escapeHtml(it.kind)}</span><span>${escapeHtml(it.title)}</span><span class="cmd-item-sub">${escapeHtml(it.sub)}</span>`;
         div.onclick = () => {
           closeCmdPalette();
+          if (it.tab === "handbook") {
+            location.href = "./handbook.html";
+            return;
+          }
           docsSearchInput.value = "";
           openDocs(it.tab, it.id);
         };

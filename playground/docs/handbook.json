@@ -1,0 +1,216 @@
+[
+  {
+    "id": "01-welcome",
+    "part": "I. Foundations",
+    "title": "Why Flow Exists & Your First Program",
+    "summary": "Flow is a statically typed, contract-verified, deny-by-default sandboxed language compiled to a zero-dependency Rust bytecode VM.",
+    "body": "Flow is designed for code you want to **verify before running** — especially automation scripts and LLM-generated orchestration.\n\nIts core toolchain ships in a single native binary (`flow` / `flow.exe`, `~2 MB` slim, zero external Cargo dependencies in the default build):\n\n- `flow run main.fl` — type-check, verify contracts, compile to bytecode, and execute in a deny-by-default sandbox\n- `flow verify main.fl` — check types, static proofs, and emit a **Trust Receipt** (`--json` adds `source_sha256` and `fuel_bounded`)\n- `flow check --json main.fl` — structured diagnostics with optional `\"replacement\"` auto-fix patches\n- `flow fmt main.fl` — canonical formatting\n- `flow test main.fl` — run top-level `test \"name\" { ... }` blocks\n- `flow init` — scaffold `main.fl`, `tests/`, and `flow.toml`\n- `flow lsp` — built-in Language Server (diagnostics, hover proofs, completion, rename, go-to-definition)\n- `flow update` — SHA-256-verified self-updater (preserves slim vs full variant)\n\nNo semicolons are used. Statements are separated by newlines, and the last expression in a block is its return value.",
+    "gotchas": [
+      "Flow has no `null`, no exceptions, no `for`/`while` loops, and no implicit numeric coercions.",
+      "Side-effecting calls (`std/fs`, `std/env`, `std/http`, `std/sqlite`) are denied by default and return `Err(\"Permission denied: ...\")` instead of crashing."
+    ],
+    "snippet": "fn greet(name: String) -> String {\n  \"Hello, \" + name + \"!\"\n}\nprint(greet(\"Flow\"))"
+  },
+  {
+    "id": "02-values-types",
+    "part": "I. Foundations",
+    "title": "Values, Strict Types & Numeric Rules",
+    "summary": "Primitive types (`Int`, `Float`, `Bool`, `String`, `Unit`) with strict checking, scientific float literals, exact `i64::MIN`, and checked arithmetic.",
+    "body": "Flow's core scalar types are:\n\n- `Int` — signed 64-bit integer (`-9223372036854775808` to `9223372036854775807`). Arithmetic is **checked** in the VM: overflow or division by zero raises `R001` cleanly instead of wrapping silently.\n- `Float` — IEEE 754 `f64`, including scientific notation (`1e-5`, `1.0e300`, `2E+3`).\n- `Bool` — `true` or `false`.\n- `String` — UTF-8 text; concatenate with `+`, measure characters with `len_str(s)`.\n- `Unit` — written `()` as a value (writing bare `Unit` as a value is a `T007` error with an automatic `\"replacement\": \"()\"` fix).\n\n`Int` and `Float` **never** implicitly coerce. Use `to_int` / `to_float` (on strings) or explicit float literals (`2.0`) when mixing math.",
+    "gotchas": [
+      "`1 + 2.0` is a compile-time `T002` error — write `1.0 + 2.0`.",
+      "`Unit` is a type name only; the runtime value is `()`.",
+      "`len(xs)` counts `List` elements, while `len_str(s)` counts Unicode scalar characters in a `String`."
+    ],
+    "snippet": "let min_i: Int = -9223372036854775808\nlet eps: Float = 1e-5\nlet big: Float = 2E+3\nlet u: Unit = ()\nprint(str(min_i) + \" | \" + str(eps > 0.0) + \" | \" + str(big) + \" | \" + str(u))"
+  },
+  {
+    "id": "03-bindings-shadowing",
+    "part": "I. Foundations",
+    "title": "Immutable Bindings & Shadowing",
+    "summary": "All `let` bindings are immutable. There is no `mut`, `var`, or reassignment — only lexical shadowing.",
+    "body": "Flow does **not** have mutable variables or reassignment syntax. Every `let` introduces an immutable binding:\n\n```flow\nlet x = 10\nlet x = x + 5   // shadows previous x; valid!\n```\n\nImmutability keeps pipelines predictable and makes static contract proving sound: once a fact about a binding holds, nothing can mutate it behind the prover's back.\n\nWhen you **shadow** a parameter or variable with a new `let`, the contract prover immediately invalidates any prior interval or relational facts for that name so stale facts can never produce a false proof.",
+    "gotchas": [
+      "There is no `mut`, `var`, or `x = 2` reassignment statement in Flow.",
+      "Shadowing a parameter like `let lo = 999` inside a function clears all `require lo <= hi` facts attached to `lo`."
+    ],
+    "snippet": "let x = 10\nlet x = x * 2\nlet x = x + 5\nprint(x)"
+  },
+  {
+    "id": "04-functions-recursion",
+    "part": "I. Foundations",
+    "title": "Functions, Recursion & Tail-Call Optimization",
+    "summary": "Flow has no `for` or `while` keywords. Express iteration with `range()`, pipelines, or tail recursion (`OpCode::TailCall`).",
+    "body": "Flow deliberately omits `for` and `while` loops (check `flow-rs/src/token.rs` — there are only 14 keywords). Iteration uses:\n\n1. **Collection pipelines** — `range(0, n) |> map(...) |> filter(...) |> reduce(...)`\n2. **Recursion** — direct self tail calls compile to `OpCode::TailCall`, reusing the current stack frame in O(1) memory!\n\nSafety bounds stay active even under tail-call optimization:\n- **`require`** contracts are still checked on every tail call.\n- **`--max-steps` fuel (`R007`)** is burned on every iteration so infinite tail recursion halts deterministically.\n- Non-tail recursion is capped by max call depth (`R005`).\n- `range(a, b)` enforces a `1,000,000`-element ceiling (`R002`) and accounts for fuel (`R007`).\n\nTail-call optimization is automatically disabled if the function has a runtime `ensure` contract that must run when returning.",
+    "gotchas": [
+      "Parameter types are required on `fn` declarations; return type annotation is optional (defaults to `Unit` if omitted when body returns `Unit`, or inferred).",
+      "Accumulator patterns like `sum_acc(n - 1, acc + n)` compile to `TailCall`, whereas `n + sum(n - 1)` grows the call stack."
+    ],
+    "snippet": "fn sum_acc(n: Int, acc: Int) -> Int {\n  if n <= 0 { acc } else { sum_acc(n - 1, acc + n) }\n}\nprint(sum_acc(500, 0))"
+  },
+  {
+    "id": "05-control-flow",
+    "part": "I. Foundations",
+    "title": "Conditionals & Expression-Oriented Blocks",
+    "summary": "`if`/`else if`/`else` and `{ ... }` blocks are expressions. Newlines act as separators, with special rules for `|>` and record literals.",
+    "body": "In Flow, `if` is an expression:\n\n```flow\nlet tier = if score >= 90 { \"A\" } else if score >= 75 { \"B\" } else { \"C\" }\n```\n\nThe parser handles two subtle ambiguities cleanly:\n\n- **Record literal vs block:** Inside an `if` condition or `match` scrutinee, `allow_record_lit` is disabled so `if valid { ... }` parses `valid` as a variable and `{ ... }` as the branch block — not a `RecordLit`.\n- **Newline sensitivity:** Postfix calls stay on the same line (`f\n(x)` is two separate statements, not a call), whereas `|>` is explicitly allowed at the start of the next line for readable multi-line pipelines.",
+    "gotchas": [
+      "Both branches of an `if` expression must produce compatible types (`T003` mismatch).",
+      "Putting `(` on the next line after an identifier starts a new statement rather than calling the identifier."
+    ],
+    "snippet": "fn classify(n: Int) -> String {\n  if n < 0 {\n    \"negative\"\n  } else if n == 0 {\n    \"zero\"\n  } else {\n    \"positive\"\n  }\n}\nlet ok = true\nlet msg = if ok { classify(42) } else { \"skipped\" }\nprint(msg)"
+  },
+  {
+    "id": "06-records",
+    "part": "II. Types, ADTs & Pipelines",
+    "title": "Immutable Records (`type`)",
+    "summary": "Model structured data with named, immutable records. Flow has no tuples and no record destructuring.",
+    "body": "Declare records with `type`:\n\n```flow\ntype User {\n  name: String\n  age: Int\n}\nlet u = User { name: \"Ada\", age: 30 }\n```\n\nEvery field is required at construction time; missing fields emit `T015` and unknown fields emit `T016`. Direct infinite-size record cycles (a record containing itself without indirection) are rejected with `T017`.\n\nFlow has **no tuple type** (`(a, b)` is not valid syntax) and **no record destructuring** (`let { name } = u` does not exist). Access fields explicitly with dot notation (`u.name`) and construct updated copies by creating a new record.",
+    "gotchas": [
+      "Records are **not generic** in v1.1.1 — declare concrete record types (e.g., `IntPair`, `User`).",
+      "Records are immutable; to \"update\" a field, return a new record literal with the updated value."
+    ],
+    "snippet": "type Point {\n  x: Int\n  y: Int\n}\nfn translate(p: Point, dx: Int, dy: Int) -> Point {\n  Point { x: p.x + dx, y: p.y + dy }\n}\nlet p1 = Point { x: 2, y: 5 }\nlet p2 = translate(p1, 3, -1)\nprint(str(p2.x) + \",\" + str(p2.y))"
+  },
+  {
+    "id": "07-enums-match",
+    "part": "II. Types, ADTs & Pipelines",
+    "title": "Generic ADTs (`enum`) & Exhaustive `match`",
+    "summary": "Define algebraic data types with optional type parameters and single payloads. Missing variants are rejected statically (`T014`).",
+    "body": "User-defined `enum` declarations **do** support generic type parameters (`Option<T>`, `Either<A, B>`), and recursive variants via `List<Self>` or base cases are valid:\n\n```flow\nenum Option<T> {\n  Some(T)\n  None\n}\n```\n\nGenerics are type-checked statically and **erased at runtime** — the VM uses one uniform `VariantValue(type_id, tag, payload)` representation with zero monomorphization overhead.\n\n`match` patterns support:\n- `_` (wildcard)\n- `ident` (catch-all binding)\n- Literals (`Int`, `Float`, `Bool`, `String`)\n- Nullary variants (`None`) and single-payload variants (`Some(v)`)\n\nForgetting any variant without a wildcard arm produces `T014`, listing the exact missing variants. Arms are separated by newlines (not commas).",
+    "gotchas": [
+      "Only `enum`s, `List<T>`, `Map<String, V>`, `Result<T, E>`, and polymorphic builtins are generic — not user-defined `fn` or `type` declarations.",
+      "Flow does not support nested destructuring patterns (like `Some(Ok(x))`) or tuple patterns."
+    ],
+    "snippet": "enum Option<T> {\n  Some(T)\n  None\n}\nfn get_or(opt: Option<Int>, fallback: Int) -> Int {\n  match opt {\n    Some(v) => v\n    None => fallback\n  }\n}\nlet a: Option<Int> = Some(19)\nlet b: Option<Int> = None\nprint(str(get_or(a, 0)) + \",\" + str(get_or(b, 7)))"
+  },
+  {
+    "id": "08-result-errors",
+    "part": "II. Types, ADTs & Pipelines",
+    "title": "Errors as Values (`Result<T, E>` & `?`)",
+    "summary": "Flow has no exceptions. Recoverable failures use the built-in `Result<T, E>` enum and concise `?` propagation.",
+    "body": "`Result<T, E>` is built into Flow with variants `Ok(T)` and `Err(E)`. Most fallible stdlib functions — `to_int`, `to_float`, `sqrt`, `log`, `map_get`, `find`, `chunk`, `json_get_*`, `csv_parse`, `read_file`, `env_get` — return `Result<T, String>`.\n\nInside any function returning `Result<_, E>`, append `?` to unwrap `Ok(v)` or return `Err(e)` immediately:\n\n```flow\nfn parse_port(s: String) -> Result<Int, String> {\n  let n = to_int(s)?\n  if n < 1 || n > 65535 { Err(\"out of range\") } else { Ok(n) }\n}\n```\n\nIn the VM, `TRY_UNWRAP` cleanly unwinds partially evaluated operands down to the frame base pointer before returning `Err(e)` so nested expressions like `f(a()?, b()?)` never leak stale stack slots.",
+    "gotchas": [
+      "Using `?` outside a `Result`-returning function is a compile-time type error.",
+      "`Ok(x)` alone cannot determine `E` without an enclosing signature or `let x: Result<Int, String> = Ok(1)` annotation."
+    ],
+    "snippet": "fn parse_ratio(num_s: String, den_s: String) -> Result<Float, String> {\n  let n = to_float(num_s)?\n  let d = to_float(den_s)?\n  if d == 0.0 { Err(\"division by zero\") } else { Ok(n / d) }\n}\nmatch parse_ratio(\"9.0\", \"2.0\") {\n  Ok(v) => print(\"ok:\" + str(v))\n  Err(e) => print(\"err:\" + e)\n}"
+  },
+  {
+    "id": "09-pipelines-lambdas",
+    "part": "II. Types, ADTs & Pipelines",
+    "title": "Pipelines (`|>`) & Bidirectional Lambdas",
+    "summary": "Compose transformations top-to-bottom with `|>`. Lambda parameter types are inferred bidirectionally from the expected function type.",
+    "body": "The pipe operator `x |> f(a, b)` passes `x` as the **first** argument to `f(x, a, b)`. Putting `|>` at the start of a new line keeps multi-step data transformations clean:\n\n```flow\nrange(1, 10)\n  |> filter(|x| => x % 2 == 0)\n  |> map(|x| => x * x)\n  |> reduce(0, |acc, x| => acc + x)\n```\n\nLambdas use `|p1, p2| => expr` (or a `{ ... }` block). Parameter types are optional when the enclosing call supplies an expected function type (bidirectional inference).\n\nYou can also pipe into a parenthesized lambda: `5 |> (|x| => x * 3)`.\n\n**Watch `zip`:** in Flow v1.1.1, `zip(a, b)` takes `(List<A>, List<A>) -> List<List<A>>` — both lists share the **same** element type `A` (there is no tuple type).",
+    "gotchas": [
+      "`push(xs, v)` returns a **new** list; it never mutates `xs`.",
+      "To pipe into a multi-line lambda, wrap it in parentheses: `|> (|x| => { ... })`."
+    ],
+    "snippet": "let total = range(1, 7)\n  |> filter(|x| => x % 2 == 0)\n  |> map(|x| => x * x)\n  |> reduce(0, |acc, x| => acc + x)\nprint(total)"
+  },
+  {
+    "id": "10-modules-imports",
+    "part": "II. Types, ADTs & Pipelines",
+    "title": "Imports, Namespacing & Cycle Safety",
+    "summary": "Load local `.fl` files and any of the 25 `std/*` modules with `import`. There are no `pub`/private visibility modifiers.",
+    "body": "Import standard library modules or local relative files:\n\n```flow\nimport \"std/map\"\nimport \"std/list\"\nimport \"./helpers.fl\"\n```\n\nThe module loader deduplicates repeated imports automatically, rejects circular local imports (`M001`), and reports missing files (`M002`).\n\nAll 25 stdlib modules are grouped into:\n- **Core globals** (no import needed): `print`, `str`, `len`, `len_str`, `range`, `push`, `concat`, `map`, `filter`, `reduce`, `assert` (plus legacy globals from v0.3/v0.4).\n- **20 zero-dep pure modules:** `std/math`, `std/list`, `std/map`, `std/str`, `std/json`, `std/csv`, `std/toml`, `std/yaml`, `std/hash`, `std/base64`, `std/bytes`, `std/path`, `std/url`, `std/template`, `std/log`, `std/time`, `std/test`, `std/uuid` (OS entropy), `std/fs` (sandboxed), `std/env` (sandboxed).\n- **5 optional Cargo-feature modules:** `std/http`, `std/regex`, `std/sqlite`, `std/wasm`, `std/ai` (`cosine_similarity` is always pure; LLM calls need `--features ai`).",
+    "gotchas": [
+      "Flow has no `pub` or private visibility modifier — imported declarations share the program namespace.",
+      "`std/fs` and `std/env` are capability-gated; `std/http`, `std/regex`, `std/sqlite`, `std/wasm`, and `ai_complete`/`ai_json` require the `flow-full` binary (or `--features full`)."
+    ],
+    "snippet": "import \"std/list\"\nlet nums = [5, 2, 5, 1, 2, 9]\nlet cleaned = nums |> unique_int() |> sort_int() |> take(3)\nprint(cleaned)"
+  },
+  {
+    "id": "11-contracts-proving",
+    "part": "III. Contracts, Testing & Security",
+    "title": "Contracts (`require`/`ensure`) & Static Proving",
+    "summary": "Attach preconditions and postconditions directly to functions. The built-in zero-dependency prover eliminates proven runtime checks from bytecode.",
+    "body": "Functions accept `require` (preconditions on inputs) and `ensure` (postconditions referencing `result` and inputs):\n\n```flow\nfn clamp(v: Int, lo: Int, hi: Int) -> Int\n  require lo <= hi\n  ensure result >= lo && result <= hi\n{\n  if v < lo { lo } else if v > hi { hi } else { v }\n}\n```\n\nFlow's built-in prover (zero Z3, zero external crates) combines:\n- **Interval arithmetic (`IntRange`)** with overflow guards\n- **Relational ordering graph (`RelEnv`)** with transitive closure (`a <= b && b <= c ⇒ a <= c`)\n- **Branch-sensitive narrowing** across `if`/`else` and `match` arm joining\n- **Non-negative bounds** for `len()` and `len_str()`\n- **Interprocedural summaries (`fn_ensure_return_range`)** propagating parameter-independent return bounds to callers\n\nEvery contract gets one of two statuses: **`proven`** (statically verified and **elided from bytecode** by `BytecodeCompiler::with_proofs`) or **`runtime`** (checked at runtime, raising `C002`/`C003` on violation). Impossible constant calls emit compile-time `C001`.",
+    "gotchas": [
+      "A statically `proven` `ensure` still depends on its `require` holding at runtime — `require` checks are never silently removed unless proven at every call site.",
+      "Run `flow verify file.fl` (or click **Verify** in the Playground) to inspect every contract's proof status."
+    ],
+    "snippet": "fn clamp(v: Int, lo: Int, hi: Int) -> Int\n  require lo <= hi\n  ensure result >= lo && result <= hi\n{\n  if v < lo { lo } else if v > hi { hi } else { v }\n}\nprint(clamp(150, 0, 100))"
+  },
+  {
+    "id": "12-prover-limits",
+    "part": "III. Contracts, Testing & Security",
+    "title": "What the Prover Does NOT Prove (And Why)",
+    "summary": "Soundness beats cleverness: whenever overflow, shadowing, or non-linear reasoning is uncertain, Flow falls back to a runtime check instead of guessing.",
+    "body": "A contract prover is only trustworthy if it **never** emits a false proof. Flow intentionally marks a contract as **`runtime`** whenever:\n\n1. **Signed 64-bit overflow is possible** — e.g., `x > 0` does **not** prove `x + 1 > 0` because `x` could be `i64::MAX`.\n2. **A binding is shadowed** — `let lo = 999` inside a function clears all `RelEnv` facts about `lo`.\n3. **The expression is non-linear or recursive** — the prover does not invoke an SMT solver or invent loop invariants.\n4. **An interprocedural `ensure` depends on caller parameters** — `fn_ensure_return_range` only summarizes parameter-independent bounds (like `result >= 0`).\n\nYou still get full safety because every unproven contract runs as a checked bytecode instruction (`C002` / `C003`) at runtime.",
+    "gotchas": [
+      "`runtime` does NOT mean broken — it means \"kept as a live runtime assertion because static certainty wasn't guaranteed.\"",
+      "Avoid writing overly clever arithmetic inside contracts; clear relational bounds (`lo <= hi`, `result >= 0`) prove fastest and cleanest."
+    ],
+    "snippet": "fn next_pos(x: Int) -> Int\n  require x > 0\n  ensure result > 0\n{\n  x + 1\n}\nprint(next_pos(41))"
+  },
+  {
+    "id": "13-sandbox-capabilities",
+    "part": "III. Contracts, Testing & Security",
+    "title": "Deny-by-Default Sandbox & `flow.toml`",
+    "summary": "Flow has no in-source capability syntax. Permissions live strictly outside untrusted scripts — in CLI flags or `flow.toml`.",
+    "body": "Untrusted code must **never** grant itself permissions. Flow enforces deny-by-default sandboxing externally via CLI flags or `[sandbox]` in `flow.toml`:\n\n- `--allow-read=./data` (`fs.read`, canonicalized via `realpath` against `../` traversal)\n- `--allow-write=./out` (`fs.write`)\n- `--allow-net=api.example.com` (`net.http`, wildcard SSRF guard blocks loopback, RFC1918, CGNAT, link-local/metadata, ULA, IPv4-mapped IPv6, and `localhost`)\n- `--allow-env=API_KEY` (`env.read`)\n- `--allow-db=./app.db` (`db.sqlite`, `SQLITE_LIMIT_ATTACHED = 0` blocks `ATTACH DATABASE` escapes)\n- `--allow-ffi=py:math.hypot` (`ffi.call`)\n- `--max-steps=500000` (fuel limit `R007`)\n- `--strict-policy` (fail closed **before** executing if any required capability isn't declared)\n\nDenied calls return `Err(\"Permission denied: ...\")` so programs handle denials cleanly through `Result<T, E>`.",
+    "gotchas": [
+      "There is NO in-source `capability fs.read` declaration keyword — inspect requirements externally via `flow inspect --json script.fl`.",
+      "Under wildcard network grants (`--allow-net=*`), private/metadata IPs stay blocked; grant an exact host explicitly if you truly need localhost."
+    ],
+    "snippet": "import \"std/fs\"\nmatch read_file(\"secret.txt\") {\n  Ok(data) => print(data)\n  Err(msg) => print(msg)\n}"
+  },
+  {
+    "id": "14-testing-interop",
+    "part": "III. Contracts, Testing & Security",
+    "title": "Built-in Testing & Foreign Interop (`extern`)",
+    "summary": "Write tests directly beside code with `test \"name\" { ... }` and deterministic mock clocks. Bridge existing tools via `extern fn` or `extern \"cmd:...\"`.",
+    "body": "Flow includes a built-in test runner (`flow test file.fl`) and `std/test` assertions (`assert_eq`, `assert_ok`, `assert_err`, `approx_eq`). Test blocks are top-level declarations:\n\n```flow\nimport \"std/test\"\ntest \"adds correctly\" {\n  assert_eq(2 + 2, 4, \"math works\")\n}\n```\n\nFor deterministic timestamp tests, `std/time` provides `set_mock_clock_ms(ms)` and `clear_mock_clock()`.\n\nTo orchestrate existing tools safely without rewriting them:\n- **Host registry:** `extern fn score(text: String) -> Result<Float, String>` binds to Python/Rust host functions (e.g., via `flow-py`).\n- **Subprocess adapter:** `extern \"cmd:python worker.py\" fn analyze(payload: String) -> Result<String, String>` speaks JSON over stdin/stdout with `FLOW_CMD_TIMEOUT_MS` (default `5,000 ms`) and a `4 MB` stdout cap.",
+    "gotchas": [
+      "`test \"...\" { ... }` blocks are skipped by `flow run` and executed only by `flow test`.",
+      "Remember to pass `--allow-ffi=...` when running `extern \"cmd:...\"` scripts under deny-by-default."
+    ],
+    "snippet": "import \"std/test\"\nimport \"std/time\"\nset_mock_clock_ms(0)\nassert_eq(format_iso8601(unix_time_ms()), \"1970-01-01T00:00:00.000Z\", \"epoch\")\nassert(approx_eq(0.1 + 0.2, 0.3, 0.0001), \"float tolerance\")\nclear_mock_clock()\nprint(\"tests passed\")"
+  },
+  {
+    "id": "15-ai-agent-loop",
+    "part": "IV. Flow for AI Agents",
+    "title": "Structured Diagnostics, Patches & Trust Receipts",
+    "summary": "Flow turns AI code generation into a closed, verifiable loop: inspect → auto-patch → verify Trust Receipt → execute sandboxed.",
+    "body": "When an LLM generates code in Python or JS, you usually execute it and pray. Flow gives orchestrators a strict four-step gate:\n\n1. **Parse & Type-Check (`flow check --json`):** Emits machine-readable errors (`kind`, `code`, `message`, `span`, `hint`, and optional **`replacement`** exact-fix text, such as `\"()\"` for `T007`).\n2. **Trust Receipt (`flow verify --json --strict-policy`):** Returns `receipt_version: 1`, `source_sha256`, `required_capabilities`, `required_ffi`, `fuel_bounded`, `max_steps`, `external_escape`, `unsafe_external_ffi`, and every contract's `proven` / `runtime` status.\n3. **Sandboxed Execution:** Run either via CLI (`flow run --max-steps=...`) or in-process from Python using **`pip install prism-flow-lang`** (`import flow_lang`, universal `abi3-py310` wheels for Python 3.10–3.14+).\n4. **Boundary Safety:** In `flow-py`, Python `bool` is rejected where Flow expects `Int` (since `isinstance(True, int)` is `True` in Python), and container return types are validated recursively.",
+    "gotchas": [
+      "Always pass `--max-steps=<N>` when executing untrusted scripts so `fuel_bounded` is `true` in the Trust Receipt.",
+      "`std/ai`'s `cosine_similarity` runs pure in WASM; `ai_complete` and `ai_json` require `--features ai` and `--allow-net=<host>`."
+    ],
+    "snippet": "import \"std/ai\"\nlet a = [1.0, 0.0, 0.0]\nlet b = [1.0, 0.0, 0.0]\nmatch cosine_similarity(a, b) {\n  Ok(sim) => print(\"similarity:\" + str(sim))\n  Err(e) => print(\"err:\" + e)\n}"
+  },
+  {
+    "id": "16-lex-parse-check",
+    "part": "V. Under the Hood",
+    "title": "Pipeline I: Lexer, Parser & Type Checker",
+    "summary": "Contributor map for Flow's front-end (`token.rs`, `lexer.rs`, `parser.rs`, `ast.rs`, `checker.rs`, `types.rs`).",
+    "body": "Every Flow program flows through a clean, zero-dependency Rust pipeline inside `flow-rs/src/`:\n\n1. **`token.rs` & `lexer.rs`:** 14 keywords, explicit newline flags (`has_newline_before`), string escapes, and scientific-notation floats (`[eE][+-]?[0-9]+`).\n2. **`parser.rs` & `ast.rs`:** Recursive-descent declarations + Pratt expression parser. Tracks `allow_record_lit` (disambiguates `if cond { ... }` from `RecordLit`), `paren_depth` (multi-line calls inside `()`/`[]`), exact `i64::MIN` literals (`-9223372036854775808`), and shared `MAX_NESTING_DEPTH = 32` (`P008`) across both `parse_expr` and `parse_unary`.\n3. **`types.rs` & `checker.rs`:** Strict scalar checking, generic `enum` instantiation, record completeness (`T015`/`T016`), value-cycle rejection (`T017`), exhaustive `match` (`T014`), bidirectional lambda inference, and `Result`/`?` validation.\n\nAll diagnostics live in `error.rs` and are cross-checked against `playground/docs/errors.json` by `tests/docs_sync.rs`.",
+    "gotchas": [
+      "Remember to run `cargo run --manifest-path flow-rs/Cargo.toml --example export_docs` whenever you add a builtin, module, or error code."
+    ],
+    "snippet": "fn add(a: Int, b: Int) -> Int { a + b }\nprint(add(20, 22))"
+  },
+  {
+    "id": "17-prove-compile-tco",
+    "part": "V. Under the Hood",
+    "title": "Pipeline II: Contract Prover & Bytecode Compiler",
+    "summary": "Contributor map for `contracts.rs`, `bytecode.rs`, and `compiler.rs` — interval proving, proof elision, and `OpCode::TailCall`.",
+    "body": "After type-checking succeeds:\n\n1. **`contracts.rs`:** Builds `IntRange` intervals and a transitive `RelEnv` ordering graph per function, narrows ranges across `if`/`else` and `match`, tracks `len`/`len_str >= 0`, checks call-site `require` violations (`C001`), and records parameter-independent `fn_ensure_return_range` summaries.\n2. **`bytecode.rs`:** Compact `Copy` opcodes (`LoadLocal`, `JumpIfFalse`, `MakeVariant`, `CheckTag`, `UnwrapPayload`, `TailCall`, `CheckRequire`, `CheckEnsure`, `TryUnwrap`).\n3. **`compiler.rs`:** Compiles AST to flat bytecode chunks. When built with `BytecodeCompiler::with_proofs(&checker.contract_proofs)`, statically `\"proven\"` `ensure` clauses are **not emitted**. Direct self-calls in tail position emit `OpCode::TailCall` whenever no runtime `ensure` is pending.",
+    "gotchas": [
+      "Keep `OpCode` small and `Copy` — per-instruction cloning in the VM dispatch loop was the single biggest bottleneck removed in v0.5."
+    ],
+    "snippet": "fn non_neg(x: Int) -> Int\n  ensure result >= 0\n{\n  if x < 0 { 0 } else { x }\n}\nprint(non_neg(-9))"
+  },
+  {
+    "id": "18-vm-sandbox-tooling",
+    "part": "V. Under the Hood",
+    "title": "Pipeline III: Flat-Stack VM, Sandbox, LSP & WASM",
+    "summary": "Contributor map for `vm.rs`, `capabilities.rs`, `stdlib.rs`, `lsp.rs`, `flow-wasm/`, `flow-py/`, and `tests/docs_sync.rs`.",
+    "body": "Runtime and tooling share one core crate (`flow-rs`):\n\n- **`vm.rs`:** Single flat `Vec<Value>` operand stack with frame `base` offsets, cached dispatch state (`code`/`base`/`ip`), `u64::MAX` zero-overhead sentinel for unbounded fuel (`R007`), checked `i64` arithmetic (`R001`), zero-`Vec` `call_value_1`/`call_value_2` fast paths for HOF builtins, and `max_reentry_depth = 32` (`R005`).\n- **`capabilities.rs`:** Static AST capability scanner (`flow inspect --json`) + runtime `realpath` FS guard + wildcard SSRF IP guard + `SQLITE_LIMIT_ATTACHED = 0`.\n- **`stdlib.rs` & `stdlib_pure.rs`:** 25 modules, 133 builtins (20 zero-dep pure/OS-entropy modules + 5 feature-gated modules).\n- **`lsp.rs`:** Built-in JSON-RPC LSP (`--stdio` accepted as a no-op for VS Code compatibility) with hover proofs, semantic tokens, completion, signature help, rename, and cross-file `definition`.\n- **`flow-wasm/` & `flow-py/`:** Zero-dep C-ABI `wasm32` build (`~592 KB`) for the browser playground, and PyO3 `abi3-py310` bindings (`prism-flow-lang`).",
+    "gotchas": [
+      "The default `flow-rs` build MUST remain zero external Cargo dependencies (`std` + OS entropy APIs only) with 0 compiler warnings."
+    ],
+    "snippet": "print(\"flow-rs: zero-dep core + flat-stack VM\")"
+  }
+]

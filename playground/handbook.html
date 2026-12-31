@@ -1,0 +1,1133 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>The Flow Language Handbook — v1.1.1</title>
+  <meta name="description" content="Complete Flow v1.1.1 Handbook: 18 verified chapters, 32 executable examples, auto-generated Language Reference (133 builtins, 25 modules, 43 error codes), and compiler internals." />
+  <style>
+    :root,
+    [data-theme="dark"] {
+      --bg: #0b0e14;
+      --panel: #0f131a;
+      --panel-2: #131822;
+      --elev: #1a202c;
+      --border: #1e2532;
+      --border-strong: #2d3646;
+      --text: #dce3ec;
+      --muted: #8b949e;
+      --dim: #5c6572;
+      --accent: #58a6ff;
+      --run: #238636;
+      --run-hover: #2ea043;
+      --ok: #3fb950;
+      --ok-bg: rgba(63, 185, 80, 0.09);
+      --warn: #d29922;
+      --warn-bg: rgba(210, 153, 34, 0.09);
+      --err: #f85149;
+      --err-bg: rgba(248, 81, 73, 0.08);
+      --scroll-thumb: #2b3445;
+      --scroll-thumb-hover: #424f66;
+      --tok-kw: #ff7b72;
+      --tok-type: #79c0ff;
+      --tok-fn: #d2a8ff;
+      --tok-str: #a5d6ff;
+      --tok-num: #ffa657;
+      --tok-op: #c9d1d9;
+      --tok-cmt: #626c7a;
+      --tok-bi: #7ee787;
+      --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    [data-theme="light"] {
+      --bg: #ffffff;
+      --panel: #f6f8fa;
+      --panel-2: #eff2f5;
+      --elev: #e6ebf0;
+      --border: #d8dee4;
+      --border-strong: #c2cad3;
+      --text: #1f2328;
+      --muted: #59636e;
+      --dim: #7f8994;
+      --accent: #0969da;
+      --run: #1f883d;
+      --run-hover: #1a7f37;
+      --ok: #1a7f37;
+      --ok-bg: rgba(26, 127, 55, 0.08);
+      --warn: #9a6700;
+      --warn-bg: rgba(154, 103, 0, 0.08);
+      --err: #cf222e;
+      --err-bg: rgba(207, 34, 46, 0.07);
+      --scroll-thumb: #c6cdd5;
+      --scroll-thumb-hover: #9aa4b0;
+      --tok-kw: #cf222e;
+      --tok-type: #0550ae;
+      --tok-fn: #6639ba;
+      --tok-str: #0a3069;
+      --tok-num: #953800;
+      --tok-op: #24292f;
+      --tok-cmt: #6e7781;
+      --tok-bi: #116329;
+    }
+
+    * {
+      box-sizing: border-box;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scroll-thumb) transparent;
+    }
+    *::-webkit-scrollbar { width: 8px; height: 8px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb {
+      background-color: var(--scroll-thumb);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+    *::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
+
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.55;
+      overflow: hidden;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    /* Top Header */
+    header {
+      height: 48px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 16px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand strong { font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+    .ver {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      padding: 1px 6px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }
+
+    .top-tabs {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      height: 100%;
+      margin-left: 8px;
+      overflow-x: auto;
+    }
+    .top-tab {
+      height: 100%;
+      padding: 0 12px;
+      background: transparent;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .top-tab:hover { color: var(--text); }
+    .top-tab.active {
+      color: var(--text);
+      border-bottom-color: var(--accent);
+    }
+
+    .head-right {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+    .btn:hover { background: var(--elev); border-color: var(--border-strong); text-decoration: none; }
+    .btn.primary {
+      background: var(--run);
+      border-color: var(--run);
+      color: #fff;
+    }
+    .btn.primary:hover { background: var(--run-hover); border-color: var(--run-hover); }
+    .btn.sm { height: 24px; padding: 0 8px; font-size: 11px; }
+
+    /* Main Split Layout */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+    }
+
+    .sidebar {
+      width: 268px;
+      flex-shrink: 0;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      padding: 12px 10px 28px;
+    }
+    .side-search {
+      width: 100%;
+      height: 30px;
+      padding: 0 9px;
+      margin-bottom: 10px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      font-size: 12px;
+      outline: none;
+    }
+    .side-search:focus { border-color: var(--accent); }
+
+    details.nav-group { margin-bottom: 6px; }
+    details.nav-group summary {
+      cursor: pointer;
+      list-style: none;
+      padding: 5px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--dim);
+      user-select: none;
+    }
+    details.nav-group summary::-webkit-details-marker { display: none; }
+    details.nav-group summary:hover { color: var(--muted); }
+
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      width: 100%;
+      padding: 5px 8px;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      border-radius: 4px;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      cursor: pointer;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .nav-item span.lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav-item:hover { background: var(--elev); color: var(--text); }
+    .nav-item.active { background: var(--elev); color: var(--accent); font-weight: 500; }
+
+    /* Content Area */
+    main {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 28px 36px 72px;
+    }
+    .content-wrap {
+      max-width: 880px;
+      margin: 0 auto;
+    }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin-bottom: 6px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+    h2 {
+      margin: 26px 0 10px;
+      font-size: 17px;
+      font-weight: 600;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    h3 { margin: 18px 0 6px; font-size: 14px; font-weight: 600; }
+    p { margin: 0 0 12px; color: var(--text); }
+    .lead { font-size: 14.5px; color: var(--muted); margin-bottom: 20px; }
+
+    ul, ol { margin: 0 0 14px; padding-left: 22px; }
+    li { margin-bottom: 5px; }
+    code {
+      font-family: var(--mono);
+      font-size: 12.2px;
+      background: var(--panel-2);
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+
+    /* Callouts */
+    .gotchas {
+      margin: 18px 0;
+      padding: 12px 14px;
+      border-left: 3px solid var(--warn);
+      background: var(--warn-bg);
+      border-radius: 0 4px 4px 0;
+    }
+    .gotchas-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--warn);
+      margin-bottom: 6px;
+    }
+    .gotchas ul { margin: 0; padding-left: 18px; }
+    .gotchas li { font-size: 13px; margin-bottom: 4px; }
+
+    /* Code Blocks (flat IDE style, no nested box soup) */
+    .code-block {
+      margin: 14px 0 18px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--panel);
+      overflow: hidden;
+    }
+    .code-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      background: var(--panel-2);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .code-bar-actions {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    pre.code {
+      margin: 0;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--text);
+    }
+    .run-out {
+      padding: 9px 14px;
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      font-family: var(--mono);
+      font-size: 12px;
+      white-space: pre-wrap;
+      color: var(--ok);
+    }
+    .run-out.err { color: var(--err); background: var(--err-bg); }
+    .run-out.warn { color: var(--warn); background: var(--warn-bg); }
+
+    /* Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .pill.ok { color: var(--ok); border-color: rgba(63, 185, 80, 0.35); background: var(--ok-bg); }
+    .pill.warn { color: var(--warn); border-color: rgba(210, 153, 34, 0.35); background: var(--warn-bg); }
+    .pill.err { color: var(--err); border-color: rgba(248, 81, 73, 0.35); background: var(--err-bg); }
+
+    /* Syntax Tokens */
+    .tk-kw { color: var(--tok-kw); }
+    .tk-ty { color: var(--tok-type); }
+    .tk-fn { color: var(--tok-fn); }
+    .tk-st { color: var(--tok-str); }
+    .tk-nu { color: var(--tok-num); }
+    .tk-cm { color: var(--tok-cmt); font-style: italic; }
+    .tk-bi { color: var(--tok-bi); }
+
+    /* Chapter Footer Navigation */
+    .ch-pager {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 32px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* Filter Bar (Examples & Reference) */
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin: 14px 0 20px;
+    }
+    .filters input[type="search"],
+    .filter-btn {
+      height: 28px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      background: var(--panel);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+    }
+    .filters input[type="search"] {
+      flex: 1;
+      min-width: 180px;
+      padding: 0 10px;
+      outline: none;
+    }
+    .filters input[type="search"]:focus { border-color: var(--accent); }
+    .filter-btn {
+      padding: 0 10px;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .filter-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .filter-btn.active { color: var(--accent); border-color: var(--accent); background: var(--elev); }
+
+    .ex-item {
+      padding: 18px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .ex-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .ex-head h3 { margin: 0; font-size: 15px; }
+    .ex-meta { color: var(--muted); font-size: 12.5px; margin-bottom: 6px; }
+    .ex-exp { color: var(--dim); font-size: 12px; margin-top: 4px; }
+
+    /* Reference Tables */
+    table.ref-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 10px 0 22px;
+      font-size: 12.5px;
+    }
+    table.ref-tbl th,
+    table.ref-tbl td {
+      text-align: left;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    table.ref-tbl th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--dim);
+      font-weight: 600;
+    }
+
+    .pipe-diagram {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin: 14px 0 22px;
+      padding: 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .pipe-stage {
+      padding: 6px 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      background: var(--bg);
+    }
+    .pipe-arrow { color: var(--accent); }
+
+    @media (max-width: 820px) {
+      .sidebar { display: none; }
+      main { padding: 20px 18px 60px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <a class="brand" href="./handbook.html">
+        <svg width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="fg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#38bdf8"/>
+              <stop offset="100%" stop-color="#34d399"/>
+            </linearGradient>
+          </defs>
+          <rect x="4" y="4" width="5" height="24" rx="2.5" fill="url(#fg)"/>
+          <path d="M13 6 L27 16 L13 26" fill="none" stroke="url(#fg)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <strong>Flow Handbook</strong>
+        <span class="ver" id="hbVer">v1.1.1</span>
+      </a>
+
+      <nav class="top-tabs" aria-label="Handbook sections">
+        <button class="top-tab active" data-view="learn">Learn Flow</button>
+        <button class="top-tab" data-view="examples">Examples Library</button>
+        <button class="top-tab" data-view="ref">Language Reference</button>
+        <button class="top-tab" data-view="internals">Under the Hood</button>
+      </nav>
+
+      <div class="head-right">
+        <button class="btn" id="themeBtn" title="Toggle dark/light theme">Theme</button>
+        <a class="btn primary" href="./index.html">Open Playground ↗</a>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <aside class="sidebar" id="sidebar">
+        <input class="side-search" id="sideSearch" type="search" placeholder="Filter index..." autocomplete="off" />
+        <div id="sideNav"></div>
+      </aside>
+      <main id="mainPane">
+        <div class="content-wrap" id="content">
+          <p class="lead">Loading handbook…</p>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script>
+  (() => {
+    "use strict";
+
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function encodeShare(str) {
+      const bytes = encoder.encode(str);
+      let bin = "";
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    }
+
+    function playgroundHref(code) {
+      return "./index.html#code=" + encodeShare(code);
+    }
+
+    // Minimal Flow syntax highlighter matching index.html tokens.
+    const KW = new Set(["fn","let","type","enum","extern","match","test","import","require","ensure","if","else","true","false","result"]);
+    const TY = new Set(["Int","Float","Bool","String","Unit","Result","List","Map","Option","Ok","Err","Some","None"]);
+    const BI = new Set(["print","str","len","len_str","range","push","concat","map","filter","reduce","assert","assert_eq","assert_ok","assert_err","approx_eq","to_int","to_float","split","join","trim","replace","to_upper","to_lower","starts_with","contains","read_file","write_file","json_valid","json_get_str","json_get_int","json_stringify","csv_parse","toml_get_int","yaml_parse","map_new","map_set","map_get","map_keys","unique_int","sort_int","zip","sha256","hmac_sha256","b64_encode","b64_decode","path_stem","render_template","set_mock_clock_ms","clear_mock_clock","unix_time_ms","add_seconds","diff_ms","format_iso8601","cosine_similarity","db_exec","db_exec_params","db_query_params"]);
+
+    function highlightFlow(src) {
+      const re = /(\/\/[^\n]*)|("(?:\\.|[^"\\])*")|\b(\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b|\b([A-Za-z_][A-Za-z0-9_]*)\b/g;
+      let out = "", last = 0, m;
+      while ((m = re.exec(src)) !== null) {
+        out += escapeHtml(src.slice(last, m.index));
+        if (m[1]) out += `<span class="tk-cm">${escapeHtml(m[1])}</span>`;
+        else if (m[2]) out += `<span class="tk-st">${escapeHtml(m[2])}</span>`;
+        else if (m[3]) out += `<span class="tk-nu">${escapeHtml(m[3])}</span>`;
+        else if (m[4]) {
+          const w = m[4];
+          if (KW.has(w)) out += `<span class="tk-kw">${w}</span>`;
+          else if (TY.has(w)) out += `<span class="tk-ty">${w}</span>`;
+          else if (BI.has(w)) out += `<span class="tk-bi">${w}</span>`;
+          else out += escapeHtml(w);
+        }
+        last = re.lastIndex;
+      }
+      out += escapeHtml(src.slice(last));
+      return out;
+    }
+
+    // Safe inline markdown renderer (escapes HTML first!).
+    function inlineMd(text) {
+      return escapeHtml(text)
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+    }
+
+    function renderMd(md) {
+      const lines = md.split("\n");
+      let html = "", inCode = false, codeBuf = [], inUl = false, inOl = false;
+      const closeLists = () => {
+        if (inUl) { html += "</ul>"; inUl = false; }
+        if (inOl) { html += "</ol>"; inOl = false; }
+      };
+      for (const line of lines) {
+        if (line.trimStart().startsWith("```")) {
+          if (inCode) {
+            html += `<div class="code-block"><pre class="code">${highlightFlow(codeBuf.join("\n"))}</pre></div>`;
+            codeBuf = [];
+            inCode = false;
+          } else {
+            closeLists();
+            inCode = true;
+          }
+          continue;
+        }
+        if (inCode) { codeBuf.push(line); continue; }
+        if (!line.trim()) { closeLists(); continue; }
+        if (line.startsWith("- ")) {
+          if (inOl) { html += "</ol>"; inOl = false; }
+          if (!inUl) { html += "<ul>"; inUl = true; }
+          html += `<li>${inlineMd(line.slice(2))}</li>`;
+          continue;
+        }
+        const olm = line.match(/^\d+\.\s+(.*)$/);
+        if (olm) {
+          if (inUl) { html += "</ul>"; inUl = false; }
+          if (!inOl) { html += "<ol>"; inOl = true; }
+          html += `<li>${inlineMd(olm[1])}</li>`;
+          continue;
+        }
+        closeLists();
+        html += `<p>${inlineMd(line)}</p>`;
+      }
+      closeLists();
+      if (inCode) html += `<div class="code-block"><pre class="code">${highlightFlow(codeBuf.join("\n"))}</pre></div>`;
+      return html;
+    }
+
+    // Lazy-loaded zero-dep Flow WASM runner (downloaded only on first Run click).
+    let wasmPromise = null;
+    async function loadWasm() {
+      if (wasmPromise) return wasmPromise;
+      wasmPromise = (async () => {
+        const resp = await fetch("./flow_wasm.wasm");
+        if (!resp.ok) throw new Error("Failed loading ./flow_wasm.wasm (" + resp.status + ")");
+        const bytes = await resp.arrayBuffer();
+        const { instance } = await WebAssembly.instantiate(bytes, {});
+        return instance.exports;
+      })();
+      return wasmPromise;
+    }
+
+    async function runInWasm(code) {
+      const wasm = await loadWasm();
+      const enc = encoder.encode(code);
+      const ptr = wasm.flow_alloc(enc.length);
+      new Uint8Array(wasm.memory.buffer, ptr, enc.length).set(enc);
+      wasm.flow_run(ptr, enc.length, 200000, Date.now());
+      wasm.flow_dealloc(ptr, enc.length);
+      const rPtr = wasm.flow_result_ptr();
+      const rLen = wasm.flow_result_len();
+      const json = decoder.decode(new Uint8Array(wasm.memory.buffer, rPtr, rLen));
+      return JSON.parse(json);
+    }
+
+    function makeCodeBlock(code, label, canRun, runMode) {
+      const wrap = document.createElement("div");
+      wrap.className = "code-block";
+      const runBtnHtml = canRun ? `<button type="button" class="btn sm primary" data-run>Run</button>` : "";
+      wrap.innerHTML = `
+        <div class="code-bar">
+          <span>${escapeHtml(label)}</span>
+          <div class="code-bar-actions">
+            ${runBtnHtml}
+            <button type="button" class="btn sm" data-copy>Copy</button>
+            <a class="btn sm" href="${playgroundHref(code)}">Playground ↗</a>
+          </div>
+        </div>
+        <pre class="code">${highlightFlow(code)}</pre>
+      `;
+      wrap.querySelector("[data-copy]").onclick = async (e) => {
+        try {
+          await navigator.clipboard.writeText(code);
+          const btn = e.currentTarget;
+          btn.textContent = "Copied";
+          setTimeout(() => { btn.textContent = "Copy"; }, 1100);
+        } catch (_) {}
+      };
+      const rBtn = wrap.querySelector("[data-run]");
+      if (rBtn) {
+        rBtn.onclick = async () => {
+          rBtn.disabled = true;
+          rBtn.textContent = "Running…";
+          let outEl = wrap.querySelector(".run-out");
+          if (!outEl) {
+            outEl = document.createElement("div");
+            outEl.className = "run-out";
+            wrap.appendChild(outEl);
+          }
+          try {
+            const res = await runInWasm(code);
+            if (res.ok) {
+              outEl.className = runMode === "wasm_denied" ? "run-out warn" : "run-out";
+              const proven = res.contracts?.proven ?? 0;
+              const rt = res.contracts?.runtime ?? 0;
+              const meta = proven || rt ? `\n[contracts: ${proven} proven · ${rt} runtime]` : "";
+              outEl.textContent = (res.stdout || "(no output)") + meta;
+            } else {
+              outEl.className = "run-out err";
+              outEl.textContent = `[${res.error.code}] ${res.error.kind}: ${res.error.message}` +
+                (res.error.replacement ? `\nreplacement: ${res.error.replacement}` : "");
+            }
+          } catch (err) {
+            outEl.className = "run-out err";
+            outEl.textContent = "WASM error: " + err.message;
+          } finally {
+            rBtn.disabled = false;
+            rBtn.textContent = "Run";
+          }
+        };
+      }
+      return wrap;
+    }
+
+    // State
+    let chapters = [];
+    let examples = [];
+    let refData = null;
+    let currentView = "learn";
+    let currentChapterId = null;
+    let exFilterMode = "all";
+    let exFilterDiff = "all";
+    let exQuery = "";
+    let refQuery = "";
+    let sideQuery = "";
+
+    const contentEl = document.getElementById("content");
+    const sideNavEl = document.getElementById("sideNav");
+    const sideSearchEl = document.getElementById("sideSearch");
+    const mainPaneEl = document.getElementById("mainPane");
+    const hbVerEl = document.getElementById("hbVer");
+
+    document.getElementById("themeBtn").onclick = () => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      try { localStorage.setItem("flow-theme", next); } catch (_) {}
+    };
+    try {
+      const saved = localStorage.getItem("flow-theme");
+      if (saved === "light" || saved === "dark") document.documentElement.dataset.theme = saved;
+    } catch (_) {}
+
+    function setActiveTab(view) {
+      currentView = view;
+      document.querySelectorAll(".top-tab").forEach((t) => {
+        t.classList.toggle("active", t.dataset.view === view);
+      });
+    }
+
+    function renderSidebar() {
+      const q = sideQuery.trim().toLowerCase();
+      sideNavEl.innerHTML = "";
+
+      if (currentView === "learn" || currentView === "internals") {
+        const groups = new Map();
+        for (const ch of chapters) {
+          if (q && !`${ch.part} ${ch.title} ${ch.summary}`.toLowerCase().includes(q)) continue;
+          if (currentView === "internals" && !ch.part.startsWith("V.")) continue;
+          if (!groups.has(ch.part)) groups.set(ch.part, []);
+          groups.get(ch.part).push(ch);
+        }
+        for (const [part, list] of groups.entries()) {
+          const det = document.createElement("details");
+          det.className = "nav-group";
+          det.open = true;
+          const sum = document.createElement("summary");
+          sum.textContent = part;
+          det.appendChild(sum);
+          for (const ch of list) {
+            const btn = document.createElement("button");
+            btn.className = "nav-item" + (ch.id === currentChapterId ? " active" : "");
+            btn.title = ch.title;
+            btn.innerHTML = `<span class="lbl">${escapeHtml(ch.title)}</span>`;
+            btn.onclick = () => {
+              currentChapterId = ch.id;
+              location.hash = "ch=" + ch.id;
+              renderSidebar();
+              renderChapter(ch);
+              mainPaneEl.scrollTop = 0;
+            };
+            det.appendChild(btn);
+          }
+          sideNavEl.appendChild(det);
+        }
+      } else if (currentView === "examples") {
+        const cats = new Map();
+        for (const ex of examples) {
+          if (q && !`${ex.title} ${ex.category} ${ex.tags.join(" ")}`.toLowerCase().includes(q)) continue;
+          if (!cats.has(ex.category)) cats.set(ex.category, []);
+          cats.get(ex.category).push(ex);
+        }
+        for (const [cat, list] of cats.entries()) {
+          const det = document.createElement("details");
+          det.className = "nav-group";
+          det.open = true;
+          const sum = document.createElement("summary");
+          sum.textContent = cat;
+          det.appendChild(sum);
+          for (const ex of list) {
+            const btn = document.createElement("button");
+            btn.className = "nav-item";
+            btn.title = ex.title;
+            btn.innerHTML = `<span class="lbl">${escapeHtml(ex.title)}</span>`;
+            btn.onclick = () => {
+              const target = document.getElementById(ex.id);
+              if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+            };
+            det.appendChild(btn);
+          }
+          sideNavEl.appendChild(det);
+        }
+      } else if (currentView === "ref" && refData) {
+        const addGroup = (label, items, prefix) => {
+          const filtered = q ? items.filter((i) => i.toLowerCase().includes(q)) : items;
+          if (!filtered.length) return;
+          const det = document.createElement("details");
+          det.className = "nav-group";
+          det.open = true;
+          const sum = document.createElement("summary");
+          sum.textContent = label;
+          det.appendChild(sum);
+          for (const it of filtered) {
+            const btn = document.createElement("button");
+            btn.className = "nav-item";
+            btn.title = it;
+            btn.innerHTML = `<span class="lbl">${escapeHtml(it)}</span>`;
+            btn.onclick = () => {
+              const el = document.getElementById(prefix + it);
+              if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+            };
+            det.appendChild(btn);
+          }
+          sideNavEl.appendChild(det);
+        };
+        addGroup("Modules", refData.modules.map((m) => m.id), "ref-mod-");
+        addGroup("Error Codes", refData.errors.map((e) => e.code), "ref-err-");
+      }
+    }
+
+    function renderChapter(ch) {
+      const idx = chapters.findIndex((c) => c.id === ch.id);
+      const prev = chapters[idx - 1];
+      const next = chapters[idx + 1];
+      contentEl.innerHTML = `
+        <div class="eyebrow">${escapeHtml(ch.part)} · Chapter ${idx + 1} of ${chapters.length}</div>
+        <h1>${escapeHtml(ch.title)}</h1>
+        <p class="lead">${escapeHtml(ch.summary)}</p>
+        ${currentView === "internals" ? `
+          <div class="pipe-diagram" aria-label="Flow compiler pipeline">
+            <span class="pipe-stage">lexer / parser</span><span class="pipe-arrow">→</span>
+            <span class="pipe-stage">checker</span><span class="pipe-arrow">→</span>
+            <span class="pipe-stage">contracts (prove)</span><span class="pipe-arrow">→</span>
+            <span class="pipe-stage">compiler (elide + TCO)</span><span class="pipe-arrow">→</span>
+            <span class="pipe-stage">flat-stack VM + sandbox</span>
+          </div>` : ""}
+        <div>${renderMd(ch.body)}</div>
+      `;
+      if (ch.gotchas && ch.gotchas.length) {
+        const box = document.createElement("div");
+        box.className = "gotchas";
+        box.innerHTML = `<div class="gotchas-title">Watch Out</div><ul>${ch.gotchas.map((g) => `<li>${inlineMd(g)}</li>`).join("")}</ul>`;
+        contentEl.appendChild(box);
+      }
+      if (ch.snippet) {
+        const h = document.createElement("h2");
+        h.textContent = "Try It Live";
+        contentEl.appendChild(h);
+        contentEl.appendChild(makeCodeBlock(ch.snippet, "example.fl · deny-by-default WASM", true, "wasm_ok"));
+      }
+      const pager = document.createElement("div");
+      pager.className = "ch-pager";
+      pager.innerHTML = `
+        <div>${prev ? `<button class="btn" id="prevCh">← ${escapeHtml(prev.title)}</button>` : ""}</div>
+        <div>${next ? `<button class="btn" id="nextCh">${escapeHtml(next.title)} →</button>` : ""}</div>
+      `;
+      contentEl.appendChild(pager);
+      if (prev) pager.querySelector("#prevCh").onclick = () => {
+        currentChapterId = prev.id;
+        location.hash = "ch=" + prev.id;
+        renderSidebar();
+        renderChapter(prev);
+        mainPaneEl.scrollTop = 0;
+      };
+      if (next) pager.querySelector("#nextCh").onclick = () => {
+        currentChapterId = next.id;
+        location.hash = "ch=" + next.id;
+        renderSidebar();
+        renderChapter(next);
+        mainPaneEl.scrollTop = 0;
+      };
+    }
+
+    function modeBadge(mode) {
+      if (mode === "wasm_ok") return `<span class="pill ok">WASM Ready</span>`;
+      if (mode === "wasm_denied") return `<span class="pill warn">Sandbox Denial</span>`;
+      if (mode === "expect_error") return `<span class="pill err">Error Demo</span>`;
+      return `<span class="pill">Native Feature</span>`;
+    }
+
+    function renderExamples() {
+      const q = exQuery.trim().toLowerCase();
+      const filtered = examples.filter((ex) => {
+        if (exFilterMode !== "all" && ex.run_mode !== exFilterMode) return false;
+        if (exFilterDiff !== "all" && ex.difficulty !== exFilterDiff) return false;
+        if (q && !`${ex.title} ${ex.summary} ${ex.category} ${ex.tags.join(" ")} ${ex.code}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+      contentEl.innerHTML = `
+        <div class="eyebrow">${examples.length} CI-Verified Examples</div>
+        <h1>Examples Library</h1>
+        <p class="lead">Every browser-runnable example is executed by <code>docs_sync.rs</code> under <code>CapabilityPolicy::deny_all()</code> with exact stdout or error-code assertions.</p>
+        <div class="filters">
+          <input type="search" id="exSearchInput" placeholder="Search examples, tags, or code…" value="${escapeHtml(exQuery)}" />
+          ${[["all","All"],["wasm_ok","WASM"],["wasm_denied","Sandbox"],["expect_error","Errors"],["native_feature","Native"]].map(([k,l]) => `<button class="filter-btn ${exFilterMode===k?"active":""}" data-mode="${k}">${l}</button>`).join("")}
+          ${[["all","Any Level"],["Beginner","Beginner"],["Intermediate","Intermediate"],["Advanced","Advanced"]].map(([k,l]) => `<button class="filter-btn ${exFilterDiff===k?"active":""}" data-diff="${k}">${l}</button>`).join("")}
+        </div>
+        <div id="exList"></div>
+      `;
+      contentEl.querySelector("#exSearchInput").oninput = (e) => {
+        exQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        renderExamples();
+        const inp = contentEl.querySelector("#exSearchInput");
+        inp.focus();
+        inp.setSelectionRange(pos, pos);
+      };
+      contentEl.querySelectorAll("[data-mode]").forEach((b) => {
+        b.onclick = () => { exFilterMode = b.dataset.mode; renderExamples(); };
+      });
+      contentEl.querySelectorAll("[data-diff]").forEach((b) => {
+        b.onclick = () => { exFilterDiff = b.dataset.diff; renderExamples(); };
+      });
+
+      const listEl = contentEl.querySelector("#exList");
+      if (!filtered.length) {
+        listEl.innerHTML = `<p class="lead">No examples match those filters.</p>`;
+        return;
+      }
+      for (const ex of filtered) {
+        const card = document.createElement("section");
+        card.className = "ex-item";
+        card.id = ex.id;
+        card.innerHTML = `
+          <div class="ex-head">
+            <h3>${escapeHtml(ex.title)}</h3>
+            ${modeBadge(ex.run_mode)}
+            <span class="pill">${escapeHtml(ex.difficulty)}</span>
+            <span class="pill">${escapeHtml(ex.category)}</span>
+          </div>
+          <div class="ex-meta">${escapeHtml(ex.summary)}</div>
+        `;
+        const canRun = ex.run_mode !== "native_feature";
+        card.appendChild(makeCodeBlock(ex.code, `${ex.id}.fl` + (ex.expected_error ? ` · expects ${ex.expected_error}` : ""), canRun, ex.run_mode));
+        const exp = document.createElement("div");
+        exp.className = "ex-exp";
+        const expectedText = ex.expected_error
+          ? `Expected diagnostic: ${ex.expected_error}`
+          : ex.expected_output
+            ? `Expected output: ${ex.expected_output.trim().replace(/\n/g, " ↵ ")}`
+            : "";
+        exp.innerHTML = `${inlineMd(ex.explanation)}${expectedText ? ` · <code>${escapeHtml(expectedText)}</code>` : ""}`;
+        card.appendChild(exp);
+        listEl.appendChild(card);
+      }
+    }
+
+    function renderReference() {
+      if (!refData) { contentEl.innerHTML = `<p class="lead">Reference unavailable.</p>`; return; }
+      const q = refQuery.trim().toLowerCase();
+      const g = refData.generated_from;
+      contentEl.innerHTML = `
+        <div class="eyebrow">Auto-Generated from flow-rs · zero drift</div>
+        <h1>Language Reference</h1>
+        <p class="lead">${g.builtins} builtins · ${g.modules} std modules · ${g.error_codes} error codes · exported from <code>flow-rs/examples/export_docs.rs</code>.</p>
+        <div class="filters">
+          <input type="search" id="refSearchInput" placeholder="Filter builtins, modules, or error codes…" value="${escapeHtml(refQuery)}" />
+        </div>
+        <div id="refBody"></div>
+      `;
+      contentEl.querySelector("#refSearchInput").oninput = (e) => {
+        refQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        renderReference();
+        const inp = contentEl.querySelector("#refSearchInput");
+        inp.focus();
+        inp.setSelectionRange(pos, pos);
+      };
+      const body = contentEl.querySelector("#refBody");
+      let html = `<h2>Standard Library Modules</h2>`;
+      for (const m of refData.modules) {
+        const doc = refData.module_docs[m.id] || {};
+        const bis = refData.builtins.filter((b) => b.module === m.id);
+        const modHit = !q || `${m.id} ${doc.summary || ""} ${bis.map((b) => b.name + " " + b.signature).join(" ")}`.toLowerCase().includes(q);
+        if (!modHit) continue;
+        const wsCls = m.wasm_status === "ok" ? "ok" : m.wasm_status === "denied" ? "warn" : "";
+        html += `<h3 id="ref-mod-${escapeHtml(m.id)}"><code>${escapeHtml(m.id)}</code> <span class="pill ${wsCls}">${escapeHtml(m.wasm_status)}</span>${m.capabilities.length ? ` <span class="pill warn">${escapeHtml(m.capabilities.join(", "))}</span>` : ""}</h3>`;
+        if (doc.summary) html += `<p style="color:var(--muted);font-size:13px">${inlineMd(doc.summary)}</p>`;
+        html += `<table class="ref-tbl"><thead><tr><th>Builtin</th><th>Signature</th><th>Cap</th></tr></thead><tbody>`;
+        for (const b of bis) {
+          if (q && !`${m.id} ${b.name} ${b.signature}`.toLowerCase().includes(q)) continue;
+          html += `<tr><td><code>${escapeHtml(b.name)}</code></td><td><code>${escapeHtml(b.signature)}</code></td><td>${b.capability ? `<code>${escapeHtml(b.capability)}</code>` : "—"}</td></tr>`;
+        }
+        html += `</tbody></table>`;
+      }
+
+      const errs = refData.errors.filter((e) => !q || `${e.code} ${e.title} ${e.cause} ${e.fix}`.toLowerCase().includes(q));
+      if (errs.length) {
+        html += `<h2>Error Codes (${errs.length})</h2><table class="ref-tbl"><thead><tr><th>Code</th><th>Summary &amp; Fix</th></tr></thead><tbody>`;
+        for (const e of errs) {
+          html += `<tr id="ref-err-${escapeHtml(e.code)}"><td><span class="pill err">${escapeHtml(e.code)}</span></td><td><strong>${escapeHtml(e.title)}</strong><div style="color:var(--muted);font-size:12px">${inlineMd(e.cause)} Fix: ${inlineMd(e.fix)}</div></td></tr>`;
+        }
+        html += `</tbody></table>`;
+      }
+      body.innerHTML = html;
+    }
+
+    function applyRoute() {
+      const h = location.hash.slice(1);
+      if (h.startsWith("ex=")) {
+        const id = h.slice(3);
+        setActiveTab("examples");
+        renderSidebar();
+        renderExamples();
+        setTimeout(() => {
+          const el = document.getElementById(id);
+          if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 40);
+      } else if (h === "examples") {
+        setActiveTab("examples");
+        renderSidebar();
+        renderExamples();
+      } else if (h === "ref") {
+        setActiveTab("ref");
+        renderSidebar();
+        renderReference();
+      } else if (h === "internals") {
+        setActiveTab("internals");
+        const first = chapters.find((c) => c.part.startsWith("V.")) || chapters[0];
+        currentChapterId = first.id;
+        renderSidebar();
+        renderChapter(first);
+      } else {
+        setActiveTab("learn");
+        const id = h.startsWith("ch=") ? h.slice(3) : null;
+        const ch = chapters.find((c) => c.id === id) || chapters[0];
+        if (ch) {
+          currentChapterId = ch.id;
+          renderSidebar();
+          renderChapter(ch);
+        }
+      }
+    }
+
+    document.querySelectorAll(".top-tab").forEach((t) => {
+      t.onclick = () => {
+        const v = t.dataset.view;
+        setActiveTab(v);
+        sideQuery = "";
+        sideSearchEl.value = "";
+        if (v === "learn") {
+          const ch = chapters.find((c) => c.id === currentChapterId) || chapters[0];
+          currentChapterId = ch.id;
+          location.hash = "ch=" + ch.id;
+          renderSidebar();
+          renderChapter(ch);
+        } else if (v === "internals") {
+          const ch = chapters.find((c) => c.part.startsWith("V.")) || chapters[0];
+          currentChapterId = ch.id;
+          location.hash = "internals";
+          renderSidebar();
+          renderChapter(ch);
+        } else if (v === "examples") {
+          location.hash = "examples";
+          renderSidebar();
+          renderExamples();
+        } else if (v === "ref") {
+          location.hash = "ref";
+          renderSidebar();
+          renderReference();
+        }
+        mainPaneEl.scrollTop = 0;
+      };
+    });
+
+    sideSearchEl.oninput = (e) => {
+      sideQuery = e.target.value;
+      renderSidebar();
+    };
+    window.addEventListener("hashchange", applyRoute);
+
+    async function boot() {
+      try {
+        const [chRes, exRes, refRes] = await Promise.all([
+          fetch("./docs/handbook.json"),
+          fetch("./docs/examples.json"),
+          fetch("./reference.json"),
+        ]);
+        chapters = await chRes.json();
+        examples = await exRes.json();
+        refData = await refRes.json();
+        if (refData && refData.flow_version) hbVerEl.textContent = "v" + refData.flow_version;
+        applyRoute();
+      } catch (err) {
+        contentEl.innerHTML = `<h1>Could not load Handbook data</h1><p class="lead">${escapeHtml(err.message)}</p><p>Serve <code>playground/</code> over HTTP (e.g., <code>python -m http.server</code>) or visit the live GitHub Pages site.</p>`;
+      }
+    }
+    boot();
+  })();
+  </script>
+</body>
+</html>
