@@ -103,6 +103,7 @@ max_steps = 500000
 | `flow lsp` | Start stdio JSON-RPC Language Server (diagnostics, hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format). |
 | `flow add <pkg.fl> [--trust]` | Statically inspect, SHA-256 hash, lock in `flow.lock`, and block capability escalation unless `--trust`. |
 | `flow init [dir]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`). |
+| `flow update` / `flow --update` | Self-update via the SHA-256-verified installer (`--full`, `--slim`, `--dry-run`). |
 
 ### Sandbox & Execution Flags (`flow run` / `flow test`)
 - `--strict-policy` — Fail closed before execution if any required capability is undeclared (`flow run` / `flow verify`)

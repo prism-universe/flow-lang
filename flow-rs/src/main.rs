@@ -50,6 +50,38 @@ fn format_version() -> String {
     }
 }
 
+fn run_self_update(variant: &str, dry_run: bool) -> i32 {
+    let repo_raw = "https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts";
+    #[cfg(windows)]
+    let (prog, cmd_args, display) = {
+        let script = format!("$env:FLOW_VARIANT = '{}'; irm {}/install.ps1 | iex", variant, repo_raw);
+        let disp = format!("powershell -NoProfile -ExecutionPolicy Bypass -Command \"{}\"", script);
+        ("powershell", vec!["-NoProfile".to_string(), "-ExecutionPolicy".to_string(), "Bypass".to_string(), "-Command".to_string(), script], disp)
+    };
+    #[cfg(not(windows))]
+    let (prog, cmd_args, display) = {
+        let flag = if variant == "full" { " -s -- --full" } else { "" };
+        let script = format!("curl -fsSL {}/install.sh | sh{}", repo_raw, flag);
+        let disp = format!("sh -c \"{}\"", script);
+        ("sh", vec!["-c".to_string(), script], disp)
+    };
+
+    if dry_run {
+        println!("Would run ({}): {}", variant, display);
+        return 0;
+    }
+    println!("Updating {} ({}) via verified official installer...", format_version(), variant);
+    match std::process::Command::new(prog).args(&cmd_args).status() {
+        Ok(st) if st.success() => 0,
+        Ok(st) => st.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("Failed launching installer ({}): {}", prog, e);
+            eprintln!("Run manually: {}", display);
+            1
+        }
+    }
+}
+
 fn parse_args() -> Result<CliArgs, String> {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if raw.is_empty() {
@@ -59,9 +91,22 @@ fn parse_args() -> Result<CliArgs, String> {
         println!("{}", format_version());
         std::process::exit(0);
     }
+    if matches!(raw[0].as_str(), "--update" | "update") {
+        let mut variant = if stdlib_ext::enabled_features().is_empty() { "slim" } else { "full" };
+        let mut dry_run = false;
+        for a in &raw[1..] {
+            match a.as_str() {
+                "--full" => variant = "full",
+                "--slim" => variant = "slim",
+                "--dry-run" => dry_run = true,
+                other => return Err(format!("Unknown flag for update: {} (use --full, --slim, or --dry-run)", other)),
+            }
+        }
+        std::process::exit(run_self_update(variant, dry_run));
+    }
     if matches!(raw[0].as_str(), "--help" | "-h" | "help") {
         println!("flow {} — statically typed, contract-verified, sandboxed ADT language", env!("CARGO_PKG_VERSION"));
-        println!("Usage: flow <run|check|verify|fix|inspect|dis|fmt|init|test|repl|lsp|add> [file.fl] [flags]");
+        println!("Usage: flow <run|check|verify|fix|inspect|dis|fmt|init|test|repl|lsp|add|update|--update|--version> [file.fl] [flags]");
         std::process::exit(0);
     }
     let command = raw[0].clone();

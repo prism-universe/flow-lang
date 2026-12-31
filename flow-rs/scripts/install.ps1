@@ -41,6 +41,9 @@ if ($BinaryPath -and (Test-Path $BinaryPath)) {
         if ($actual -ne $expected) { throw "SHA-256 mismatch! expected=$expected actual=$actual" }
 
         Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
+        $old = "$dest.old"
+        if (Test-Path $old) { Remove-Item -Path $old -Force -ErrorAction SilentlyContinue }
+        if (Test-Path $dest) { Move-Item -Path $dest -Destination $old -Force }
         Copy-Item -Path (Join-Path $tmp "flow.exe") -Destination $dest -Force
         Write-Host "Verified SHA-256 and installed $prefix $tag to $dest"
     } finally {

@@ -195,3 +195,24 @@ fn test_cli_trust_receipt_and_strict_policy() {
     let err = String::from_utf8(r_out.stderr).unwrap();
     assert!(err.contains("undeclared capabilities"), "got: {}", err);
 }
+
+#[test]
+fn test_cli_self_update_dry_run() {
+    let bin = env!("CARGO_BIN_EXE_flow");
+    let out = Command::new(bin)
+        .args(["--update", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("Would run (slim):"), "got: {}", stdout);
+    assert!(stdout.contains("install."), "got: {}", stdout);
+
+    let out_full = Command::new(bin)
+        .args(["update", "--full", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(out_full.status.success());
+    let stdout_full = String::from_utf8(out_full.stdout).unwrap();
+    assert!(stdout_full.contains("Would run (full):"), "got: {}", stdout_full);
+}

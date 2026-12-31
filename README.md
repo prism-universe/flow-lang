@@ -5,6 +5,7 @@
 <p>
   <a href="https://github.com/prism-universe/flow-lang/actions/workflows/ci.yml"><img src="https://github.com/prism-universe/flow-lang/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
   <a href="https://github.com/prism-universe/flow-lang/actions/workflows/wheels.yml"><img src="https://github.com/prism-universe/flow-lang/actions/workflows/wheels.yml/badge.svg" alt="Python Wheels" /></a>
+  <a href="https://pypi.org/project/prism-flow-lang/"><img src="https://img.shields.io/pypi/v/prism-flow-lang?label=pypi" alt="PyPI" /></a>
   <a href="https://github.com/prism-universe/flow-lang/releases"><img src="https://img.shields.io/github/v/release/prism-universe/flow-lang?label=release" alt="Release" /></a>
   <a href="flow-rs/Cargo.toml"><img src="https://img.shields.io/badge/deps-0%20(pure%20std)-34d399.svg" alt="Zero Dependencies" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-38bdf8.svg" alt="Apache 2.0" /></a>
@@ -91,6 +92,7 @@ flowchart LR
 | `flow repl` | Interactive prompt printing `=> value : Type` |
 | `flow add pkg.fl [--trust]` | SHA-256 `flow.lock`, zero `postinstall` scripts, blocks capability escalation |
 | `flow lsp` | Built-in stdio JSON-RPC LSP (hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format) |
+| `flow update` (`--update`) | Self-update in place via the SHA-256-verified installer (`--full` / `--slim` / `--dry-run`, zero bloat in `flow.exe`) |
 
 ---
 
@@ -130,7 +132,7 @@ res = flow_lang.run(
 )
 # {"ok": True, "value": 20, "required_ffi": ["host:score"], ...}
 ```
-*PyPI distribution name: `prism-flow-lang` (import remains `import flow_lang`). Multi-platform wheels are built in [GitHub Actions](https://github.com/prism-universe/flow-lang/actions/workflows/wheels.yml) (Trusted Publishing is opt-in via `ENABLE_PYPI_PUBLISH`). Build locally with `cd flow-py && maturin build --release`. See [`flow-py/examples/agent_loop.py`](flow-py/examples/agent_loop.py).*
+*Live on PyPI: `pip install prism-flow-lang` (Python import remains `import flow_lang`). Multi-platform wheels build in [GitHub Actions](https://github.com/prism-universe/flow-lang/actions/workflows/wheels.yml). See [`flow-py/examples/agent_loop.py`](flow-py/examples/agent_loop.py).*
 </details>
 
 <details>
