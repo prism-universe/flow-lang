@@ -68,8 +68,8 @@ To ship a single native binary with zero external Cargo dependencies in the core
 | Active Rust engine (`flow-rs/src/`) | **27 files, 15,522 lines** |
 | Standard library surface | **25 modules (20 zero-dep), 133 builtins** |
 | Error codes (`playground/docs/errors.json`) | **46** (incl. `R008`–`R010`) |
-| Slim binary size (Windows) | **~2.01 MB** (v1.1.1 baseline) |
-| Full binary archive size (Windows) | **~4.5 MB** zipped (`~9.9 MB` binary, v1.1.1 baseline) |
+| Slim binary size (Windows) | **~2.38 MB** (`2,493,952` B; `970,895` B zipped) |
+| Full binary archive size (Windows) | **~4.49 MB** zipped (`4,705,356` B) |
 | Browser playground WASM | **~592 KB** (zero external deps, GitHub Pages) |
 | Native Rust tests (`flow-rs/tests/`) | **67 default / 74 `--features full`** |
 | Python v0.5 oracle test suite | **55/55 passing** |
