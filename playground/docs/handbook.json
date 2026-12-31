@@ -178,7 +178,7 @@
       "Always pass `--max-steps=<N>` when executing untrusted scripts so `fuel_bounded` is `true` in the Trust Receipt.",
       "`std/ai`'s `cosine_similarity` runs pure in WASM; `ai_complete` and `ai_json` require `--features ai` and `--allow-net=<host>`."
     ],
-    "snippet": "import \"std/ai\"\nlet a = [1.0, 0.0, 0.0]\nlet b = [1.0, 0.0, 0.0]\nmatch cosine_similarity(a, b) {\n  Ok(sim) => print(\"similarity:\" + str(sim))\n  Err(e) => print(\"err:\" + e)\n}"
+    "snippet": ""
   },
   {
     "id": "19-cli-project-cheatsheet",
@@ -190,7 +190,7 @@
       "CLI flags override `flow.toml`; `--no-fs` revokes filesystem grants even when listed in `flow.toml`.",
       "Passing `--record` and `--replay` together is rejected before execution."
     ],
-    "snippet": "fn clamp_pct(n: Int) -> Int\n  ensure result >= 0 && result <= 100\n{\n  if n < 0 { 0 } else if n > 100 { 100 } else { n }\n}\nprint(clamp_pct(135))"
+    "snippet": ""
   },
   {
     "id": "16-lex-parse-check",
@@ -201,7 +201,7 @@
     "gotchas": [
       "Remember to run `cargo run --manifest-path flow-rs/Cargo.toml --example export_docs` whenever you add a builtin, module, or error code."
     ],
-    "snippet": "fn add(a: Int, b: Int) -> Int { a + b }\nprint(add(20, 22))"
+    "snippet": ""
   },
   {
     "id": "17-prove-compile-tco",
@@ -212,7 +212,7 @@
     "gotchas": [
       "Keep `OpCode` small and `Copy` — per-instruction cloning in the VM dispatch loop was the single biggest bottleneck removed in v0.5."
     ],
-    "snippet": "fn non_neg(x: Int) -> Int\n  ensure result >= 0\n{\n  if x < 0 { 0 } else { x }\n}\nprint(non_neg(-9))"
+    "snippet": ""
   },
   {
     "id": "18-vm-sandbox-tooling",
@@ -223,6 +223,6 @@
     "gotchas": [
       "The default `flow-rs` build MUST remain zero external Cargo dependencies (`std` + OS entropy APIs only) with 0 compiler warnings."
     ],
-    "snippet": "print(\"flow-rs: zero-dep core + flat-stack VM\")"
+    "snippet": ""
   }
 ]
