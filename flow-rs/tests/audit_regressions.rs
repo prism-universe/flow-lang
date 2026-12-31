@@ -173,3 +173,21 @@ print(decoded)
     assert_eq!(lines[1], "true");
     assert_eq!(lines[2], "A\u{0008}\u{000c}\u{1F600}");
 }
+
+#[test]
+fn test_regression_abs_int_i64_min_returns_r001() {
+    let err = run_with(
+        "import \"std/math\"\nprint(str(abs_int(-9223372036854775808)))\n",
+        CapabilityPolicy::deny_all(),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "R001");
+    let ok = run_with(
+        "import \"std/math\"\nprint(str(abs_int(-42)))\n",
+        CapabilityPolicy::deny_all(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ok.trim(), "42");
+}

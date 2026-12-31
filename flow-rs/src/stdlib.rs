@@ -513,7 +513,17 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
                 Err(_) => Ok(vm.make_err(format!("Invalid Float: {:?}", s))),
             }
         }
-        "abs_int" => match &args[0] { Value::Int(i) => Ok(Value::Int(i.abs())), _ => unreachable!() },
+        "abs_int" => match &args[0] {
+            Value::Int(i) => i.checked_abs().map(Value::Int).ok_or_else(|| {
+                FlowError::new(
+                    "RuntimeError",
+                    "R001",
+                    "Integer overflow in abs_int(-9223372036854775808)",
+                    Some(span.clone()),
+                )
+            }),
+            _ => unreachable!(),
+        },
         "abs_float" => match &args[0] { Value::Float(f) => Ok(Value::Float(f.abs())), _ => unreachable!() },
         "min_int" => match (&args[0], &args[1]) { (Value::Int(a), Value::Int(b)) => Ok(Value::Int((*a).min(*b))), _ => unreachable!() },
         "max_int" => match (&args[0], &args[1]) { (Value::Int(a), Value::Int(b)) => Ok(Value::Int((*a).max(*b))), _ => unreachable!() },
