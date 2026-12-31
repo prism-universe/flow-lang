@@ -23,7 +23,7 @@ pub const CORE_BUILTIN_NAMES: &[&str] = &[
 
 pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "print", "str", "len", "len_str", "range", "push", "concat", "map", "filter", "reduce", "assert",
-    "read_file", "write_file", "split", "join", "trim", "starts_with", "contains", "to_int", "to_float",
+    "read_file", "write_file", "exists", "list_dir", "mkdir_all", "remove_file", "split", "join", "trim", "starts_with", "contains", "to_int", "to_float",
     "replace", "to_upper", "to_lower",
     "assert_eq", "assert_ok", "assert_err", "approx_eq",
     "json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool",
@@ -53,7 +53,7 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
 
 pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
     match module {
-        "std/fs" => Some(&["read_file", "write_file"]),
+        "std/fs" => Some(&["read_file", "write_file", "exists", "list_dir", "mkdir_all", "remove_file"]),
         "std/json" => Some(&["json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool", "json_stringify", "json_get_list_str", "json_get_list_int"]),
         "std/str" => Some(&["split", "join", "trim", "starts_with", "contains", "to_int", "to_float", "replace", "to_upper", "to_lower"]),
         "std/math" => Some(&["abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round", "sin", "cos", "log", "clamp_int", "clamp_float"]),
@@ -126,6 +126,10 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         // std/fs
         "read_file" => s(vec![Str], res(Str, Str), vec![]),
         "write_file" => s(vec![Str, Str], res(Unit, Str), vec![]),
+        "exists" => s(vec![Str], res(Bool, Str), vec![]),
+        "list_dir" => s(vec![Str], res(lst(Str), Str), vec![]),
+        "mkdir_all" => s(vec![Str], res(Unit, Str), vec![]),
+        "remove_file" => s(vec![Str], res(Unit, Str), vec![]),
         // std/str
         "split" => s(vec![Str, Str], lst(Str), vec![]),
         "join" => s(vec![lst(Str), Str], Str, vec![]),
@@ -405,6 +409,54 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
                 }
             }
             match fs::write(path, content) {
+                Ok(()) => Ok(vm.make_ok(Value::Unit)),
+                Err(e) => Ok(vm.make_err(e.to_string())),
+            }
+        }
+        "exists" => {
+            let Value::Str(p) = &args[0] else { unreachable!() };
+            if let Some(msg) = vm.policy.check_read(p) {
+                return Ok(vm.make_err(msg));
+            }
+            Ok(vm.make_ok(Value::Bool(Path::new(p).exists())))
+        }
+        "list_dir" => {
+            let Value::Str(p) = &args[0] else { unreachable!() };
+            if let Some(msg) = vm.policy.check_read(p) {
+                return Ok(vm.make_err(msg));
+            }
+            match fs::read_dir(p) {
+                Ok(entries) => {
+                    let mut names = Vec::new();
+                    for ent in entries {
+                        if let Ok(e) = ent {
+                            if let Some(n) = e.file_name().to_str() {
+                                names.push(n.to_string());
+                            }
+                        }
+                    }
+                    names.sort();
+                    Ok(vm.make_ok(Value::List(names.into_iter().map(Value::Str).collect())))
+                }
+                Err(e) => Ok(vm.make_err(e.to_string())),
+            }
+        }
+        "mkdir_all" => {
+            let Value::Str(p) = &args[0] else { unreachable!() };
+            if let Some(msg) = vm.policy.check_write(p) {
+                return Ok(vm.make_err(msg));
+            }
+            match fs::create_dir_all(p) {
+                Ok(()) => Ok(vm.make_ok(Value::Unit)),
+                Err(e) => Ok(vm.make_err(e.to_string())),
+            }
+        }
+        "remove_file" => {
+            let Value::Str(p) = &args[0] else { unreachable!() };
+            if let Some(msg) = vm.policy.check_write(p) {
+                return Ok(vm.make_err(msg));
+            }
+            match fs::remove_file(p) {
                 Ok(()) => Ok(vm.make_ok(Value::Unit)),
                 Err(e) => Ok(vm.make_err(e.to_string())),
             }

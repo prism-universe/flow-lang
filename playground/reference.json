@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "flow_version": "1.0.1",
-  "generated_from": {"builtins": 129, "modules": 25, "error_codes": 43},
+  "generated_from": {"builtins": 133, "modules": 25, "error_codes": 43},
   "modules": [
     {"id":"core","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["print","str","len","len_str","range","push","concat","map","filter","reduce","assert"]},
-    {"id":"std/fs","feature":null,"wasm_status":"denied","capabilities":["fs.read","fs.write"],"builtins":["read_file","write_file"]},
+    {"id":"std/fs","feature":null,"wasm_status":"denied","capabilities":["fs.read","fs.write"],"builtins":["read_file","write_file","exists","list_dir","mkdir_all","remove_file"]},
     {"id":"std/json","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["json_valid","json_get_str","json_get_int","json_get_float","json_get_bool","json_stringify","json_get_list_str","json_get_list_int"]},
     {"id":"std/str","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["split","join","trim","starts_with","contains","to_int","to_float","replace","to_upper","to_lower"]},
     {"id":"std/math","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["abs_int","abs_float","min_int","max_int","sqrt","pow","floor","ceil","round","sin","cos","log","clamp_int","clamp_float"]},
@@ -104,7 +104,7 @@
     "example": "import \"std/test\"\nassert_eq(2 + 2, 4, \"math works\")\nprint(approx_eq(0.1 + 0.2, 0.3, 0.0001))"
   },
   "std/fs": {
-    "summary": "Path-canonicalized file read/write gated by `fs.read` and `fs.write` (denied by default).",
+    "summary": "Path-canonicalized file & directory ops (`read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file`) gated by `fs.read` / `fs.write` (denied by default).",
     "example": "import \"std/fs\"\nmatch read_file(\"secret.txt\") {\n  Ok(txt) => print(txt)\n  Err(e) => print(e)\n}"
   },
   "std/env": {
@@ -174,6 +174,7 @@
     {"name":"diff_ms","module":"std/time","signature":"(Int, Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"drop","module":"std/list","signature":"(List<A>, Int) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"env_get","module":"std/env","signature":"(String) -> Result<String, String>","type_params":[],"capability":"env.read","feature":null,"wasm_status":"denied"},
+    {"name":"exists","module":"std/fs","signature":"(String) -> Result<Bool, String>","type_params":[],"capability":"fs.read","feature":null,"wasm_status":"denied"},
     {"name":"filter","module":"core","signature":"(List<A>, (A) -> Bool) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"find","module":"std/list","signature":"(List<A>, (A) -> Bool) -> Result<A, String>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"flatten","module":"std/list","signature":"(List<List<A>>) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
@@ -196,6 +197,7 @@
     {"name":"json_valid","module":"std/json","signature":"(String) -> Bool","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"len","module":"core","signature":"(List<A>) -> Int","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"len_str","module":"core","signature":"(String) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"list_dir","module":"std/fs","signature":"(String) -> Result<List<String>, String>","type_params":[],"capability":"fs.read","feature":null,"wasm_status":"denied"},
     {"name":"log","module":"std/math","signature":"(Float) -> Result<Float, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"log_error","module":"std/log","signature":"(String, Map<String, String>) -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"log_info","module":"std/log","signature":"(String, Map<String, String>) -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
@@ -211,6 +213,7 @@
     {"name":"map_set","module":"std/map","signature":"(Map<String, A>, String, A) -> Map<String, A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"max_int","module":"std/math","signature":"(Int, Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"min_int","module":"std/math","signature":"(Int, Int) -> Int","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"mkdir_all","module":"std/fs","signature":"(String) -> Result<Unit, String>","type_params":[],"capability":"fs.write","feature":null,"wasm_status":"denied"},
     {"name":"parse_iso8601","module":"std/time","signature":"(String) -> Result<Int, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"path_ext","module":"std/path","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"path_join","module":"std/path","signature":"(String, String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
@@ -227,6 +230,7 @@
     {"name":"regex_find_all","module":"std/regex","signature":"(String, String) -> Result<List<String>, String>","type_params":[],"capability":null,"feature":"regex","wasm_status":"native_feature"},
     {"name":"regex_match","module":"std/regex","signature":"(String, String) -> Result<Bool, String>","type_params":[],"capability":null,"feature":"regex","wasm_status":"native_feature"},
     {"name":"regex_replace","module":"std/regex","signature":"(String, String, String) -> Result<String, String>","type_params":[],"capability":null,"feature":"regex","wasm_status":"native_feature"},
+    {"name":"remove_file","module":"std/fs","signature":"(String) -> Result<Unit, String>","type_params":[],"capability":"fs.write","feature":null,"wasm_status":"denied"},
     {"name":"render_template","module":"std/template","signature":"(String, Map<String, String>) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"replace","module":"std/str","signature":"(String, String, String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"reverse","module":"std/list","signature":"(List<A>) -> List<A>","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
@@ -424,9 +428,9 @@
     "code": "R005",
     "kind": "RuntimeError",
     "title": "Call or callback re-entry depth exceeded",
-    "why": "Recursion exceeded `max_call_depth` (`1000`) or nested higher-order callbacks exceeded `max_reentry_depth` (`32`).",
-    "fix": "Ensure recursive functions hit a base case and avoid recursive calls inside `map`/`filter`/`reduce`.",
-    "snippet": "fn spin(n: Int) -> Int { spin(n + 1) }\nspin(0)"
+    "why": "Non-tail recursion exceeded `max_call_depth` (`1000`) or nested higher-order callbacks exceeded `max_reentry_depth` (`32`). Self tail calls are optimized to O(1) stack space.",
+    "fix": "Use a tail-recursive accumulator (or `map`/`filter`/`reduce`), ensure a base case exists, and avoid recursive calls inside callbacks.",
+    "snippet": "fn spin(n: Int) -> Int { 1 + spin(n + 1) }\nspin(0)"
   },
   {
     "code": "R006",

@@ -28,6 +28,7 @@ struct CliArgs {
     json: bool,
     write: bool,
     trust: bool,
+    strict_policy: bool,
     allow_all: bool,
     no_fs: bool,
     max_steps: Option<u64>,
@@ -71,6 +72,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut json = false;
     let mut write = false;
     let mut trust = false;
+    let mut strict_policy = false;
     let mut allow_all = false;
     let mut no_fs = false;
     let mut max_steps: Option<u64> = None;
@@ -89,6 +91,8 @@ fn parse_args() -> Result<CliArgs, String> {
             write = true;
         } else if arg == "--trust" {
             trust = true;
+        } else if arg == "--strict-policy" {
+            strict_policy = true;
         } else if arg == "--allow-all" {
             allow_all = true;
         } else if arg == "--no-fs" {
@@ -130,6 +134,7 @@ fn parse_args() -> Result<CliArgs, String> {
         json,
         write,
         trust,
+        strict_policy,
         allow_all,
         no_fs,
         max_steps,
@@ -363,7 +368,7 @@ fn run_tests(args: &CliArgs, path: &str, source: &str) -> Result<bool, FlowError
 }
 
 fn run_repl() -> ExitCode {
-    println!("Flow v0.5 REPL (type 'exit' to quit)");
+    println!("Flow {} REPL (type 'exit' to quit)", env!("CARGO_PKG_VERSION"));
     let stdin = io::stdin();
     let mut history: Vec<String> = Vec::new();
     loop {
@@ -394,7 +399,9 @@ fn run_repl() -> ExitCode {
             checker.check(&prog)?;
             let ty_str = checker.last_expr_type.as_ref().map(|t| t.to_string()).unwrap_or_else(|| "Unit".to_string());
             let tid = compute_result_tid(&checker);
-            let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields).compile(&prog);
+            let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
+                .with_proofs(&checker.contract_proofs)
+                .compile(&prog);
             let mut out = io::stdout();
             let mut vm = FlowVM::new(CapabilityPolicy::deny_all(), &mut out);
             vm.result_type_id = tid;
@@ -459,25 +466,145 @@ fn apply_replacement_patch(source: &str, err: &FlowError) -> Option<String> {
     Some(patched)
 }
 
-fn build_verify_json(script_path: &str, program: &Program, checker: &TypeChecker) -> String {
+struct TrustReceipt {
+    source_sha256: String,
+    required_capabilities: Vec<String>,
+    allowed_capabilities: Vec<String>,
+    missing_capabilities: Vec<String>,
+    required_ffi: Vec<String>,
+    unsafe_external_ffi: Vec<String>,
+    proven_count: usize,
+    runtime_count: usize,
+    max_steps: Option<u64>,
+    policy_ok: bool,
+    config_found: bool,
+}
+
+fn compute_trust_receipt(
+    script_path: &str,
+    source: &str,
+    program: &Program,
+    checker: &TypeChecker,
+    cli_args: &CliArgs,
+) -> TrustReceipt {
     let (caps, ffi) = collect_capability_details(program);
     let proven_count = checker.contract_proofs.iter().filter(|p| p.status == "proven").count();
     let runtime_count = checker.contract_proofs.iter().filter(|p| p.status == "runtime").count();
+    let unsafe_external_ffi: Vec<String> = ffi
+        .iter()
+        .filter(|t| t.starts_with("cmd:"))
+        .cloned()
+        .collect();
 
+    let cfg = load_flow_toml(script_path);
+    let config_found = cfg.is_some();
     let mut allowed_caps = Vec::new();
-    if let Some(cfg) = load_flow_toml(script_path) {
-        if !cfg.allow_read.is_empty() { allowed_caps.push("fs.read".to_string()); }
-        if !cfg.allow_write.is_empty() { allowed_caps.push("fs.write".to_string()); }
-        if !cfg.allow_net.is_empty() { allowed_caps.push("net.http".to_string()); }
-        if !cfg.allow_env.is_empty() { allowed_caps.push("env.read".to_string()); }
-        if !cfg.allow_ffi.is_empty() { allowed_caps.push("ffi.call".to_string()); }
-        if !cfg.allow_db.is_empty() { allowed_caps.push("db.sqlite".to_string()); }
-        if !cfg.allow_wasm.is_empty() { allowed_caps.push("wasm.exec".to_string()); }
+    let mut max_steps = cli_args.max_steps;
+
+    let has_cli_caps = cli_args.allow_all
+        || !cli_args.allow_read.is_empty()
+        || !cli_args.allow_write.is_empty()
+        || !cli_args.allow_net.is_empty()
+        || !cli_args.allow_env.is_empty()
+        || !cli_args.allow_ffi.is_empty()
+        || !cli_args.allow_db.is_empty()
+        || !cli_args.allow_wasm.is_empty()
+        || cli_args.no_fs;
+
+    if cli_args.allow_all {
+        allowed_caps = ["db.sqlite", "env.read", "ffi.call", "fs.read", "fs.write", "net.http", "wasm.exec"]
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+    } else if has_cli_caps {
+        if !cli_args.allow_read.is_empty() && !cli_args.no_fs { allowed_caps.push("fs.read".to_string()); }
+        if !cli_args.allow_write.is_empty() && !cli_args.no_fs { allowed_caps.push("fs.write".to_string()); }
+        if !cli_args.allow_net.is_empty() { allowed_caps.push("net.http".to_string()); }
+        if !cli_args.allow_env.is_empty() { allowed_caps.push("env.read".to_string()); }
+        if !cli_args.allow_ffi.is_empty() { allowed_caps.push("ffi.call".to_string()); }
+        if !cli_args.allow_db.is_empty() { allowed_caps.push("db.sqlite".to_string()); }
+        if !cli_args.allow_wasm.is_empty() { allowed_caps.push("wasm.exec".to_string()); }
+    } else if let Some(ref c) = cfg {
+        if !c.allow_read.is_empty() { allowed_caps.push("fs.read".to_string()); }
+        if !c.allow_write.is_empty() { allowed_caps.push("fs.write".to_string()); }
+        if !c.allow_net.is_empty() { allowed_caps.push("net.http".to_string()); }
+        if !c.allow_env.is_empty() { allowed_caps.push("env.read".to_string()); }
+        if !c.allow_ffi.is_empty() { allowed_caps.push("ffi.call".to_string()); }
+        if !c.allow_db.is_empty() { allowed_caps.push("db.sqlite".to_string()); }
+        if !c.allow_wasm.is_empty() { allowed_caps.push("wasm.exec".to_string()); }
+        max_steps = max_steps.or(c.max_steps);
     }
     allowed_caps.sort();
-    let missing_caps: Vec<String> = caps.iter().filter(|c| !allowed_caps.contains(*c)).cloned().collect();
-    let policy_ok = missing_caps.is_empty();
+    let missing_capabilities: Vec<String> = caps
+        .iter()
+        .filter(|c| !allowed_caps.contains(*c))
+        .cloned()
+        .collect();
+    let policy_ok = missing_capabilities.is_empty();
 
+    TrustReceipt {
+        source_sha256: flow::stdlib::sha256_hex(source.as_bytes()),
+        required_capabilities: caps,
+        allowed_capabilities: allowed_caps,
+        missing_capabilities,
+        required_ffi: ffi,
+        unsafe_external_ffi,
+        proven_count,
+        runtime_count,
+        max_steps,
+        policy_ok,
+        config_found,
+    }
+}
+
+fn format_trust_receipt_human(script_path: &str, r: &TrustReceipt) -> String {
+    let caps_str = if r.required_capabilities.is_empty() {
+        "none (pure computation)".to_string()
+    } else {
+        r.required_capabilities
+            .iter()
+            .map(|c| {
+                if r.missing_capabilities.contains(c) {
+                    format!("{} (UNDECLARED)", c)
+                } else {
+                    format!("{} (declared)", c)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let fuel_str = match r.max_steps {
+        Some(n) => format!("{} steps (R007)", n),
+        None => "UNBOUNDED (pass --max-steps=<N> or set max_steps in flow.toml)".to_string(),
+    };
+    let escape_str = if r.unsafe_external_ffi.is_empty() {
+        "none (no extern cmd: subprocesses)".to_string()
+    } else {
+        format!("WARNING — leaves VM sandbox: {}", r.unsafe_external_ffi.join(", "))
+    };
+    let policy_str = if r.policy_ok {
+        if r.config_found {
+            "OK — matches declared policy"
+        } else {
+            "OK — pure (deny-by-default)"
+        }
+    } else {
+        "DENIED — undeclared capabilities requested"
+    };
+    format!(
+        "── Flow Trust Receipt ──────────────────────────────\nFile:         {}\nSHA-256:      {}…\nContracts:    {} proven (elided), {} runtime-checked\nCapabilities: {}\nFuel bound:   {}\nVM escape:    {}\nPolicy:       {}\n────────────────────────────────────────────────────",
+        script_path,
+        &r.source_sha256[..16],
+        r.proven_count,
+        r.runtime_count,
+        caps_str,
+        fuel_str,
+        escape_str,
+        policy_str,
+    )
+}
+
+fn build_verify_json(receipt: &TrustReceipt, checker: &TypeChecker) -> String {
     let proofs_json: Vec<String> = checker
         .contract_proofs
         .iter()
@@ -490,16 +617,25 @@ fn build_verify_json(script_path: &str, program: &Program, checker: &TypeChecker
             )
         })
         .collect();
+    let max_steps_json = match receipt.max_steps {
+        Some(n) => n.to_string(),
+        None => "null".to_string(),
+    };
 
     format!(
-        "{{\"ok\":true,\"policy_ok\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
-        if policy_ok { "true" } else { "false" },
-        json_str_array(&caps),
-        json_str_array(&allowed_caps),
-        json_str_array(&missing_caps),
-        json_str_array(&ffi),
-        proven_count,
-        runtime_count,
+        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
+        json_escape(&receipt.source_sha256),
+        if receipt.policy_ok { "true" } else { "false" },
+        if receipt.max_steps.is_some() { "true" } else { "false" },
+        max_steps_json,
+        if receipt.unsafe_external_ffi.is_empty() { "false" } else { "true" },
+        json_str_array(&receipt.unsafe_external_ffi),
+        json_str_array(&receipt.required_capabilities),
+        json_str_array(&receipt.allowed_capabilities),
+        json_str_array(&receipt.missing_capabilities),
+        json_str_array(&receipt.required_ffi),
+        receipt.proven_count,
+        receipt.runtime_count,
         proofs_json.join(",")
     )
 }
@@ -671,13 +807,23 @@ fn main() -> ExitCode {
                 }
             }
             "verify" => {
+                let receipt = compute_trust_receipt(&file_path, &source, &program, &checker, &args);
                 if args.json {
-                    println!("{}", build_verify_json(&file_path, &program, &checker));
+                    println!("{}", build_verify_json(&receipt, &checker));
                 } else {
-                    let proven = checker.contract_proofs.iter().filter(|p| p.status == "proven").count();
-                    let runtime = checker.contract_proofs.iter().filter(|p| p.status == "runtime").count();
-                    let (caps, _) = collect_capability_details(&program);
-                    println!("OK: {} contract(s) proven, {} runtime, capabilities: {:?}", proven, runtime, caps);
+                    println!("{}", format_trust_receipt_human(&file_path, &receipt));
+                }
+                if args.strict_policy && !receipt.policy_ok {
+                    return Err(FlowError::new(
+                        "PolicyError",
+                        "R006",
+                        format!(
+                            "Strict policy check failed: undeclared capabilities {:?}",
+                            receipt.missing_capabilities
+                        ),
+                        None,
+                    )
+                    .with_hint("Declare them in flow.toml or pass matching --allow-* flags."));
                 }
             }
             "inspect" => {
@@ -690,6 +836,21 @@ fn main() -> ExitCode {
                 println!("{}", disassemble(&module.main_code, 0));
             }
             "run" => {
+                if args.strict_policy {
+                    let receipt = compute_trust_receipt(&file_path, &source, &program, &checker, &args);
+                    if !receipt.policy_ok {
+                        return Err(FlowError::new(
+                            "PolicyError",
+                            "R006",
+                            format!(
+                                "Refused to execute under --strict-policy: undeclared capabilities {:?}",
+                                receipt.missing_capabilities
+                            ),
+                            None,
+                        )
+                        .with_hint("Declare them in flow.toml or pass matching --allow-* flags."));
+                    }
+                }
                 let result_tid = compute_result_tid(&checker);
                 let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
                     .with_proofs(&checker.contract_proofs)

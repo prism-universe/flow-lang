@@ -79,6 +79,7 @@ pub enum OpCode {
     TryUnwrap,
 
     Call(u16),
+    TailCall(u16),
     Return,
     CheckRequire(u32),
     CheckEnsure(u32),

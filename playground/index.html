@@ -1853,14 +1853,27 @@ print(str(burn(35)))
         const provenCount = proofs.filter((p) => p.status === "proven").length;
         const runtimeCount = proofs.filter((p) => p.status === "runtime").length;
         const caps = src.required_capabilities || [];
+        const ffi = src.required_ffi || [];
+        const unsafeCmds = ffi.filter((t) => String(t).startsWith("cmd:"));
+        const fuelVal = Number(fuelSelect.value || 200000).toLocaleString();
 
         const stats = document.createElement("div");
         stats.className = "stats-grid";
         stats.innerHTML = `
-          <div class="stat-card"><div class="stat-val" style="color:var(--ok)">${provenCount}</div><div class="stat-lbl">Proven statically</div></div>
+          <div class="stat-card"><div class="stat-val" style="color:var(--ok)">${provenCount}</div><div class="stat-lbl">Proven (elided)</div></div>
           <div class="stat-card"><div class="stat-val" style="color:var(--warn)">${runtimeCount}</div><div class="stat-lbl">Runtime checks</div></div>
           <div class="stat-card"><div class="stat-val" style="color:${caps.length ? "var(--warn)" : "var(--ok)"}">${caps.length}</div><div class="stat-lbl">Capabilities req.</div></div>`;
         output.appendChild(stats);
+
+        const rec = document.createElement("div");
+        rec.className = "section";
+        rec.innerHTML = `
+          <h3>Trust Receipt</h3>
+          <div class="row"><span>Sandbox policy</span><span class="pill ok">deny-by-default</span></div>
+          <div class="row"><span>Fuel bound</span><span class="pill ok">${escapeHtml(fuelVal)} steps (R007)</span></div>
+          <div class="row"><span>VM escape (extern cmd:)</span><span class="pill ${unsafeCmds.length ? "err" : "ok"}">${unsafeCmds.length ? escapeHtml(unsafeCmds.join(", ")) : "none"}</span></div>
+          <div class="row"><span>Policy status</span><span class="pill ${caps.length ? "warn" : "ok"}">${caps.length ? "caps denied in browser" : "pure computation"}</span></div>`;
+        output.appendChild(rec);
 
         const sec1 = document.createElement("div");
         sec1.className = "section";
@@ -1870,9 +1883,10 @@ print(str(burn(35)))
         } else {
           for (const p of proofs) {
             const cls = p.status === "proven" ? "ok" : p.status === "runtime" ? "warn" : "err";
-            sec1.innerHTML += `<div class="row"><span>${escapeHtml(p.fn)} · <b>${escapeHtml(p.kind)}</b></span><span class="pill ${cls}">${escapeHtml(p.status)}</span></div>`;
+            const label = p.status === "proven" ? "proven (elided)" : p.status;
+            sec1.innerHTML += `<div class="row"><span>${escapeHtml(p.fn)} · <b>${escapeHtml(p.kind)}</b></span><span class="pill ${cls}">${escapeHtml(label)}</span></div>`;
           }
-          sec1.innerHTML += `<div class="note"><code>ensure</code> is proven assuming <code>require</code> holds; callers check <code>require</code> statically when args are known, and at runtime otherwise.</div>`;
+          sec1.innerHTML += `<div class="note"><code>ensure</code> is proven assuming <code>require</code> holds and elided from bytecode; unproven clauses stay enforced at runtime.</div>`;
         }
         output.appendChild(sec1);
 

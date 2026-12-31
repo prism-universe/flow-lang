@@ -155,9 +155,9 @@
     "code": "R005",
     "kind": "RuntimeError",
     "title": "Call or callback re-entry depth exceeded",
-    "why": "Recursion exceeded `max_call_depth` (`1000`) or nested higher-order callbacks exceeded `max_reentry_depth` (`32`).",
-    "fix": "Ensure recursive functions hit a base case and avoid recursive calls inside `map`/`filter`/`reduce`.",
-    "snippet": "fn spin(n: Int) -> Int { spin(n + 1) }\nspin(0)"
+    "why": "Non-tail recursion exceeded `max_call_depth` (`1000`) or nested higher-order callbacks exceeded `max_reentry_depth` (`32`). Self tail calls are optimized to O(1) stack space.",
+    "fix": "Use a tail-recursive accumulator (or `map`/`filter`/`reduce`), ensure a base case exists, and avoid recursive calls inside callbacks.",
+    "snippet": "fn spin(n: Int) -> Int { 1 + spin(n + 1) }\nspin(0)"
   },
   {
     "code": "R006",

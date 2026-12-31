@@ -449,7 +449,6 @@ impl BytecodeCompiler {
                 self.cur().code.emit(OpCode::CheckRequire(cm), &c.span);
             }
         }
-        self.compile_block(&f.body, var_types, fn_rets);
         let ensures: Vec<&Contract> = f
             .contracts
             .iter()
@@ -458,6 +457,13 @@ impl BytecodeCompiler {
             .filter(|(idx, _)| !self.proven_ensures.contains(&(f.name.clone(), *idx)))
             .map(|(_, c)| c)
             .collect();
+        // Self tail-call optimization is sound whenever no runtime `ensure` must run after return.
+        let tail_self = if ensures.is_empty() {
+            Some((f.name.as_str(), f.params.len()))
+        } else {
+            None
+        };
+        self.compile_block_tail(&f.body, var_types, fn_rets, tail_self);
         if !ensures.is_empty() {
             let rslot = self.cur().define_local("result");
             self.cur().code.result_slot = Some(rslot);
@@ -510,6 +516,16 @@ impl BytecodeCompiler {
         var_types: &mut HashMap<String, String>,
         fn_rets: &HashMap<String, String>,
     ) {
+        self.compile_block_tail(block, var_types, fn_rets, None);
+    }
+
+    fn compile_block_tail(
+        &mut self,
+        block: &Block,
+        var_types: &mut HashMap<String, String>,
+        fn_rets: &HashMap<String, String>,
+        tail_self: Option<(&str, usize)>,
+    ) {
         self.cur().push_scope();
         let saved_vars = var_types.clone();
         if block.items.is_empty() {
@@ -531,8 +547,10 @@ impl BytecodeCompiler {
                         }
                     }
                     BlockItem::Expr(e) => {
-                        self.compile_expr(e, var_types, fn_rets);
-                        if !is_last {
+                        if is_last {
+                            self.compile_expr_tail(e, var_types, fn_rets, tail_self);
+                        } else {
+                            self.compile_expr(e, var_types, fn_rets);
                             self.cur().code.emit(OpCode::Pop, e.span());
                         }
                     }
@@ -541,6 +559,101 @@ impl BytecodeCompiler {
         }
         *var_types = saved_vars;
         self.cur().pop_scope();
+    }
+
+    fn compile_expr_tail(
+        &mut self,
+        expr: &Expr,
+        var_types: &mut HashMap<String, String>,
+        fn_rets: &HashMap<String, String>,
+        tail_self: Option<(&str, usize)>,
+    ) {
+        let Some((self_name, arity)) = tail_self else {
+            self.compile_expr(expr, var_types, fn_rets);
+            return;
+        };
+        match expr {
+            Expr::Block(b) => self.compile_block_tail(b, var_types, fn_rets, tail_self),
+            Expr::If { cond, then_block, else_branch, span } => {
+                self.compile_expr(cond, var_types, fn_rets);
+                let j_else = self.cur().code.emit(OpCode::JumpIfFalse(0), span);
+                self.compile_block_tail(then_block, var_types, fn_rets, tail_self);
+                let j_end = self.cur().code.emit(OpCode::Jump(0), span);
+                let else_ip = self.cur().code.ops.len();
+                self.cur().code.patch_jump(j_else, else_ip);
+                match else_branch {
+                    None => {
+                        self.cur().code.emit(OpCode::LoadUnit, span);
+                    }
+                    Some(ElseBranch::Block(b)) => self.compile_block_tail(b, var_types, fn_rets, tail_self),
+                    Some(ElseBranch::If(e)) => self.compile_expr_tail(e, var_types, fn_rets, tail_self),
+                }
+                let end_ip = self.cur().code.ops.len();
+                self.cur().code.patch_jump(j_end, end_ip);
+            }
+            Expr::Match { subject, arms, span } => {
+                self.compile_expr(subject, var_types, fn_rets);
+                let subj_slot = self.cur().alloc_local();
+                self.cur().code.emit(OpCode::StoreLocal(subj_slot as u16), span);
+                let mut end_jumps = Vec::new();
+                for arm in arms {
+                    self.cur().push_scope();
+                    let mut fail_jumps = Vec::new();
+                    self.compile_pattern(&arm.pattern, subj_slot, &mut fail_jumps);
+                    match &arm.body {
+                        ArmBody::Block(b) => self.compile_block_tail(b, var_types, fn_rets, tail_self),
+                        ArmBody::Expr(e) => self.compile_expr_tail(e, var_types, fn_rets, tail_self),
+                    }
+                    end_jumps.push(self.cur().code.emit(OpCode::Jump(0), &arm.span));
+                    self.cur().pop_scope();
+                    let next_ip = self.cur().code.ops.len();
+                    for j in fail_jumps {
+                        self.cur().code.patch_jump(j, next_ip);
+                    }
+                }
+                self.cur().code.emit(OpCode::LoadUnit, span);
+                let end_ip = self.cur().code.ops.len();
+                for j in end_jumps {
+                    self.cur().code.patch_jump(j, end_ip);
+                }
+            }
+            Expr::Call { callee, args, span } => {
+                if let Expr::Ident { name, .. } = callee.as_ref() {
+                    if name == self_name && args.len() == arity && self.resolve_top(name).is_none() {
+                        for a in args {
+                            self.compile_expr(a, var_types, fn_rets);
+                        }
+                        self.cur().code.emit(OpCode::TailCall(args.len() as u16), span);
+                        return;
+                    }
+                }
+                self.compile_expr(expr, var_types, fn_rets);
+            }
+            Expr::Pipe { left, target, span } => {
+                match target.as_ref() {
+                    Expr::Call { callee, args, .. } => {
+                        if let Expr::Ident { name, .. } = callee.as_ref() {
+                            if name == self_name && args.len() + 1 == arity && self.resolve_top(name).is_none() {
+                                self.compile_expr(left, var_types, fn_rets);
+                                for a in args {
+                                    self.compile_expr(a, var_types, fn_rets);
+                                }
+                                self.cur().code.emit(OpCode::TailCall(arity as u16), span);
+                                return;
+                            }
+                        }
+                    }
+                    Expr::Ident { name, .. } if name == self_name && arity == 1 && self.resolve_top(name).is_none() => {
+                        self.compile_expr(left, var_types, fn_rets);
+                        self.cur().code.emit(OpCode::TailCall(1), span);
+                        return;
+                    }
+                    _ => {}
+                }
+                self.compile_expr(expr, var_types, fn_rets);
+            }
+            _ => self.compile_expr(expr, var_types, fn_rets),
+        }
     }
 
     fn compile_var_load(&mut self, name: &str, span: &SourceSpan) {

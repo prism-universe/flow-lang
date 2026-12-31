@@ -688,6 +688,19 @@ impl<'a> FlowVM<'a> {
                         }
                     }
                 }
+                OpCode::TailCall(argc_u16) => {
+                    let argc = argc_u16 as usize;
+                    let arg_start = self.stack.len() - argc;
+                    for i in 0..argc {
+                        self.stack.swap(base + i, arg_start + i);
+                    }
+                    let local_count = code.local_count;
+                    self.stack.truncate(base + argc);
+                    if local_count > argc {
+                        self.stack.resize(base + local_count, Value::Unit);
+                    }
+                    ip = 0;
+                }
                 OpCode::Return => {
                     let res = self.stack.pop().unwrap();
                     let popped = self.frames.pop().unwrap();

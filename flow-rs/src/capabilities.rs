@@ -337,8 +337,8 @@ impl CapabilityPolicy {
 
 pub fn builtin_capability(name: &str) -> Option<&'static str> {
     match name {
-        "read_file" => Some("fs.read"),
-        "write_file" => Some("fs.write"),
+        "read_file" | "exists" | "list_dir" => Some("fs.read"),
+        "write_file" | "mkdir_all" | "remove_file" => Some("fs.write"),
         "http_get" | "http_post" | "http_request" | "ai_complete" | "ai_json" => Some("net.http"),
         "env_get" => Some("env.read"),
         "db_exec" | "db_query" | "db_exec_params" | "db_query_params" => Some("db.sqlite"),

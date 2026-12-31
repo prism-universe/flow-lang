@@ -72,7 +72,7 @@
     "example": "import \"std/test\"\nassert_eq(2 + 2, 4, \"math works\")\nprint(approx_eq(0.1 + 0.2, 0.3, 0.0001))"
   },
   "std/fs": {
-    "summary": "Path-canonicalized file read/write gated by `fs.read` and `fs.write` (denied by default).",
+    "summary": "Path-canonicalized file & directory ops (`read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file`) gated by `fs.read` / `fs.write` (denied by default).",
     "example": "import \"std/fs\"\nmatch read_file(\"secret.txt\") {\n  Ok(txt) => print(txt)\n  Err(e) => print(e)\n}"
   },
   "std/env": {
