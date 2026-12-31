@@ -1008,6 +1008,114 @@
       font-size: 11.5px;
       color: var(--muted);
     }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .stat-cell.stat-btn {
+      width: 100%;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .stat-cell.stat-btn:hover { background: var(--panel-2); border-color: var(--accent); }
+    .ref-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin: 2px 0 8px;
+    }
+    .ref-action {
+      border: 0;
+      background: transparent;
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .ref-action:hover { background: var(--accent-bg); }
+    .ref-details {
+      margin: 6px 0 10px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .ref-details summary {
+      cursor: pointer;
+      user-select: none;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 4px;
+      border-radius: 4px;
+    }
+    .ref-details summary:hover { color: var(--accent); background: var(--accent-bg); }
+    .ref-details[open] > .code-wrap { margin-top: 6px; }
+    .ref-status {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .ref-err-kind {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--dim);
+      margin-left: 6px;
+    }
+    .ref-err-why {
+      color: var(--text);
+      opacity: 0.88;
+      font-size: 12.5px;
+      line-height: 1.5;
+      margin-top: 3px;
+    }
+    .ref-err-fix {
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.45;
+      margin-top: 3px;
+    }
+    .ref-err-fix strong { color: var(--ok); font-weight: 600; }
+    .err-chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      margin-top: 2px;
+    }
+    .err-grp-btn {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .err-grp-btn:hover { color: var(--text); border-color: var(--border-strong); }
+    .err-grp-btn.active { color: var(--accent); background: var(--accent-bg); border-color: var(--accent); }
     .cli-hint code { background: transparent; padding: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cli-hint button { margin-left: auto; }
     @media (max-width: 860px) {
@@ -1463,7 +1571,7 @@
     let chapters = [], examples = [], refData = null;
     let currentView = "learn", currentChapterId = null;
     let exFilterMode = "all", exFilterDiff = "all", exFilterTag = "", exQuery = "";
-    let refFilter = "all", refQuery = "";
+    let refFilter = "all", refQuery = "", refSection = "all", refErrGroup = "all";
     let sideQuery = "";
     let spyObserver = null;
 
@@ -1896,38 +2004,127 @@
       setupScrollSpy(".ex-item[id]");
     }
 
+    function updateRefRightRail() {
+      if (!refData) { updateRightRail(null); return; }
+      rightRailEl.classList.add("visible");
+      const errGroups = [
+        ["C", "Contracts"],
+        ["T", "Types"],
+        ["P", "Parser"],
+        ["M", "Modules"],
+        ["R", "Runtime"],
+        ["E", "Lexer"],
+        ["I", "IO"],
+      ];
+      rightRailEl.innerHTML = `
+        <div class="rail-title">On this page</div>
+        <a class="rail-link" href="#ref" data-rjump-sec="all">All Reference</a>
+        <a class="rail-link" href="#ref" data-rjump-sec="modules">Std Modules (${refData.modules.length})</a>
+        <a class="rail-link" href="#ref" data-rjump-sec="errors">Error Codes (${refData.errors.length})</a>
+        <div class="rail-title" style="margin-top:14px">Error Families</div>
+        ${errGroups.map(([p, lbl]) => {
+          const n = refData.errors.filter((e) => e.code.startsWith(p)).length;
+          return n ? `<a class="rail-link" href="#ref" data-rjump-err="${p}">${p}00 · ${lbl} (${n})</a>` : "";
+        }).join("")}
+        <div class="rail-facts">
+          <div class="rail-fact"><span>Version</span><code>${escapeHtml(refData.flow_version)}</code></div>
+          <div class="rail-fact"><span>Builtins</span><code>${refData.generated_from.builtins}</code></div>
+          <div class="rail-fact"><span>Modules</span><code>${refData.generated_from.modules}</code></div>
+          <div class="rail-fact"><span>Shortcut</span><code>/ search</code></div>
+        </div>
+      `;
+      rightRailEl.querySelectorAll("[data-rjump-sec]").forEach((a) => {
+        a.onclick = (e) => {
+          e.preventDefault();
+          refSection = a.dataset.rjumpSec;
+          refErrGroup = "all";
+          renderReferenceShell();
+          mainPaneEl.scrollTop = 0;
+        };
+      });
+      rightRailEl.querySelectorAll("[data-rjump-err]").forEach((a) => {
+        a.onclick = (e) => {
+          e.preventDefault();
+          refSection = "errors";
+          refErrGroup = a.dataset.rjumpErr;
+          refFilter = "all";
+          renderReferenceShell();
+          mainPaneEl.scrollTop = 0;
+        };
+      });
+    }
+
     function renderReferenceShell() {
-      updateRightRail(null);
+      updateRefRightRail();
       if (!refData) { contentEl.innerHTML = `<p class="lead">Reference unavailable.</p>`; return; }
       const g = refData.generated_from;
+      const errFamilyDefs = [["all","All"],["C","C · Contracts"],["T","T · Types"],["P","P · Parse"],["M","M · Import"],["R","R · Runtime"],["E","E · Lex"],["I","I · IO"]];
       contentEl.innerHTML = `
         <div class="eyebrow"><span>Auto-Generated</span><span>·</span><span>flow-rs/examples/export_docs.rs</span></div>
         <h1>Language Reference</h1>
-        <p class="lead">Always in sync with <code>flow-rs</code> — verified byte-for-byte in CI by <code>docs_sync.rs</code>.</p>
-        <div class="stat-strip">
-          <div class="stat-cell"><div class="stat-val">${g.builtins}</div><div class="stat-lbl">Builtins</div></div>
-          <div class="stat-cell"><div class="stat-val">${g.modules}</div><div class="stat-lbl">Std modules</div></div>
-          <div class="stat-cell"><div class="stat-val">${g.error_codes}</div><div class="stat-lbl">Error codes</div></div>
+        <p class="lead">Synced directly with <code>flow-rs</code> and verified in CI by <code>docs_sync.rs</code>. Press <kbd>/</kbd> to search, <kbd>Esc</kbd> to clear.</p>
+        <div class="stat-strip" role="group" aria-label="Reference overview shortcuts">
+          <button type="button" class="stat-cell stat-btn" id="statFocusSearch" title="Focus search"><div class="stat-val">${g.builtins}</div><div class="stat-lbl">Builtins</div></button>
+          <button type="button" class="stat-cell stat-btn" id="statShowMods" title="Show standard library modules"><div class="stat-val">${g.modules}</div><div class="stat-lbl">Std modules</div></button>
+          <button type="button" class="stat-cell stat-btn" id="statShowErrs" title="Jump to error codes"><div class="stat-val">${g.error_codes}</div><div class="stat-lbl">Error codes</div></button>
           <div class="stat-cell"><div class="stat-val">v${escapeHtml(refData.flow_version)}</div><div class="stat-lbl">Spec version</div></div>
         </div>
         <div class="filter-bar">
           <div class="filter-row">
-            <input type="search" class="search-input" id="refSearchInput" placeholder="Filter builtins, modules, signatures, or error codes…" value="${escapeHtml(refQuery)}" />
-            <div class="seg-group">
-              ${[["all","All"],["ok","WASM"],["denied","Sandboxed"],["native_feature","Native"]].map(([k,l]) => `<button type="button" class="filter-btn ${refFilter===k?"active":""}" data-rfilt="${k}">${l}</button>`).join("")}
+            <label for="refSearchInput" class="sr-only">Filter builtins, modules, signatures, or error codes</label>
+            <input type="search" class="search-input" id="refSearchInput" placeholder="Search builtins, modules, signatures, capabilities, or error codes…" value="${escapeHtml(refQuery)}" aria-label="Filter builtins, modules, signatures, or error codes" />
+            <div class="seg-group" role="group" aria-label="Reference section">
+              ${[["all","All"],["modules","Modules"],["errors","Errors"]].map(([k,l]) => `<button type="button" class="filter-btn ${refSection===k?"active":""}" data-rsec="${k}" aria-pressed="${refSection===k}">${l}</button>`).join("")}
             </div>
+            ${refSection !== "errors" ? `<div class="seg-group" role="group" aria-label="Runtime availability">
+              ${[["all","All"],["ok","WASM"],["denied","Sandboxed"],["native_feature","Native"]].map(([k,l]) => `<button type="button" class="filter-btn ${refFilter===k?"active":""}" data-rfilt="${k}" aria-pressed="${refFilter===k}">${l}</button>`).join("")}
+            </div>` : ""}
           </div>
+          ${refSection === "errors" ? `<div class="err-chip-row" role="group" aria-label="Error code family">
+            ${errFamilyDefs.map(([k,l]) => `<button type="button" class="err-grp-btn ${refErrGroup===k?"active":""}" data-egrp="${k}" aria-pressed="${refErrGroup===k}">${l}</button>`).join("")}
+          </div>` : ""}
+          <div class="ref-status" id="refStatus" role="status" aria-live="polite"></div>
         </div>
         <div id="refBody"></div>
       `;
-      contentEl.querySelector("#refSearchInput").oninput = (e) => {
+      const sInput = contentEl.querySelector("#refSearchInput");
+      sInput.oninput = (e) => {
         refQuery = e.target.value;
         paintReferenceBody();
       };
+      contentEl.querySelector("#statFocusSearch").onclick = () => sInput.focus();
+      contentEl.querySelector("#statShowMods").onclick = () => {
+        refSection = "modules"; renderReferenceShell();
+      };
+      contentEl.querySelector("#statShowErrs").onclick = () => {
+        refSection = "errors"; refErrGroup = "all"; renderReferenceShell();
+      };
+      contentEl.querySelectorAll("[data-rsec]").forEach((b) => {
+        b.onclick = () => {
+          refSection = b.dataset.rsec;
+          if (refSection === "errors") refFilter = "all";
+          renderReferenceShell();
+        };
+      });
       contentEl.querySelectorAll("[data-rfilt]").forEach((b) => {
         b.onclick = () => {
           refFilter = b.dataset.rfilt;
-          contentEl.querySelectorAll("[data-rfilt]").forEach((x) => x.classList.toggle("active", x.dataset.rfilt === refFilter));
+          contentEl.querySelectorAll("[data-rfilt]").forEach((x) => {
+            const on = x.dataset.rfilt === refFilter;
+            x.classList.toggle("active", on);
+            x.setAttribute("aria-pressed", String(on));
+          });
+          paintReferenceBody();
+        };
+      });
+      contentEl.querySelectorAll("[data-egrp]").forEach((b) => {
+        b.onclick = () => {
+          refErrGroup = b.dataset.egrp;
+          contentEl.querySelectorAll("[data-egrp]").forEach((x) => {
+            const on = x.dataset.egrp === refErrGroup;
+            x.classList.toggle("active", on);
+            x.setAttribute("aria-pressed", String(on));
+          });
           paintReferenceBody();
         };
       });
@@ -1936,55 +2133,211 @@
 
     function paintReferenceBody() {
       const body = contentEl.querySelector("#refBody");
+      const statusEl = contentEl.querySelector("#refStatus");
       if (!body || !refData) return;
       const q = refQuery.trim().toLowerCase();
-      let html = `<h2>Standard Library Modules</h2>`;
-      let modCount = 0;
-      for (const m of refData.modules) {
-        if (refFilter !== "all" && m.wasm_status !== refFilter) continue;
-        const doc = refData.module_docs[m.id] || {};
-        const bis = refData.builtins.filter((b) => b.module === m.id);
-        const modHit = !q || `${m.id} ${doc.summary || ""} ${bis.map((b) => b.name + " " + b.signature).join(" ")}`.toLowerCase().includes(q);
-        if (!modHit) continue;
-        modCount++;
-        const wsCls = m.wasm_status === "ok" ? "ok" : m.wasm_status === "denied" ? "warn" : "";
-        html += `<div class="ref-section-head" id="ref-mod-${escapeHtml(m.id)}"><h3>${escapeHtml(m.id)}</h3><span class="pill ${wsCls}">${escapeHtml(m.wasm_status)}</span>${m.capabilities.length ? `<span class="pill warn">${escapeHtml(m.capabilities.join(", "))}</span>` : ""}<button type="button" class="anchor-btn" data-anchor="ref=${escapeHtml(m.id)}" title="Copy link to ${escapeHtml(m.id)}">#</button></div>`;
-        if (doc.summary) html += `<p style="color:var(--muted);font-size:13px;margin:0 0 8px">${inlineMd(doc.summary)}</p>`;
-        html += `<table class="ref-tbl"><thead><tr><th>Builtin</th><th>Signature</th><th>Cap</th></tr></thead><tbody>`;
-        for (const b of bis) {
-          if (q && !`${m.id} ${b.name} ${b.signature}`.toLowerCase().includes(q)) continue;
-          html += `<tr><td><button type="button" class="copy-chip" data-cp="${escapeHtml(b.name)}" title="Copy builtin name">${escapeHtml(b.name)}</button></td><td class="sig">${escapeHtml(b.signature)}</td><td>${b.capability ? `<span class="pill warn">${escapeHtml(b.capability)}</span>` : `<span style="color:var(--dim)">—</span>`}</td></tr>`;
-        }
-        html += `</tbody></table>`;
-      }
-      if (!modCount) html += `<p style="color:var(--muted)">No modules match that filter.</p>`;
+      body.innerHTML = "";
+      let modCount = 0, biCount = 0;
 
-      const errs = refData.errors.filter((e) => !q || `${e.code} ${e.title} ${e.cause} ${e.fix}`.toLowerCase().includes(q));
-      if (refFilter !== "all") {
-        html += `<div class="ref-note"><span>Error codes (${refData.errors.length}) are hidden while filtering modules by runtime.</span><button type="button" class="btn sm outlined" id="showAllRefBtn">Show All</button></div>`;
-      } else if (errs.length) {
-        html += `<h2>Error Codes (${errs.length})</h2><table class="ref-tbl"><thead><tr><th>Code</th><th>Summary &amp; Fix</th></tr></thead><tbody>`;
-        for (const e of errs) {
-          html += `<tr id="ref-err-${escapeHtml(e.code)}"><td><span class="pill err">${escapeHtml(e.code)}</span> <button type="button" class="anchor-btn" data-anchor="err=${escapeHtml(e.code)}" title="Copy link to ${escapeHtml(e.code)}">#</button></td><td><strong>${escapeHtml(e.title)}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px">${inlineMd(e.cause)} Fix: ${inlineMd(e.fix)}</div></td></tr>`;
+      if (refSection !== "errors") {
+        const modHeading = document.createElement("h2");
+        modHeading.id = "ref-modules-top";
+        modHeading.textContent = "Standard Library Modules";
+        body.appendChild(modHeading);
+
+        for (const m of refData.modules) {
+          if (refFilter !== "all" && m.wasm_status !== refFilter) continue;
+          const doc = refData.module_docs[m.id] || {};
+          const bis = refData.builtins.filter((b) => b.module === m.id);
+          const capText = (m.capabilities || []).join(" ");
+          const matchingBis = !q ? bis : bis.filter((b) => `${m.id} ${b.name} ${b.signature} ${b.capability || ""} ${m.feature || ""}`.toLowerCase().includes(q));
+          const modSummaryHit = !q || `${m.id} ${doc.summary || ""} ${capText} ${m.feature || ""}`.toLowerCase().includes(q);
+          if (!matchingBis.length && !modSummaryHit) continue;
+          const shownBis = matchingBis.length ? matchingBis : bis;
+          modCount++;
+          biCount += shownBis.length;
+
+          const sec = document.createElement("section");
+          sec.setAttribute("aria-labelledby", `ref-h-${m.id}`);
+          const wsCls = m.wasm_status === "ok" ? "ok" : m.wasm_status === "denied" ? "warn" : "";
+          const head = document.createElement("div");
+          head.className = "ref-section-head";
+          head.id = `ref-mod-${m.id}`;
+          head.innerHTML = `
+            <h3 id="ref-h-${escapeHtml(m.id)}">${escapeHtml(m.id)}</h3>
+            <span class="pill ${wsCls}" title="Browser WASM runtime status">${escapeHtml(m.wasm_status === "ok" ? "WASM ok" : m.wasm_status === "denied" ? "sandboxed" : "native")}</span>
+            ${m.feature ? `<span class="pill" title="Requires Cargo feature">--features ${escapeHtml(m.feature)}</span>` : ""}
+            ${m.capabilities.length ? `<span class="pill warn" title="Required sandbox capability">${escapeHtml(m.capabilities.join(", "))}</span>` : ""}
+            <button type="button" class="anchor-btn" data-anchor="ref=${escapeHtml(m.id)}" title="Copy deep link to ${escapeHtml(m.id)}" aria-label="Copy link to ${escapeHtml(m.id)}">#</button>
+          `;
+          sec.appendChild(head);
+
+          const hasExTag = examples.some((ex) => (ex.tags || []).includes(m.id));
+          if (m.id !== "core" || hasExTag) {
+            const metaRow = document.createElement("div");
+            metaRow.className = "ref-meta-row";
+            if (m.id !== "core") {
+              const impBtn = document.createElement("button");
+              impBtn.type = "button";
+              impBtn.className = "ref-action";
+              const impStmt = `import "${m.id}"`;
+              impBtn.textContent = `Copy ${impStmt}`;
+              impBtn.setAttribute("aria-label", `Copy ${impStmt}`);
+              impBtn.onclick = async () => {
+                try {
+                  await navigator.clipboard.writeText(impStmt);
+                  impBtn.textContent = `Copied ${impStmt} ✓`;
+                  setTimeout(() => { impBtn.textContent = `Copy ${impStmt}`; }, 1000);
+                } catch (_) {}
+              };
+              metaRow.appendChild(impBtn);
+            }
+            if (hasExTag) {
+              const exBtn = document.createElement("button");
+              exBtn.type = "button";
+              exBtn.className = "ref-action";
+              exBtn.textContent = "Examples →";
+              exBtn.onclick = () => {
+                exFilterMode = "all"; exFilterDiff = "all"; exQuery = ""; exFilterTag = m.id;
+                setActiveTab("examples");
+                location.hash = "examples";
+                renderSidebar();
+                renderExamplesShell();
+                mainPaneEl.scrollTop = 0;
+              };
+              metaRow.appendChild(exBtn);
+            }
+            sec.appendChild(metaRow);
+          }
+
+          if (doc.summary) {
+            const p = document.createElement("p");
+            p.style.cssText = "color:var(--muted);font-size:13px;margin:0 0 8px";
+            p.innerHTML = inlineMd(doc.summary);
+            sec.appendChild(p);
+          }
+
+          const tbl = document.createElement("table");
+          tbl.className = "ref-tbl";
+          tbl.innerHTML = `
+            <caption class="sr-only">${escapeHtml(m.id)} builtins and signatures</caption>
+            <thead><tr><th scope="col">Builtin</th><th scope="col">Signature</th><th scope="col">Capability</th></tr></thead>
+            <tbody>${shownBis.map((b) => `<tr><td><button type="button" class="copy-chip" data-cp="${escapeHtml(b.name)}" title="Copy ${escapeHtml(b.name)}" aria-label="Copy builtin name ${escapeHtml(b.name)}">${escapeHtml(b.name)}</button></td><td class="sig">${escapeHtml(b.signature)}</td><td>${b.capability ? `<span class="pill warn" title="Requires capability ${escapeHtml(b.capability)}">${escapeHtml(b.capability)}</span>` : `<span style="color:var(--dim)" aria-label="none">—</span>`}</td></tr>`).join("")}</tbody>
+          `;
+          sec.appendChild(tbl);
+
+          if (doc.example) {
+            const det = document.createElement("details");
+            det.className = "ref-details";
+            const sum = document.createElement("summary");
+            sum.textContent = `Quick example (${m.id})`;
+            det.appendChild(sum);
+            let built = false;
+            det.addEventListener("toggle", () => {
+              if (det.open && !built) {
+                built = true;
+                const canRun = m.wasm_status !== "native_feature";
+                det.appendChild(makeCodeBlock(doc.example, `${m.id} example`, canRun, m.wasm_status === "denied" ? "wasm_denied" : "wasm_ok"));
+              }
+            });
+            sec.appendChild(det);
+          }
+          body.appendChild(sec);
         }
-        html += `</tbody></table>`;
+        if (!modCount) {
+          const empty = document.createElement("p");
+          empty.style.color = "var(--muted)";
+          empty.textContent = "No modules match the current filter.";
+          body.appendChild(empty);
+        }
       }
-      body.innerHTML = html;
-      const showAllBtn = body.querySelector("#showAllRefBtn");
-      if (showAllBtn) {
-        showAllBtn.onclick = () => {
-          refFilter = "all";
-          contentEl.querySelectorAll("[data-rfilt]").forEach((x) => x.classList.toggle("active", x.dataset.rfilt === "all"));
-          paintReferenceBody();
+
+      const errs = refData.errors.filter((e) => {
+        if (refErrGroup !== "all" && !e.code.startsWith(refErrGroup)) return false;
+        if (!q) return true;
+        return `${e.code} ${e.kind || ""} ${e.title} ${e.why || ""} ${e.fix || ""}`.toLowerCase().includes(q);
+      });
+
+      if (refSection === "modules") {
+        // intentionally omitted
+      } else if (refSection === "all" && refFilter !== "all" && !q) {
+        const note = document.createElement("div");
+        note.className = "ref-note";
+        note.innerHTML = `<span>Error codes (${refData.errors.length}) are hidden while filtering modules by runtime.</span><button type="button" class="btn sm outlined" id="showAllRefBtn">Show All</button>`;
+        body.appendChild(note);
+        note.querySelector("#showAllRefBtn").onclick = () => {
+          refFilter = "all"; refSection = "all"; renderReferenceShell();
         };
+      } else if (errs.length || refSection === "errors") {
+        const errHeading = document.createElement("h2");
+        errHeading.id = "ref-errors-top";
+        errHeading.textContent = `Error Codes (${errs.length})`;
+        body.appendChild(errHeading);
+        if (!errs.length) {
+          const empty = document.createElement("p");
+          empty.style.color = "var(--muted)";
+          empty.textContent = "No error codes match the current filter.";
+          body.appendChild(empty);
+        } else {
+          const tbl = document.createElement("table");
+          tbl.className = "ref-tbl";
+          tbl.innerHTML = `<caption class="sr-only">Flow diagnostic error codes, causes, and fixes</caption><thead><tr><th scope="col">Code</th><th scope="col">Diagnosis &amp; Fix</th></tr></thead><tbody></tbody>`;
+          const tbody = tbl.querySelector("tbody");
+          for (const e of errs) {
+            const tr = document.createElement("tr");
+            tr.id = `ref-err-${e.code}`;
+            const tdCode = document.createElement("td");
+            tdCode.style.whiteSpace = "nowrap";
+            tdCode.innerHTML = `<button type="button" class="copy-chip" data-cp="${escapeHtml(e.code)}" title="Copy error code ${escapeHtml(e.code)}" aria-label="Copy error code ${escapeHtml(e.code)}"><span class="pill err" style="border:0;padding:0;background:transparent">${escapeHtml(e.code)}</span></button> <button type="button" class="anchor-btn" data-anchor="err=${escapeHtml(e.code)}" title="Copy link to ${escapeHtml(e.code)}" aria-label="Copy link to ${escapeHtml(e.code)}">#</button>`;
+            const tdBody = document.createElement("td");
+            tdBody.innerHTML = `<strong>${escapeHtml(e.title)}</strong>${e.kind ? `<span class="ref-err-kind">${escapeHtml(e.kind)}</span>` : ""}${e.why ? `<div class="ref-err-why">${inlineMd(e.why)}</div>` : ""}${e.fix ? `<div class="ref-err-fix"><strong>Fix:</strong> ${inlineMd(e.fix)}</div>` : ""}`;
+            if (e.snippet) {
+              const det = document.createElement("details");
+              det.className = "ref-details";
+              const sum = document.createElement("summary");
+              sum.textContent = `Reproduce ${e.code}`;
+              det.appendChild(sum);
+              let built = false;
+              det.addEventListener("toggle", () => {
+                if (det.open && !built) {
+                  built = true;
+                  const canRun = !["I001","M002","R006","R999","T999"].includes(e.code);
+                  det.appendChild(makeCodeBlock(e.snippet, `${e.code}.fl`, canRun, "expect_error", e.code));
+                }
+              });
+              tdBody.appendChild(det);
+            }
+            tr.appendChild(tdCode);
+            tr.appendChild(tdBody);
+            tbody.appendChild(tr);
+          }
+          body.appendChild(tbl);
+        }
       }
+
+      if (statusEl) {
+        const parts = [];
+        if (refSection !== "errors") parts.push(`${modCount} module${modCount === 1 ? "" : "s"} · ${biCount} builtin${biCount === 1 ? "" : "s"}`);
+        if (refSection !== "modules" && !(refSection === "all" && refFilter !== "all" && !q)) parts.push(`${errs.length} error code${errs.length === 1 ? "" : "s"}`);
+        const isFiltered = Boolean(q || refFilter !== "all" || refSection !== "all" || refErrGroup !== "all");
+        statusEl.innerHTML = `<span>Showing ${parts.join(" · ")}</span>${isFiltered ? `<button type="button" class="ref-action" id="clearRefFilters">Clear filters</button>` : ""}`;
+        const clr = statusEl.querySelector("#clearRefFilters");
+        if (clr) {
+          clr.onclick = () => {
+            refQuery = ""; refFilter = "all"; refSection = "all"; refErrGroup = "all";
+            renderReferenceShell();
+          };
+        }
+      }
+
       body.querySelectorAll("[data-cp]").forEach((btn) => {
         btn.onclick = async () => {
-          const name = btn.dataset.cp;
+          const val = btn.dataset.cp;
+          const prevHtml = btn.innerHTML;
           try {
-            await navigator.clipboard.writeText(name);
-            btn.textContent = name + " ✓";
-            setTimeout(() => { btn.textContent = name; }, 900);
+            await navigator.clipboard.writeText(val);
+            btn.textContent = val + " ✓";
+            setTimeout(() => { btn.innerHTML = prevHtml; }, 900);
           } catch (_) {}
         };
       });
@@ -2010,6 +2363,8 @@
         setActiveTab("ref");
         refFilter = "all";
         refQuery = "";
+        refSection = "all";
+        refErrGroup = "all";
         renderSidebar();
         renderReferenceShell();
         if (h.startsWith("ref=") || h.startsWith("err=")) {
