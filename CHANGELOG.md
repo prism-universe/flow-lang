@@ -4,6 +4,18 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 
 ## [Unreleased]
 
+## [1.1.1] — 2026-12-31
+### Added
+- **Self-update (`flow update` / `flow --update`):** Zero-bloat CLI self-updater delegating to `install.ps1` / `install.sh` (`--full`, `--slim`, `--dry-run`) with rename-safe Windows replacement and SHA-256 verification.
+- **Universal Python wheels (`abi3-py310` + `sdist`):** Single wheel per OS supporting Python 3.10–3.14+ plus source distribution (`requires-python = ">=3.10"`).
+
+### Fixed
+- **Scientific-notation float literals:** Lexer now supports `[eE][+-]?[0-9]+` floats (e.g., `1e-5`, `1.0e300`, `2E+3`).
+- **Exact `i64::MIN` literal & unary depth guard:** `-9223372036854775808` now parses cleanly without overflow (`P005`), and `parse_unary` shares `MAX_NESTING_DEPTH = 32` (`P008`) to prevent stack overflow on deeply chained `-` / `!`.
+- **JSON parser hardening:** Added `MAX_JSON_DEPTH = 64` cap against deeply nested payloads plus `\b`, `\f`, `\uXXXX`, and UTF-16 surrogate pair decoding (e.g., `\uD83D\uDE00`).
+- **Wheels workflow artifact upload:** `.github/workflows/wheels.yml` now builds the `sdist` once on Linux and uploads both `.whl` and `.tar.gz` artifacts.
+- **Tests:** Added 3 regression tests in `audit_regressions.rs` and `test_cli_self_update_dry_run` in `trust_and_tco_tests.rs` (**47 default / 54 `--features full`** Rust tests).
+
 ## [1.1.0] — 2026-12-31
 ### Added
 - **Tamper-evident Trust Receipts & `--strict-policy`:** `flow verify` now emits a crisp human receipt card and `verify --json` adds `receipt_version: 1`, `source_sha256`, `fuel_bounded`, `max_steps`, `external_escape`, and `unsafe_external_ffi`. Passing `--strict-policy` to `flow verify` or `flow run` fails closed before execution if any required capability is undeclared.
@@ -64,7 +76,8 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 - Initial Rust port (`flow-rs/`) with flat-stack `Copy`-opcode VM, `--max-steps` fuel limit (`R007`), `flow init`/`fmt`/`test`/`repl`/`inspect`/`add`, `extern "cmd:..."`, `std/map`, deny-by-default sandboxing, and cross-platform installers.
 - Frozen Python v0.5 reference oracle (`flow/`, `55/55` tests).
 
-[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/prism-universe/flow-lang/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/prism-universe/flow-lang/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/prism-universe/flow-lang/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/prism-universe/flow-lang/compare/v0.6.0...v1.0.0

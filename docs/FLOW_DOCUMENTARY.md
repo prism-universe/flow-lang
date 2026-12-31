@@ -60,7 +60,7 @@ To ship a single native binary with zero external Cargo dependencies in the core
 
 ---
 
-## Key Numbers (`v1.1.0`)
+## Key Numbers (`v1.1.1`)
 
 | Metric | Value |
 | :--- | :--- |
@@ -70,7 +70,7 @@ To ship a single native binary with zero external Cargo dependencies in the core
 | Slim binary size (Windows) | **~2.01 MB** (`2,108,928` B) |
 | Full binary archive size (Windows) | **~4.5 MB** zipped (`~9.9 MB` binary) |
 | Browser playground WASM | **~592 KB** (zero external deps, GitHub Pages) |
-| Native Rust tests (`flow-rs/tests/`) | **43 default / 50 `--features full`** |
+| Native Rust tests (`flow-rs/tests/`) | **47 default / 54 `--features full`** |
 | Python v0.5 oracle test suite | **55/55 passing** |
 | Differential oracle parity (`diff_oracle.py`) | **11/11 matched** |
 | `fib(22)` vs Python v0.5 oracle VM | **`31.3x` faster** (`29.34 ms` vs `918.13 ms`, incl. spawn) |
