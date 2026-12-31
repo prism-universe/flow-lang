@@ -176,6 +176,30 @@
     "snippet": "range(0, 500000)"
   },
   {
+    "code": "R008",
+    "kind": "RuntimeError",
+    "title": "Memory allocation budget exceeded (--max-mem-mb)",
+    "why": "Cumulative string, list, byte-buffer, or JSON allocations exceeded the VM's `--max-mem-mb` safety limit.",
+    "fix": "Reduce allocations inside loops/recursion or increase `--max-mem-mb` (or `max_mem_mb` in `flow.toml`).",
+    "snippet": ""
+  },
+  {
+    "code": "R009",
+    "kind": "RuntimeError",
+    "title": "Wall-clock execution timeout exceeded (--timeout-ms)",
+    "why": "Execution exceeded the wall-clock deadline set by `--timeout-ms` (or `timeout_ms` in `flow.toml`).",
+    "fix": "Optimize the computation or raise `--timeout-ms` if longer execution is expected.",
+    "snippet": ""
+  },
+  {
+    "code": "R010",
+    "kind": "ReplayError",
+    "title": "Deterministic replay trace mismatch (--replay)",
+    "why": "During `--replay`, the script performed a different side-effect sequence, target, or argument hash than the recorded trace, or exhausted the trace.",
+    "fix": "Re-record the trace against the matching script and inputs using `--record=<trace.json>`.",
+    "snippet": ""
+  },
+  {
     "code": "R999",
     "kind": "RuntimeError",
     "title": "Internal or invalid runtime operation",

@@ -23,6 +23,8 @@ pub struct FlowConfig {
     pub allow_db: Vec<String>,
     pub allow_wasm: Vec<String>,
     pub max_steps: Option<u64>,
+    pub max_mem_mb: Option<u64>,
+    pub timeout_ms: Option<u64>,
     pub cmd_timeout_ms: Option<u64>,
     pub externs: HashMap<String, ExternConfig>,
 }
@@ -150,6 +152,8 @@ pub fn load_flow_toml(script_path: &str) -> Option<FlowConfig> {
                 "allow_db" => cfg.allow_db = parse_string_array(val),
                 "allow_wasm" => cfg.allow_wasm = parse_string_array(val),
                 "max_steps" => cfg.max_steps = val.parse::<u64>().ok(),
+                "max_mem_mb" => cfg.max_mem_mb = val.parse::<u64>().ok().filter(|&n| n > 0),
+                "timeout_ms" => cfg.timeout_ms = val.parse::<u64>().ok().filter(|&n| n > 0),
                 "cmd_timeout_ms" => cfg.cmd_timeout_ms = val.parse::<u64>().ok().filter(|&n| n > 0),
                 _ => {}
             }

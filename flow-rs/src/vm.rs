@@ -9,8 +9,9 @@ use crate::bytecode::{CodeObject, Constant, OpCode};
 use crate::capabilities::CapabilityPolicy;
 use crate::compiler::CompiledModule;
 use crate::error::{FlowError, SourceSpan};
-use crate::interop::{call_extern, ExternAdapterSpec, WorkerPool};
+use crate::interop::{call_extern, value_to_json_strict, ExternAdapterSpec, WorkerPool};
 use crate::stdlib::call_builtin;
+use crate::trace::{TraceRecorder, TraceReplayer};
 use crate::types::FlowType;
 
 #[derive(Debug, Clone)]
@@ -152,12 +153,18 @@ pub struct FlowVM<'a> {
     pub max_reentry_depth: usize,
     reentry_depth: usize,
     pub remaining_steps: u64,
+    pub max_alloc_bytes: u64,
+    pub alloc_bytes: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub deadline: Option<std::time::Instant>,
     pub wasm_fuel: u64,
     pub result_type_id: u16,
     pub mock_clock_ms: Option<i64>,
     pub extern_specs: HashMap<String, ExternAdapterSpec>,
     pub host_fns: HashMap<String, HostCallback>,
     pub record_fields: HashMap<String, HashMap<String, FlowType>>,
+    pub recorder: Option<TraceRecorder>,
+    pub replayer: Option<TraceReplayer>,
     workers: RefCell<WorkerPool>,
     #[cfg(feature = "sqlite")]
     pub sqlite_mem: Option<rusqlite::Connection>,
@@ -172,20 +179,91 @@ impl<'a> FlowVM<'a> {
             globals: Vec::new(),
             policy,
             max_call_depth: 1000,
-            max_reentry_depth: 32,
+            max_reentry_depth: 24,
             reentry_depth: 0,
             remaining_steps: u64::MAX,
+            max_alloc_bytes: u64::MAX,
+            alloc_bytes: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            deadline: None,
             wasm_fuel: 1_000_000,
             result_type_id: 0,
             mock_clock_ms: None,
             extern_specs: HashMap::new(),
             host_fns: HashMap::new(),
             record_fields: HashMap::new(),
+            recorder: None,
+            replayer: None,
             workers: RefCell::new(WorkerPool::default()),
             #[cfg(feature = "sqlite")]
             sqlite_mem: None,
             stdout,
         }
+    }
+
+    pub fn set_max_mem_mb(&mut self, mb: u64) {
+        self.max_alloc_bytes = mb.saturating_mul(1024 * 1024);
+    }
+
+    pub fn set_max_alloc_bytes(&mut self, bytes: u64) {
+        self.max_alloc_bytes = bytes;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_timeout_ms(&mut self, ms: u64) {
+        if ms > 0 {
+            self.deadline = Some(std::time::Instant::now() + std::time::Duration::from_millis(ms));
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_timeout_ms(&mut self, _ms: u64) {}
+
+    #[cold]
+    #[inline(never)]
+    fn charge_alloc_cold(&mut self, bytes: u64, span: &SourceSpan) -> Result<(), FlowError> {
+        let next = self.alloc_bytes.saturating_add(bytes);
+        if next > self.max_alloc_bytes {
+            return Err(FlowError::new(
+                "RuntimeError",
+                "R008",
+                format!(
+                    "Memory allocation budget exceeded ({} > {} bytes)",
+                    next, self.max_alloc_bytes
+                ),
+                Some(span.clone()),
+            )
+            .with_hint("Increase --max-mem-mb or reduce allocations in loops/recursion."));
+        }
+        self.alloc_bytes = next;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn charge_alloc(&mut self, bytes: u64, span: &SourceSpan) -> Result<(), FlowError> {
+        if self.max_alloc_bytes == u64::MAX {
+            return Ok(());
+        }
+        self.charge_alloc_cold(bytes, span)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cold]
+    #[inline(never)]
+    fn check_deadline_cold(&self, code: &CodeObject, ip: usize) -> Result<(), FlowError> {
+        if let Some(dl) = self.deadline {
+            if std::time::Instant::now() >= dl {
+                let span = code.spans[ip].clone();
+                return Err(FlowError::new(
+                    "RuntimeError",
+                    "R009",
+                    "Wall-clock execution timeout exceeded (--timeout-ms)",
+                    Some(span),
+                )
+                .with_hint("Increase --timeout-ms or optimize the script."));
+            }
+        }
+        Ok(())
     }
 
     pub fn get_global(&self, slot: usize) -> Option<&Value> {
@@ -233,6 +311,7 @@ impl<'a> FlowVM<'a> {
         self.stack.clear();
         self.frames.clear();
         self.reentry_depth = 0;
+        self.alloc_bytes = 0;
         self.globals = vec![Value::Unit; module.global_names.len()];
         for (name, slot) in &module.builtin_slots {
             self.globals[*slot] = Value::Builtin(name.clone());
@@ -258,29 +337,61 @@ impl<'a> FlowVM<'a> {
         self.dispatch(0)
     }
 
-    fn invoke_extern(&self, spec: &ExternAdapterSpec, args: &[Value], span: &SourceSpan) -> Result<Value, FlowError> {
-        if spec.binding.is_none() {
-            if let Some(cb) = self.host_fns.get(&spec.name) {
-                let target = spec.target_id();
+    #[inline(never)]
+    fn invoke_extern(&mut self, spec: &ExternAdapterSpec, args: &[Value], span: &SourceSpan) -> Result<Value, FlowError> {
+        let target = spec.target_id();
+        let args_repr = if self.replayer.is_some() || self.recorder.is_some() {
+            args.iter()
+                .map(|a| value_to_json_strict(a).unwrap_or_else(|_| "null".to_string()))
+                .collect::<Vec<_>>()
+                .join(",")
+                .into_bytes()
+        } else {
+            Vec::new()
+        };
+        if let Some(ref mut rep) = self.replayer {
+            let ev = rep.next_event("extern", &target, &args_repr, span)?;
+            return TraceReplayer::decode_value(&ev, &spec.ret_type, &self.record_fields, self.result_type_id, span);
+        }
+
+        let res = if spec.binding.is_none() {
+            if let Some(cb) = self.host_fns.get(&spec.name).cloned() {
                 if let Some(denied) = self.policy.check_ffi(&target) {
-                    return if spec.returns_result_str() {
+                    if spec.returns_result_str() {
                         Ok(self.make_err(denied))
                     } else {
                         Err(FlowError::new("RuntimeError", "R006", denied, Some(span.clone())))
-                    };
+                    }
+                } else {
+                    cb(spec, args, span)
                 }
-                return cb(spec, args, span);
+            } else {
+                call_extern(
+                    spec,
+                    args,
+                    &self.policy,
+                    &self.record_fields,
+                    &mut self.workers.borrow_mut(),
+                    self.result_type_id,
+                    span,
+                )
             }
+        } else {
+            call_extern(
+                spec,
+                args,
+                &self.policy,
+                &self.record_fields,
+                &mut self.workers.borrow_mut(),
+                self.result_type_id,
+                span,
+            )
+        };
+        if let (Ok(ref val), Some(ref mut rec)) = (&res, &mut self.recorder) {
+            let is_ok = !matches!(val, Value::Variant { tag: 1, .. });
+            rec.record_value("extern", &target, &args_repr, is_ok, val);
         }
-        call_extern(
-            spec,
-            args,
-            &self.policy,
-            &self.record_fields,
-            &mut self.workers.borrow_mut(),
-            self.result_type_id,
-            span,
-        )
+        res
     }
 
     #[inline]
@@ -441,6 +552,10 @@ impl<'a> FlowVM<'a> {
                 .with_hint("Increase --max-steps or check for an infinite loop."));
             }
             self.remaining_steps -= 1;
+            #[cfg(not(target_arch = "wasm32"))]
+            if (self.remaining_steps & 0xff) == 0 && self.deadline.is_some() {
+                self.check_deadline_cold(&code, ip)?;
+            }
 
             let op = code.ops[ip]; // Copy — zero allocation!
             ip += 1;
@@ -491,7 +606,14 @@ impl<'a> FlowVM<'a> {
                             }
                         },
                         (Value::Float(x), Value::Float(y)) => Value::Float(x + y),
-                        (Value::Str(x), Value::Str(y)) => Value::Str(format!("{}{}", x, y)),
+                        (Value::Str(x), Value::Str(y)) => {
+                            let new_len = x.len().saturating_add(y.len()) as u64;
+                            if self.max_alloc_bytes != u64::MAX {
+                                let sp = code.spans[ip - 1].clone();
+                                self.charge_alloc(new_len, &sp)?;
+                            }
+                            Value::Str(format!("{}{}", x, y))
+                        }
                         _ => unreachable!(),
                     };
                     self.stack.push(res);
@@ -756,6 +878,10 @@ impl<'a> FlowVM<'a> {
                 OpCode::BuildList(n) => {
                     let start = self.stack.len() - n as usize;
                     let elems = self.stack.split_off(start);
+                    if self.max_alloc_bytes != u64::MAX {
+                        let sp = code.spans[ip - 1].clone();
+                        self.charge_alloc((elems.len() as u64).saturating_mul(48), &sp)?;
+                    }
                     self.stack.push(Value::List(elems));
                 }
                 OpCode::IndexList => {

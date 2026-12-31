@@ -22,6 +22,7 @@ use flow::parser::Parser;
 use flow::pkg::add_package;
 use flow::stdlib::parse_json;
 use flow::stdlib_ext;
+use flow::trace::{TraceRecorder, TraceReplayer};
 use flow::types::FlowType;
 use flow::vm::{FlowVM, Value};
 
@@ -35,6 +36,10 @@ struct CliArgs {
     allow_all: bool,
     no_fs: bool,
     max_steps: Option<u64>,
+    max_mem_mb: Option<u64>,
+    timeout_ms: Option<u64>,
+    record_trace: Option<String>,
+    replay_trace: Option<String>,
     allow_read: Vec<String>,
     allow_write: Vec<String>,
     allow_net: Vec<String>,
@@ -127,6 +132,10 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut allow_all = false;
     let mut no_fs = false;
     let mut max_steps: Option<u64> = None;
+    let mut max_mem_mb: Option<u64> = None;
+    let mut timeout_ms: Option<u64> = None;
+    let mut record_trace: Option<String> = None;
+    let mut replay_trace: Option<String> = None;
     let mut allow_read = Vec::new();
     let mut allow_write = Vec::new();
     let mut allow_net = Vec::new();
@@ -153,6 +162,14 @@ fn parse_args() -> Result<CliArgs, String> {
             no_fs = true;
         } else if let Some(v) = arg.strip_prefix("--max-steps=") {
             max_steps = Some(v.parse::<u64>().map_err(|_| format!("Invalid --max-steps value: {}", v))?);
+        } else if let Some(v) = arg.strip_prefix("--max-mem-mb=") {
+            max_mem_mb = Some(v.parse::<u64>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --max-mem-mb value: {}", v))?);
+        } else if let Some(v) = arg.strip_prefix("--timeout-ms=") {
+            timeout_ms = Some(v.parse::<u64>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --timeout-ms value: {}", v))?);
+        } else if let Some(v) = arg.strip_prefix("--record=") {
+            record_trace = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--replay=") {
+            replay_trace = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--allow-read=") {
             allow_read.push(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--allow-write=") {
@@ -188,6 +205,9 @@ fn parse_args() -> Result<CliArgs, String> {
         }
     }
 
+    if record_trace.is_some() && replay_trace.is_some() {
+        return Err("Cannot pass both --record and --replay simultaneously".to_string());
+    }
     if !matches!(command.as_str(), "init" | "repl" | "lsp") && file.is_none() {
         return Err(format!("Command '{}' requires a file path", command));
     }
@@ -202,6 +222,10 @@ fn parse_args() -> Result<CliArgs, String> {
         allow_all,
         no_fs,
         max_steps,
+        max_mem_mb,
+        timeout_ms,
+        record_trace,
+        replay_trace,
         allow_read,
         allow_write,
         allow_net,
@@ -967,7 +991,29 @@ fn main() -> ExitCode {
                 if let Some(steps) = max_steps {
                     vm.set_max_steps(steps);
                 }
-                let _ = vm.run(&module)?;
+                if let Some(mb) = args.max_mem_mb.or_else(|| cfg.as_ref().and_then(|c| c.max_mem_mb)) {
+                    vm.set_max_mem_mb(mb);
+                }
+                if let Some(ms) = args.timeout_ms.or_else(|| cfg.as_ref().and_then(|c| c.timeout_ms)) {
+                    vm.set_timeout_ms(ms);
+                }
+                if args.record_trace.is_some() {
+                    vm.recorder = Some(TraceRecorder::new());
+                }
+                if let Some(ref rep_path) = args.replay_trace {
+                    let rep = TraceReplayer::from_file(rep_path).map_err(|e| {
+                        FlowError::new("ReplayError", "R010", e, None)
+                    })?;
+                    vm.replayer = Some(rep);
+                }
+                let run_res = vm.run(&module);
+                // Always flush recorded trace even if execution returned a runtime error (crucial for debugging failing runs!).
+                if let (Some(ref rec_path), Some(ref rec)) = (&args.record_trace, &vm.recorder) {
+                    if let Err(e) = rec.write_to_file(rec_path) {
+                        return Err(FlowError::new("RuntimeError", "R006", e, None));
+                    }
+                }
+                let _ = run_res?;
 
                 if let Some(ref target_fn) = args.fn_name {
                     let (param_types, _) = checker.fn_sigs.get(target_fn).ok_or_else(|| {

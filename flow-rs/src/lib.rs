@@ -20,5 +20,6 @@ pub mod stdlib;
 pub mod stdlib_ext;
 pub mod stdlib_pure;
 pub mod token;
+pub mod trace;
 pub mod types;
 pub mod vm;

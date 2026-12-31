@@ -362,7 +362,11 @@ fn inspect<'py>(py: Python<'py>, code: &str) -> PyResult<Bound<'py, PyDict>> {
     allow_wasm = None,
     allow_all = false,
     max_steps = 500_000,
-    mock_clock_ms = None
+    max_mem_mb = None,
+    timeout_ms = None,
+    mock_clock_ms = None,
+    record_trace = None,
+    replay_trace = None
 ))]
 #[allow(clippy::too_many_arguments)]
 fn run<'py>(
@@ -378,7 +382,11 @@ fn run<'py>(
     allow_wasm: Option<Vec<String>>,
     allow_all: bool,
     max_steps: Option<u64>,
+    max_mem_mb: Option<u64>,
+    timeout_ms: Option<u64>,
     mock_clock_ms: Option<i64>,
+    record_trace: Option<String>,
+    replay_trace: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let res = PyDict::new(py);
     let prog = match load_program(code, "<python>") {
@@ -445,6 +453,29 @@ fn run<'py>(
     if let Some(steps) = max_steps {
         vm.set_max_steps(steps);
     }
+    if let Some(mb) = max_mem_mb {
+        if mb > 0 {
+            vm.set_max_mem_mb(mb);
+        }
+    }
+    if let Some(ms) = timeout_ms {
+        if ms > 0 {
+            vm.set_timeout_ms(ms);
+        }
+    }
+    if record_trace.is_some() {
+        vm.recorder = Some(flow::trace::TraceRecorder::new());
+    }
+    if let Some(ref rep_path) = replay_trace {
+        match flow::trace::TraceReplayer::from_file(rep_path) {
+            Ok(rep) => vm.replayer = Some(rep),
+            Err(msg) => {
+                res.set_item("ok", false)?;
+                res.set_item("error", error_to_py_dict(py, &FlowError::new("ReplayError", "R010", msg, None))?)?;
+                return Ok(res);
+            }
+        }
+    }
     for (name, spec) in &checker.extern_specs {
         vm.extern_specs.insert(
             name.clone(),
@@ -501,6 +532,9 @@ fn run<'py>(
     }
 
     let vm_res = vm.run(&module);
+    if let (Some(ref rec_path), Some(ref rec)) = (&record_trace, &vm.recorder) {
+        let _ = rec.write_to_file(rec_path);
+    }
     let stdout_str = String::from_utf8_lossy(&stdout_buf).into_owned();
     match vm_res {
         Ok(val) => {

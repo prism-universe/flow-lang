@@ -299,6 +299,7 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
                     ));
                 }
                 let count_u64 = count as u64;
+                vm.charge_alloc(count_u64.saturating_mul(48), span)?;
                 if vm.remaining_steps != u64::MAX {
                     if count_u64 > vm.remaining_steps {
                         return Err(FlowError::new(
@@ -316,6 +317,7 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         },
         "push" => match &args[0] {
             Value::List(xs) => {
+                vm.charge_alloc((xs.len() as u64 + 1).saturating_mul(48), span)?;
                 let mut out = xs.clone();
                 out.push(args[1].clone());
                 Ok(Value::List(out))
@@ -324,6 +326,7 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         },
         "concat" => match (&args[0], &args[1]) {
             (Value::List(a), Value::List(b)) => {
+                vm.charge_alloc((a.len() as u64 + b.len() as u64).saturating_mul(48), span)?;
                 let mut out = a.clone();
                 out.extend(b.iter().cloned());
                 Ok(Value::List(out))
@@ -389,13 +392,28 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "read_file" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
-            if let Some(msg) = vm.policy.check_read(p) {
-                return Ok(vm.make_err(msg));
+            if let Some(ref mut rep) = vm.replayer {
+                let ev = rep.next_event("fs.read", p, p.as_bytes(), span)?;
+                return crate::trace::TraceReplayer::decode_value(
+                    &ev,
+                    &FlowType::result(FlowType::Str, FlowType::Str),
+                    &vm.record_fields,
+                    vm.result_type_id,
+                    span,
+                );
             }
-            match fs::read_to_string(p) {
-                Ok(s) => Ok(vm.make_ok(Value::Str(s))),
-                Err(e) => Ok(vm.make_err(e.to_string())),
+            let (is_ok, val) = if let Some(msg) = vm.policy.check_read(p) {
+                (false, vm.make_err(msg))
+            } else {
+                match fs::read_to_string(p) {
+                    Ok(s) => (true, vm.make_ok(Value::Str(s))),
+                    Err(e) => (false, vm.make_err(e.to_string())),
+                }
+            };
+            if let Some(ref mut rec) = vm.recorder {
+                rec.record_value("fs.read", p, p.as_bytes(), is_ok, &val);
             }
+            Ok(val)
         }
         "write_file" => {
             let (Value::Str(p), Value::Str(content)) = (&args[0], &args[1]) else { unreachable!() };
@@ -415,31 +433,61 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "exists" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
-            if let Some(msg) = vm.policy.check_read(p) {
-                return Ok(vm.make_err(msg));
+            if let Some(ref mut rep) = vm.replayer {
+                let ev = rep.next_event("fs.exists", p, p.as_bytes(), span)?;
+                return crate::trace::TraceReplayer::decode_value(
+                    &ev,
+                    &FlowType::result(FlowType::Bool, FlowType::Str),
+                    &vm.record_fields,
+                    vm.result_type_id,
+                    span,
+                );
             }
-            Ok(vm.make_ok(Value::Bool(Path::new(p).exists())))
+            let (is_ok, val) = if let Some(msg) = vm.policy.check_read(p) {
+                (false, vm.make_err(msg))
+            } else {
+                (true, vm.make_ok(Value::Bool(Path::new(p).exists())))
+            };
+            if let Some(ref mut rec) = vm.recorder {
+                rec.record_value("fs.exists", p, p.as_bytes(), is_ok, &val);
+            }
+            Ok(val)
         }
         "list_dir" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
-            if let Some(msg) = vm.policy.check_read(p) {
-                return Ok(vm.make_err(msg));
+            if let Some(ref mut rep) = vm.replayer {
+                let ev = rep.next_event("fs.list_dir", p, p.as_bytes(), span)?;
+                return crate::trace::TraceReplayer::decode_value(
+                    &ev,
+                    &FlowType::result(FlowType::List(Box::new(FlowType::Str)), FlowType::Str),
+                    &vm.record_fields,
+                    vm.result_type_id,
+                    span,
+                );
             }
-            match fs::read_dir(p) {
-                Ok(entries) => {
-                    let mut names = Vec::new();
-                    for ent in entries {
-                        if let Ok(e) = ent {
-                            if let Some(n) = e.file_name().to_str() {
-                                names.push(n.to_string());
+            let (is_ok, val) = if let Some(msg) = vm.policy.check_read(p) {
+                (false, vm.make_err(msg))
+            } else {
+                match fs::read_dir(p) {
+                    Ok(entries) => {
+                        let mut names = Vec::new();
+                        for ent in entries {
+                            if let Ok(e) = ent {
+                                if let Some(n) = e.file_name().to_str() {
+                                    names.push(n.to_string());
+                                }
                             }
                         }
+                        names.sort();
+                        (true, vm.make_ok(Value::List(names.into_iter().map(Value::Str).collect())))
                     }
-                    names.sort();
-                    Ok(vm.make_ok(Value::List(names.into_iter().map(Value::Str).collect())))
+                    Err(e) => (false, vm.make_err(e.to_string())),
                 }
-                Err(e) => Ok(vm.make_err(e.to_string())),
+            };
+            if let Some(ref mut rec) = vm.recorder {
+                rec.record_value("fs.list_dir", p, p.as_bytes(), is_ok, &val);
             }
+            Ok(val)
         }
         "mkdir_all" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
@@ -728,7 +776,23 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             }
             Ok(vm.make_err("No matching element found"))
         }
-        "unix_time_ms" => Ok(Value::Int(vm.now_ms())),
+        "unix_time_ms" => {
+            if let Some(ref mut rep) = vm.replayer {
+                let ev = rep.next_event("clock", "unix_time_ms", b"", span)?;
+                return crate::trace::TraceReplayer::decode_value(
+                    &ev,
+                    &FlowType::Int,
+                    &vm.record_fields,
+                    vm.result_type_id,
+                    span,
+                );
+            }
+            let now = vm.now_ms();
+            if let Some(ref mut rec) = vm.recorder {
+                rec.record_value("clock", "unix_time_ms", b"", true, &Value::Int(now));
+            }
+            Ok(Value::Int(now))
+        }
         "format_iso8601" => {
             let Value::Int(ms) = &args[0] else { unreachable!() };
             Ok(Value::Str(crate::stdlib_pure::format_iso8601(*ms)))
@@ -792,10 +856,12 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "bytes_from_str" => {
             let Value::Str(s) = &args[0] else { unreachable!() };
+            vm.charge_alloc((s.len() as u64).saturating_mul(48), span)?;
             Ok(crate::stdlib_pure::bytes_from_str(s))
         }
         "bytes_to_str" => {
             let Value::List(bs) = &args[0] else { unreachable!() };
+            vm.charge_alloc(bs.len() as u64, span)?;
             Ok(crate::stdlib_pure::bytes_to_str(vm, bs))
         }
         "bytes_len" => {
@@ -804,10 +870,15 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "bytes_slice" => {
             let (Value::List(bs), Value::Int(start), Value::Int(end)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
-            Ok(crate::stdlib_pure::bytes_slice(bs, *start, *end))
+            let out = crate::stdlib_pure::bytes_slice(bs, *start, *end);
+            if let Value::List(ref xs) = out {
+                vm.charge_alloc((xs.len() as u64).saturating_mul(48), span)?;
+            }
+            Ok(out)
         }
         "bytes_concat" => {
             let (Value::List(a), Value::List(b)) = (&args[0], &args[1]) else { unreachable!() };
+            vm.charge_alloc((a.len() as u64 + b.len() as u64).saturating_mul(48), span)?;
             let mut out = a.clone();
             out.extend(b.iter().cloned());
             Ok(Value::List(out))
@@ -859,14 +930,46 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             crate::stdlib_pure::emit_log(vm, "ERROR", msg, fields);
             Ok(Value::Unit)
         }
-        "uuid_v4" => match crate::stdlib_pure::uuid_v4() {
-            Ok(id) => Ok(vm.make_ok(Value::Str(id))),
-            Err(e) => Ok(vm.make_err(e)),
-        },
-        "uuid_v7" => match crate::stdlib_pure::uuid_v7(vm.now_ms()) {
-            Ok(id) => Ok(vm.make_ok(Value::Str(id))),
-            Err(e) => Ok(vm.make_err(e)),
-        },
+        "uuid_v4" => {
+            if let Some(ref mut rep) = vm.replayer {
+                let ev = rep.next_event("uuid", "uuid_v4", b"", span)?;
+                return crate::trace::TraceReplayer::decode_value(
+                    &ev,
+                    &FlowType::result(FlowType::Str, FlowType::Str),
+                    &vm.record_fields,
+                    vm.result_type_id,
+                    span,
+                );
+            }
+            let (is_ok, val) = match crate::stdlib_pure::uuid_v4() {
+                Ok(id) => (true, vm.make_ok(Value::Str(id))),
+                Err(e) => (false, vm.make_err(e)),
+            };
+            if let Some(ref mut rec) = vm.recorder {
+                rec.record_value("uuid", "uuid_v4", b"", is_ok, &val);
+            }
+            Ok(val)
+        }
+        "uuid_v7" => {
+            if let Some(ref mut rep) = vm.replayer {
+                let ev = rep.next_event("uuid", "uuid_v7", b"", span)?;
+                return crate::trace::TraceReplayer::decode_value(
+                    &ev,
+                    &FlowType::result(FlowType::Str, FlowType::Str),
+                    &vm.record_fields,
+                    vm.result_type_id,
+                    span,
+                );
+            }
+            let (is_ok, val) = match crate::stdlib_pure::uuid_v7(vm.now_ms()) {
+                Ok(id) => (true, vm.make_ok(Value::Str(id))),
+                Err(e) => (false, vm.make_err(e)),
+            };
+            if let Some(ref mut rec) = vm.recorder {
+                rec.record_value("uuid", "uuid_v7", b"", is_ok, &val);
+            }
+            Ok(val)
+        }
         "sha512" => {
             let Value::Str(s) = &args[0] else { unreachable!() };
             Ok(Value::Str(crate::stdlib_pure::sha512_hex(s.as_bytes())))
@@ -938,13 +1041,28 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "env_get" => {
             let Value::Str(k) = &args[0] else { unreachable!() };
-            if let Some(msg) = vm.policy.check_env(k) {
-                return Ok(vm.make_err(msg));
+            if let Some(ref mut rep) = vm.replayer {
+                let ev = rep.next_event("env.read", k, k.as_bytes(), span)?;
+                return crate::trace::TraceReplayer::decode_value(
+                    &ev,
+                    &FlowType::result(FlowType::Str, FlowType::Str),
+                    &vm.record_fields,
+                    vm.result_type_id,
+                    span,
+                );
             }
-            match std::env::var(k) {
-                Ok(v) => Ok(vm.make_ok(Value::Str(v))),
-                Err(_) => Ok(vm.make_err(format!("Environment variable not set: {:?}", k))),
+            let (is_ok, val) = if let Some(msg) = vm.policy.check_env(k) {
+                (false, vm.make_err(msg))
+            } else {
+                match std::env::var(k) {
+                    Ok(v) => (true, vm.make_ok(Value::Str(v))),
+                    Err(_) => (false, vm.make_err(format!("Environment variable not set: {:?}", k))),
+                }
+            };
+            if let Some(ref mut rec) = vm.recorder {
+                rec.record_value("env.read", k, k.as_bytes(), is_ok, &val);
             }
+            Ok(val)
         }
         "http_get" => {
             let Value::Str(url) = &args[0] else { unreachable!() };
@@ -1051,7 +1169,11 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
                 Err(e) => Ok(vm.make_err(e)),
             }
         }
-        "json_stringify" => Ok(Value::Str(crate::interop::value_to_json(&args[0]))),
+        "json_stringify" => {
+            let s = crate::interop::value_to_json(&args[0]);
+            vm.charge_alloc(s.len() as u64, span)?;
+            Ok(Value::Str(s))
+        }
         "json_get_list_str" => {
             let (Value::Str(s), Value::Str(k)) = (&args[0], &args[1]) else { unreachable!() };
             match get_json_key(s, k) {
