@@ -1,5 +1,5 @@
 PackageIdentifier: prism-universe.flow-lang
-PackageVersion: 1.1.0
+PackageVersion: 1.1.1
 PackageLocale: en-US
 Publisher: Mayukh Mukherjee
 PublisherUrl: https://github.com/prism-universe
@@ -15,7 +15,7 @@ Installers:
     NestedInstallerFiles:
       - RelativeFilePath: flow.exe
         PortableCommandAlias: flow
-    InstallerUrl: https://github.com/prism-universe/flow-lang/releases/download/v1.1.0/flow-v1.1.0-x86_64-pc-windows-msvc.zip
-    InstallerSha256: 1A53C7F1959C85142F970059856EC19022A9236D8C917B2CE08185D7ED20C468
+    InstallerUrl: https://github.com/prism-universe/flow-lang/releases/download/v1.1.1/flow-v1.1.1-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 18888C4CB81DCAE891C06608535570B7200AFBCF6BF54E87F35FD08FD24B2C87
 ManifestType: singleton
 ManifestVersion: 1.6.0

@@ -1,12 +1,12 @@
 {
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Flow — statically typed, contract-verified, capability-sandboxed language and bytecode VM",
   "homepage": "https://github.com/prism-universe/flow-lang",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/prism-universe/flow-lang/releases/download/v1.1.0/flow-v1.1.0-x86_64-pc-windows-msvc.zip",
-      "hash": "1a53c7f1959c85142f970059856ec19022a9236d8c917b2ce08185d7ed20c468"
+      "url": "https://github.com/prism-universe/flow-lang/releases/download/v1.1.1/flow-v1.1.1-x86_64-pc-windows-msvc.zip",
+      "hash": "18888c4cb81dcae891c06608535570b7200afbcf6bf54e87f35fd08fd24b2c87"
     }
   },
   "bin": "flow.exe",
