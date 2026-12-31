@@ -979,6 +979,37 @@
       color: var(--muted);
     }
 
+    .anchor-btn {
+      opacity: 0;
+      border: 0;
+      background: transparent;
+      color: var(--dim);
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 0 4px;
+      border-radius: 3px;
+      cursor: pointer;
+      transition: opacity 0.12s, color 0.12s;
+    }
+    .ex-head:hover .anchor-btn,
+    .ref-section-head:hover .anchor-btn,
+    tr:hover .anchor-btn,
+    .anchor-btn:focus-visible { opacity: 1; }
+    .anchor-btn:hover { color: var(--accent); }
+    .cli-hint {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      padding: 6px 10px;
+      border-radius: 5px;
+      background: var(--panel-2);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .cli-hint code { background: transparent; padding: 0; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cli-hint button { margin-left: auto; }
     @media (max-width: 860px) {
       .menu-btn { display: inline-flex; }
       .brand .ver { display: none; }
@@ -1802,6 +1833,7 @@
             ${modeBadge(ex.run_mode)}
             <span class="pill">${escapeHtml(ex.difficulty)}</span>
             <span class="pill">${escapeHtml(ex.category)}</span>
+            <button type="button" class="anchor-btn" data-anchor="ex=${escapeHtml(ex.id)}" title="Copy link to this example">#</button>
           </div>
           <div class="ex-summary">${escapeHtml(ex.summary)}</div>
         `;
@@ -1812,6 +1844,25 @@
             ? { output: ex.expected_output }
             : null;
         card.appendChild(makeCodeBlock(ex.code, `${ex.id}.fl` + (ex.expected_error ? ` · expects ${ex.expected_error}` : ""), canRun, ex.run_mode, expected));
+        if (ex.run_mode === "native_feature") {
+          const cmd = ex.id.includes("sqlite")
+            ? `flow run ${ex.id}.fl --allow-db=:memory:`
+            : ex.id.includes("extern")
+              ? `flow run ${ex.id}.fl --allow-ffi="cmd:python worker.py"`
+              : `flow run ${ex.id}.fl`;
+          const cliDiv = document.createElement("div");
+          cliDiv.className = "cli-hint";
+          cliDiv.innerHTML = `<span>CLI:</span><code>${escapeHtml(cmd)}</code><button type="button" class="btn sm" data-cpcmd="${escapeHtml(cmd)}">${ICONS.copy} Copy</button>`;
+          cliDiv.querySelector("[data-cpcmd]").onclick = async (e) => {
+            try {
+              await navigator.clipboard.writeText(cmd);
+              const b = e.currentTarget;
+              b.innerHTML = `${ICONS.check} Copied`;
+              setTimeout(() => { b.innerHTML = `${ICONS.copy} Copy`; }, 1100);
+            } catch (_) {}
+          };
+          card.appendChild(cliDiv);
+        }
         const expectedText = ex.expected_error
           ? `Diagnostic: ${ex.expected_error}`
           : ex.expected_output
@@ -1895,7 +1946,7 @@
         if (!modHit) continue;
         modCount++;
         const wsCls = m.wasm_status === "ok" ? "ok" : m.wasm_status === "denied" ? "warn" : "";
-        html += `<div class="ref-section-head" id="ref-mod-${escapeHtml(m.id)}"><h3>${escapeHtml(m.id)}</h3><span class="pill ${wsCls}">${escapeHtml(m.wasm_status)}</span>${m.capabilities.length ? `<span class="pill warn">${escapeHtml(m.capabilities.join(", "))}</span>` : ""}</div>`;
+        html += `<div class="ref-section-head" id="ref-mod-${escapeHtml(m.id)}"><h3>${escapeHtml(m.id)}</h3><span class="pill ${wsCls}">${escapeHtml(m.wasm_status)}</span>${m.capabilities.length ? `<span class="pill warn">${escapeHtml(m.capabilities.join(", "))}</span>` : ""}<button type="button" class="anchor-btn" data-anchor="ref=${escapeHtml(m.id)}" title="Copy link to ${escapeHtml(m.id)}">#</button></div>`;
         if (doc.summary) html += `<p style="color:var(--muted);font-size:13px;margin:0 0 8px">${inlineMd(doc.summary)}</p>`;
         html += `<table class="ref-tbl"><thead><tr><th>Builtin</th><th>Signature</th><th>Cap</th></tr></thead><tbody>`;
         for (const b of bis) {
@@ -1912,7 +1963,7 @@
       } else if (errs.length) {
         html += `<h2>Error Codes (${errs.length})</h2><table class="ref-tbl"><thead><tr><th>Code</th><th>Summary &amp; Fix</th></tr></thead><tbody>`;
         for (const e of errs) {
-          html += `<tr id="ref-err-${escapeHtml(e.code)}"><td><span class="pill err">${escapeHtml(e.code)}</span></td><td><strong>${escapeHtml(e.title)}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px">${inlineMd(e.cause)} Fix: ${inlineMd(e.fix)}</div></td></tr>`;
+          html += `<tr id="ref-err-${escapeHtml(e.code)}"><td><span class="pill err">${escapeHtml(e.code)}</span> <button type="button" class="anchor-btn" data-anchor="err=${escapeHtml(e.code)}" title="Copy link to ${escapeHtml(e.code)}">#</button></td><td><strong>${escapeHtml(e.title)}</strong><div style="color:var(--muted);font-size:12px;margin-top:2px">${inlineMd(e.cause)} Fix: ${inlineMd(e.fix)}</div></td></tr>`;
         }
         html += `</tbody></table>`;
       }
@@ -2020,6 +2071,19 @@
       sideQuery = e.target.value;
       renderSidebar();
     };
+
+    document.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-anchor]");
+      if (!btn) return;
+      const hash = "#" + btn.dataset.anchor;
+      const url = location.origin + location.pathname + hash;
+      history.replaceState(null, "", hash);
+      try {
+        await navigator.clipboard.writeText(url);
+        btn.textContent = "✓";
+        setTimeout(() => { btn.textContent = "#"; }, 1000);
+      } catch (_) {}
+    });
 
     // Keyboard navigation: "/" focuses search, Esc clears then blurs (two-step), ←/→ steps chapters
     document.addEventListener("keydown", (e) => {

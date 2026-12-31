@@ -14,6 +14,7 @@ use flow::compiler::BytecodeCompiler;
 use flow::config::{init_project, load_flow_toml};
 use flow::effects::infer_effects;
 use flow::error::{json_escape, FlowError, SourceSpan};
+use flow::flb::{read_flb, write_flb};
 use flow::fmt::format_program;
 use flow::interop::{json_to_value, value_to_json_strict, ExternAdapterSpec};
 use flow::lexer::Lexer;
@@ -51,6 +52,7 @@ struct CliArgs {
     fn_name: Option<String>,
     fn_arg_json: Option<String>,
     bind_format: Option<String>,
+    out_path: Option<String>,
 }
 
 fn format_version() -> String {
@@ -118,11 +120,11 @@ fn parse_args() -> Result<CliArgs, String> {
     }
     if matches!(raw[0].as_str(), "--help" | "-h" | "help") {
         println!("flow {} — statically typed, contract-verified, sandboxed ADT language", env!("CARGO_PKG_VERSION"));
-        println!("Usage: flow <run|check|verify|fix|inspect|dis|fmt|bind|init|test|repl|lsp|add|update|--update|--version> [file.fl] [flags]");
+        println!("Usage: flow <run|build|check|verify|fix|inspect|dis|fmt|bind|init|test|repl|lsp|add|update|--update|--version> [file.fl|file.flb] [flags]");
         std::process::exit(0);
     }
     let command = raw[0].clone();
-    if !matches!(command.as_str(), "run" | "check" | "verify" | "fix" | "inspect" | "dis" | "fmt" | "bind" | "init" | "test" | "repl" | "lsp" | "add") {
+    if !matches!(command.as_str(), "run" | "build" | "check" | "verify" | "fix" | "inspect" | "dis" | "fmt" | "bind" | "init" | "test" | "repl" | "lsp" | "add") {
         return Err(format!("Unknown command: {}", command));
     }
     let mut file = None;
@@ -147,6 +149,7 @@ fn parse_args() -> Result<CliArgs, String> {
     let mut fn_name: Option<String> = None;
     let mut fn_arg_json: Option<String> = None;
     let mut bind_format: Option<String> = None;
+    let mut out_path: Option<String> = None;
 
     for arg in &raw[1..] {
         if arg == "--json" {
@@ -195,6 +198,8 @@ fn parse_args() -> Result<CliArgs, String> {
             bind_format = Some("dts".to_string());
         } else if arg == "--json-schema" {
             bind_format = Some("json-schema".to_string());
+        } else if let Some(v) = arg.strip_prefix("--out=") {
+            out_path = Some(v.to_string());
         } else if arg == "--stdio" && command == "lsp" {
             // Accepted for compatibility with LSP clients (e.g. vscode-languageclient).
         } else if arg.starts_with("--") {
@@ -237,6 +242,7 @@ fn parse_args() -> Result<CliArgs, String> {
         fn_name,
         fn_arg_json,
         bind_format,
+        out_path,
     })
 }
 
@@ -802,6 +808,63 @@ fn main() -> ExitCode {
     }
 
     let file_path = args.file.clone().unwrap();
+
+    // Direct Proof-Carrying Bytecode (.flb) path: zero parser/checker overhead!
+    if file_path.ends_with(".flb") && matches!(args.command.as_str(), "run" | "verify") {
+        let bundle = match read_flb(&file_path) {
+            Ok(b) => b,
+            Err(msg) => {
+                let err = FlowError::new("BytecodeError", "R006", msg, None);
+                print_err(&err, None, args.json);
+                return ExitCode::from(1);
+            }
+        };
+        if args.command == "verify" {
+            println!("{}", bundle.receipt_json);
+            return ExitCode::SUCCESS;
+        }
+        let cfg = load_flow_toml(&file_path);
+        let (policy, max_steps) = build_policy_and_steps(&args, &file_path);
+        let mut out = io::stdout();
+        let mut vm = FlowVM::new(policy, &mut out);
+        vm.result_type_id = bundle.result_type_id;
+        if let Some(steps) = max_steps {
+            vm.set_max_steps(steps);
+        }
+        if let Some(mb) = args.max_mem_mb.or_else(|| cfg.as_ref().and_then(|c| c.max_mem_mb)) {
+            vm.set_max_mem_mb(mb);
+        }
+        if let Some(ms) = args.timeout_ms.or_else(|| cfg.as_ref().and_then(|c| c.timeout_ms)) {
+            vm.set_timeout_ms(ms);
+        }
+        if args.record_trace.is_some() {
+            vm.recorder = Some(TraceRecorder::new());
+        }
+        if let Some(ref rep_path) = args.replay_trace {
+            match TraceReplayer::from_file(rep_path) {
+                Ok(rep) => vm.replayer = Some(rep),
+                Err(e) => {
+                    print_err(&FlowError::new("ReplayError", "R010", e, None), None, args.json);
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        let run_res = vm.run(&bundle.module);
+        if let (Some(ref rec_path), Some(ref rec)) = (&args.record_trace, &vm.recorder) {
+            if let Err(e) = rec.write_to_file(rec_path) {
+                print_err(&FlowError::new("RuntimeError", "R006", e, None), None, args.json);
+                return ExitCode::from(1);
+            }
+        }
+        return match run_res {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(err) => {
+                print_err(&err, None, args.json);
+                ExitCode::from(1)
+            }
+        };
+    }
+
     let source = match fs::read_to_string(&file_path) {
         Ok(s) => s,
         Err(_) => {
@@ -931,6 +994,26 @@ fn main() -> ExitCode {
             }
             "inspect" => {
                 println!("{}", build_inspect_json(&program, &checker));
+            }
+            "build" => {
+                let receipt = compute_trust_receipt(&file_path, &source, &program, &checker, &args);
+                let receipt_json = build_verify_json(&receipt, &program, &checker);
+                let result_tid = compute_result_tid(&checker);
+                let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
+                    .with_proofs(&checker.contract_proofs)
+                    .compile(&program);
+                let out_file = args.out_path.clone().unwrap_or_else(|| {
+                    let p = std::path::Path::new(&file_path);
+                    p.with_extension("flb").to_string_lossy().to_string()
+                });
+                write_flb(&out_file, &module, &receipt_json, result_tid).map_err(|e| {
+                    FlowError::new("BytecodeError", "R006", e, None)
+                })?;
+                if args.json {
+                    println!("{{\"ok\":true,\"output\":{},\"receipt\":{}}}", json_escape(&out_file), receipt_json);
+                } else {
+                    println!("Built {} ({} proven, {} runtime)", out_file, receipt.proven_count, receipt.runtime_count);
+                }
             }
             "bind" => {
                 let fmt = args.bind_format.as_deref().unwrap_or("json-schema");

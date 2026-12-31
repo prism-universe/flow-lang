@@ -11,6 +11,7 @@ use crate::error::SourceSpan;
 use crate::stdlib::ALL_BUILTIN_NAMES;
 use crate::types::FlowType;
 
+#[derive(Debug, Clone)]
 pub struct CompiledModule {
     pub main_code: Rc<CodeObject>,
     pub global_names: Vec<String>,

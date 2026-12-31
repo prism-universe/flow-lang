@@ -10,6 +10,7 @@ pub mod config;
 pub mod contracts;
 pub mod effects;
 pub mod error;
+pub mod flb;
 pub mod fmt;
 pub mod interop;
 pub mod lexer;

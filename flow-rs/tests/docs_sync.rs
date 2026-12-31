@@ -397,4 +397,19 @@ fn test_handbook_chapters_and_examples_execute_cleanly() {
             other => panic!("invalid run_mode '{}' in example '{}'", other, id),
         }
     }
+
+    // 3. Verify static fallback counts in playground/handbook.html match actual JSON lengths.
+    let hb_html = fs::read_to_string(root.join("playground").join("handbook.html")).unwrap();
+    let expected_ch_span = format!("id=\"cntCh\">{}</span>", chapters.len());
+    let expected_ex_span = format!("id=\"cntEx\">{}</span>", examples.len());
+    assert!(
+        hb_html.contains(&expected_ch_span),
+        "handbook.html static cntCh fallback drifted (expected '{}')",
+        expected_ch_span
+    );
+    assert!(
+        hb_html.contains(&expected_ex_span),
+        "handbook.html static cntEx fallback drifted (expected '{}')",
+        expected_ex_span
+    );
 }
