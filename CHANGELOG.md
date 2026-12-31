@@ -4,6 +4,27 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 
 ## [Unreleased]
 
+## [1.2.0] — 2027-01-01
+### Added
+- **Hardened polyglot interop (`interop.rs`):** Quote-aware `split_cmd_argv`, `env_clear()` subprocess isolation (forwarding minimal OS essentials plus explicit `--allow-env` keys), threaded stdin writer (fixes `> 64 KB` pipe deadlocks), strict JSON boundary (`NaN`/`Infinity` and closures rejected), recursive JSON validation for `List<T>`, `Map<String, V>`, `Record` (canonical order, missing/extra fields rejected), and `Result<T, String>`, explicit `cmd-raw:` scheme, persistent NDJSON `cmd-worker:` pool with automatic crash/timeout respawn, and `flow.toml` `[extern.<name>]` + `cmd_timeout_ms`.
+- **Zero-rewrite entrypoints:** `flow run <file.fl> --fn=<name> --arg=<json> [--json]` (handles single-`List<T>` ambiguity cleanly) and `flow bind <file.fl> --pyi|--dts|--json-schema` (`flow-rs/src/bind.rs`).
+- **Resource envelope (`R008`, `R009`):** Cumulative allocation cap `--max-mem-mb=<N>` (`max_mem_mb` in `flow.toml` / `flow-py`) and periodic wall-clock deadline `--timeout-ms=<N>` (`timeout_ms`, guarded for `wasm32`).
+- **Deterministic record & offline replay (`--record` / `--replay`, `R010`):** Zero-dep `trace.rs` captures `clock`, `uuid`, `fs.read`, `fs.exists`, `fs.list_dir`, `env.read`, and `extern` with `args_sha256` (no plaintext request args on disk); replays bit-for-bit offline under `deny_all()` and fails fast on drift.
+- **Transitive per-function effect inference (`effects.rs`):** Fixed-point call-graph analysis (including mutual recursion and first-class HOF references, respecting parameter shadowing) surfaced in `flow inspect --json` (`effects`/`pure`), `flow verify --json` (`function_effects`), and LSP hover.
+- **Aliased module namespaces:** Contextual `import "./mod.fl" as alias` with hygienic `__mod_<alias>__` AST mangling (preserves bare `import` compatibility and `flow fmt` round-tripping; eliminates `T004` collisions).
+- **Proof-Carrying Bytecode (`.flb`, `flb.rs`):** `flow build <file.fl> [--out=<file.flb>]`, `flow verify <file.flb>`, and `flow run <file.flb>` with `FLB1` header, compiler-version check, embedded Trust Receipt JSON, SHA-256 payload digest, and strict `verify_bytecode()`.
+- **Flow Language Handbook (`playground/handbook.html`):** Standalone flat IDE handbook (18 verified chapters, 36 CI-executed examples, auto-generated Reference, lazy WASM `Run` + hashed Trust Receipt `Verify` with `source_sha256` and explicit verification-vs-execution separation, `#` anchor copy buttons, CLI command copy boxes for native examples).
+- **Tests:** Added `phase_a_interop_tests.rs`, `phase_b_envelope_replay_tests.rs`, `phase_c_effects_modules_tests.rs`, and `phase_d_flb_tests.rs`, plus `docs_sync.rs` Handbook/fallback checks and `abs_int(i64::MIN)` `R001` regression (**67 default / 74 `--features full`** Rust tests).
+
+### Fixed
+- **`abs_int(i64::MIN)` overflow:** Switched to `i.checked_abs()`, returning `R001` cleanly.
+- **`flow.toml` comment parsing:** Quote-aware `#` comment stripping so `#` inside strings isn't truncated.
+- **Playground duplicate fuel dropdown:** Added `[hidden] { display: none !important; }` so `select { display: inline-flex }` no longer overrides `hidden`.
+- **Calmer Handbook & Playground chrome:** Subtle hover-revealed `6px` scrollbars, quiet `1px` scroll indicator, and cleaner chapter headings.
+
+### Changed
+- Default `max_reentry_depth` adjusted from `32` → `24` (with `#[cold] #[inline(never)]` envelope helpers and `#[inline(never)]` `invoke_extern`) to keep Windows debug stack headroom clean.
+
 ## [1.1.1] — 2026-12-31
 ### Added
 - **Self-update (`flow update` / `flow --update`):** Zero-bloat CLI self-updater delegating to `install.ps1` / `install.sh` (`--full`, `--slim`, `--dry-run`) with rename-safe Windows replacement and SHA-256 verification.
@@ -76,7 +97,8 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 - Initial Rust port (`flow-rs/`) with flat-stack `Copy`-opcode VM, `--max-steps` fuel limit (`R007`), `flow init`/`fmt`/`test`/`repl`/`inspect`/`add`, `extern "cmd:..."`, `std/map`, deny-by-default sandboxing, and cross-platform installers.
 - Frozen Python v0.5 reference oracle (`flow/`, `55/55` tests).
 
-[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/prism-universe/flow-lang/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/prism-universe/flow-lang/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/prism-universe/flow-lang/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/prism-universe/flow-lang/compare/v1.0.0...v1.0.1

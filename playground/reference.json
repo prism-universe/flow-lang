@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "flow_version": "1.1.1",
+  "flow_version": "1.2.0",
   "generated_from": {"builtins": 133, "modules": 25, "error_codes": 46},
   "modules": [
     {"id":"core","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["print","str","len","len_str","range","push","concat","map","filter","reduce","assert"]},
@@ -428,7 +428,7 @@
     "code": "R005",
     "kind": "RuntimeError",
     "title": "Call or callback re-entry depth exceeded",
-    "why": "Non-tail recursion exceeded `max_call_depth` (`1000`) or nested higher-order callbacks exceeded `max_reentry_depth` (`32`). Self tail calls are optimized to O(1) stack space.",
+    "why": "Non-tail recursion exceeded `max_call_depth` (`1000`) or nested higher-order callbacks exceeded `max_reentry_depth` (`24`). Self tail calls are optimized to O(1) stack space.",
     "fix": "Use a tail-recursive accumulator (or `map`/`filter`/`reduce`), ensure a base case exists, and avoid recursive calls inside callbacks.",
     "snippet": "fn spin(n: Int) -> Int { 1 + spin(n + 1) }\nspin(0)"
   },

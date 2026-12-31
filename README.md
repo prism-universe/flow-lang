@@ -13,7 +13,7 @@
 
 **A zero-dependency Rust scripting & orchestration language with compile-time contracts, generic ADTs, deny-by-default permissions, and a built-in LSP — in one `~2 MB` binary.**
 
-**[Try the Browser Playground (`~592 KB` WASM, zero install)](https://prism-universe.github.io/flow-lang/)**
+**[Try the Browser Playground (`~592 KB` WASM, zero install)](https://prism-universe.github.io/flow-lang/)** · **[Read the Flow Handbook](https://prism-universe.github.io/flow-lang/handbook.html)**
 
 </div>
 
@@ -83,8 +83,10 @@ flowchart LR
 | Command | Purpose |
 | :--- | :--- |
 | `flow init my-app` | Scaffold `flow.toml`, `main.fl`, and `tests/basic.fl` |
-| `flow run [--strict-policy] main.fl` | Run inside deny-by-default sandbox (auto-reads `flow.toml` & `--max-steps`; `--strict-policy` fails closed on undeclared capabilities) |
-| `flow verify [--json] [--strict-policy] main.fl` | Tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, fuel bound, VM-escape check, capability diff vs `flow.toml`) |
+| `flow run [--strict-policy] [--fn=<name> --arg=<json>] main.fl\|.flb` | Run a script or `.flb` bundle inside the deny-by-default sandbox (auto-reads `flow.toml`, `--max-steps`, `--max-mem-mb`, `--timeout-ms`, `--record`/`--replay`; `--strict-policy` fails closed on undeclared capabilities) |
+| `flow build [--out=<file.flb>] main.fl` | Compile Proof-Carrying Bytecode (`FLB1`) with embedded Trust Receipt JSON and SHA-256 payload digest |
+| `flow verify [--json] [--strict-policy] main.fl\|.flb` | Tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, `function_effects`, fuel bound, VM-escape check, capability diff vs `flow.toml`) |
+| `flow bind --pyi\|--dts\|--json-schema main.fl` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions & records |
 | `flow fix --write main.fl` | Apply machine-applicable error patches and re-check |
 | `flow inspect --json main.fl` | Export types, enums, signatures, `std_modules`, proofs & capabilities |
 | `flow test main.fl` | Execute inline `test "name" { ... }` blocks (`~1–2 ms` on small suites) |
@@ -171,7 +173,12 @@ res = flow_lang.run(
 | [`flow-wasm/`](flow-wasm/) + [`playground/`](playground/) | Zero-dep `~592 KB` WebAssembly build + static browser playground |
 | [`flow-rs/editors/vscode/`](flow-rs/editors/vscode/) | VS Code extension (`prism-flow-lang` / *Flow Language (Prism)*) wired to `flow lsp` |
 | [`flow-rs/scripts/diff_oracle.py`](flow-rs/scripts/diff_oracle.py) | Differential parity harness vs frozen Python v0.5 oracle (`11/11` matched) |
-| [`flow-rs/tests/`](flow-rs/tests/) | 9 integration suites: audit regressions, VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interproc/parity/timeout, `docs_sync` (`43` default / `50` `--features full`) |
+| [`flow-rs/src/effects.rs`](flow-rs/src/effects.rs) | Fixed-point transitive effect inference (`effects` / `pure`) across call graphs, mutual recursion & HOFs |
+| [`flow-rs/src/trace.rs`](flow-rs/src/trace.rs) | Deterministic `--record` / `--replay` side-effect tracing (`args_sha256`, `R010`) |
+| [`flow-rs/src/flb.rs`](flow-rs/src/flb.rs) | Proof-Carrying Bytecode (`.flb` / `FLB1`) serializer, SHA-256 digest & strict verifier |
+| [`flow-rs/src/bind.rs`](flow-rs/src/bind.rs) | Typed host binding generator (`--pyi`, `--dts`, `--json-schema`) |
+| [`flow-rs/src/interop.rs`](flow-rs/src/interop.rs) | Hardened `extern` adapters (`cmd:`, `cmd-raw:`, pooled NDJSON `cmd-worker:`), `env_clear()`, threaded stdin, strict JSON |
+| [`flow-rs/tests/`](flow-rs/tests/) | 14 integration suites: audit regressions, VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interop, resource envelope/replay, effects/aliased modules, `.flb` bytecode, `docs_sync` (`67` default / `74` `--features full`) |
 | [`registry/index.json`](registry/index.json) | Static registry prototype (1 sample package, `postinstall: false`) |
 
 ---
@@ -180,4 +187,4 @@ res = flow_lang.run(
 
 [SPEC v1.0](docs/SPEC_v1.0.md) · [Getting Started](docs/GETTING_STARTED.md) · [Examples](docs/EXAMPLES.md) · [Story of Flow](docs/FLOW_DOCUMENTARY.md) · [Distribution](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [License (Apache-2.0)](LICENSE)
 
-*Layout: `flow-rs/` (23 files, 12,004 lines, 47 default / 54 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
+*Layout: `flow-rs/` (27 files, 15,522 lines, 67 default / 74 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*

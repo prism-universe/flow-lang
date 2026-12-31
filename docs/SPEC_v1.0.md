@@ -1,6 +1,6 @@
 # Flow Language Specification — v1.0.0
 
-**Status:** Stable (`1.x`, current `1.1.1`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
+**Status:** Stable (`1.x`, current `1.2.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
 
 ---
 
@@ -55,7 +55,7 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 | `wasm.exec` | `wasm_call_i64`, `wasm_call_str` | `--allow-wasm=<dir>` / `allow_wasm` |
 
 - Paths are canonicalized before prefix matching to block `../` traversal.
-- Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), `max_reentry_depth` is capped at `32` (`R005`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
+- Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), memory allocations via `--max-mem-mb=<N>` / `max_mem_mb` (`R008`), wall-clock time via `--timeout-ms=<N>` / `timeout_ms` (`R009`), `max_reentry_depth` is capped at `24` (`R005`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
 - HTTP/AI clients disable automatic redirects, re-check `net.http` on every redirect hop (max 5), enforce `FLOW_HTTP_TIMEOUT_MS` (default `15,000 ms`) and a `4 MB` response-body cap, and block private/loopback/link-local/metadata IPs under wildcard allowlists.
 - SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) so SQL cannot escape `:memory:` or `--allow-db` directories.
 - `extern "cmd:..."` enforces a timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()` and a `4 MB` stdout cap.

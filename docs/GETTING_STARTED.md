@@ -83,6 +83,14 @@ allow_ffi = []
 allow_db = []
 allow_wasm = []
 max_steps = 500000
+cmd_timeout_ms = 5000
+# Optional resource envelope:
+# max_mem_mb = 64
+# timeout_ms = 5000
+
+# Optional per-extern timeout override:
+# [extern.analyze]
+# timeout_ms = 10000
 ```
 
 ---
@@ -91,9 +99,11 @@ max_steps = 500000
 
 | Command | Purpose |
 | :--- | :--- |
-| `flow run <file.fl> [flags]` | Execute a Flow script (deny-by-default sandbox; auto-loads sibling `flow.toml`; `--strict-policy` fails closed on undeclared capabilities). |
+| `flow run <file.fl\|.flb> [flags]` | Execute a Flow script or Proof-Carrying Bytecode bundle (deny-by-default sandbox; auto-loads sibling `flow.toml`; `--strict-policy` fails closed on undeclared capabilities; `--fn=<name> --arg=<json>` invokes a typed entry function). |
+| `flow build <file.fl> [--out=<file.flb>]` | Compile and bundle verified bytecode (`FLB1`) with embedded Trust Receipt JSON and SHA-256 payload digest. |
 | `flow check <file.fl> [--json]` | Type-check, verify static contracts, and emit capability manifest. |
-| `flow verify <file.fl> [--json] [--strict-policy]` | Print tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, fuel bound, VM-escape check, capability diff vs `flow.toml`). |
+| `flow verify <file.fl\|.flb> [--json] [--strict-policy]` | Print tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, `function_effects`, fuel bound, VM-escape check, capability diff vs `flow.toml`). |
+| `flow bind <file.fl> --pyi\|--dts\|--json-schema` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions and records. |
 | `flow fix <file.fl> [--write] [--json]` | Iteratively apply machine-applicable `FlowError.replacement` patches (BOM-safe) and re-check. |
 | `flow inspect --json <file.fl>` | Emit full schema: types, enums, functions, externs, tests, `std_modules`, `enabled_features`, `required_capabilities`, `required_ffi`, and `contract_proofs`. |
 | `flow test <file.fl> [flags]` | Run all `test "name" { ... }` blocks in isolation with timing. |
@@ -112,11 +122,15 @@ max_steps = 500000
 - `--allow-write=<dir>` — Allow writing strictly inside `<dir>`
 - `--allow-net=<host>` — Allow HTTP to matching host pattern (e.g., `api.example.com`; wildcard `*` blocks loopback, private, link-local, and metadata IPs unless granted explicitly)
 - `--allow-env=<key>` — Allow reading matching environment variable pattern
-- `--allow-ffi=<target>` — Allow `extern` target pattern (e.g., `cmd:python*` or `*`; subprocess timeout via `FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`, `4 MB` stdout cap)
+- `--allow-ffi=<target>` — Allow `extern` target pattern (e.g., `cmd:python*` or `*`; clean `env_clear()` environment, threaded stdin, `cmd_timeout_ms` / `FLOW_CMD_TIMEOUT_MS` default `5,000 ms`, `4 MB` stdout cap)
 - `--allow-db=<dir|:memory:>` — Allow SQLite DB access inside `<dir>` or `:memory:` (`ATTACH DATABASE` disabled; use `db_exec_params` / `db_query_params` for parameterized SQL)
 - `--allow-wasm=<dir>` — Allow loading/running fuel-metered WASM modules inside `<dir>` (`FlowVM.wasm_fuel`, default `1,000,000`)
 - `--no-fs` — Explicitly disable filesystem access
 - `--max-steps=<N>` — Instruction fuel limit (`R007` when exceeded)
+- `--max-mem-mb=<N>` — Cumulative allocation budget (`R008` when exceeded)
+- `--timeout-ms=<N>` — Wall-clock deadline (`R009` when exceeded)
+- `--record=<trace.json>` / `--replay=<trace.json>` — Record or deterministically replay side-effecting calls (`R010` on mismatch)
+- `--fn=<name> --arg=<json>` — Invoke a specific typed function with JSON arguments (`flow run`)
 - `--json` — Emit structured JSON diagnostics on errors
 
 ---
@@ -181,7 +195,7 @@ enum Option<T> {
 - Forward references and recursive `List<Node>` / `List<JsonValue>` work; direct infinite value cycles (`type Loop { s: Loop }`) are rejected (`T017`).
 
 ### Modules & Standard Library
-Import local files with `import "./helpers.fl"` (diamond imports deduplicated; cycles caught as `M002`).
+Import local files with `import "./helpers.fl"` or aliased as `import "./helpers.fl" as helpers` (diamond imports deduplicated; missing files emit `M001`; cycles emit `M002`).
 
 | Module | Key Functions | Capability |
 | :--- | :--- | :--- |
@@ -214,12 +228,14 @@ Import local files with `import "./helpers.fl"` (diamond imports deduplicated; c
 
 *(Pass `--allow-db=<dir|:memory:>` or `--allow-wasm=<dir>` on the CLI, or configure `allow_db` / `allow_wasm` in `flow.toml`. Rebuild with `--features full` to enable all 5 optional modules at once. In default zero-dependency builds, disabled functions return a typed `Err(...)` naming the required Cargo feature. SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), HTTP/AI enforce `FLOW_HTTP_TIMEOUT_MS` (`15 s` default), a `4 MB` body cap, and per-hop redirect SSRF checks (max 5), and the VM uses checked `i64` arithmetic returning `R001` on overflow.)*
 
-### Polyglot Subprocess Interop (`extern "cmd:..."`)
+### Polyglot Subprocess Interop (`extern "cmd:..."`, `cmd-raw:`, `cmd-worker:`)
 ```text
 extern "cmd:python worker.py" fn py_score(text: String) -> Result<String, String>
   require len_str(text) > 0
 ```
-- Arguments are serialized as a JSON array to `stdin`; `stdout` is strictly parsed/validated against the return type.
+- `cmd:` sends arguments as a JSON array to `stdin` (threaded writer prevents deadlocks) and strictly validates `stdout` JSON against the declared return type (`Record`, `List`, `Map`, `Result`, rejecting `NaN`/`Infinity`).
+- `cmd-raw:` passes a raw string payload without JSON wrapping; `cmd-worker:` keeps a persistent NDJSON worker process pooled across calls with automatic crash/timeout respawn.
+- Subprocesses run with `env_clear()`, `cmd_timeout_ms` (or `[extern.<name>] timeout_ms` in `flow.toml`), and a `4 MB` stdout cap.
 - Requires `--allow-ffi="cmd:*"` (or matching entry in `flow.toml`).
 - Closures are disallowed across `extern fn` boundaries (`T019`).
 
@@ -237,5 +253,5 @@ extern "cmd:python worker.py" fn py_score(text: String) -> Result<String, String
 | `T012–T014` | `TypeError` | Inference failure, invalid `?`, non-exhaustive `match` (lists missing variants) |
 | `T017–T019` | `TypeError` | Direct record cycle, unknown variant, closure across `extern fn` |
 | `C001–C002` | `ContractViolation` | `require` (`C001`) or `ensure` (`C002`) violated (static or runtime) |
-| `R001–R007` | `RuntimeError` | Div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), stack/re-entry depth (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`) |
+| `R001–R010` | `RuntimeError` / `ReplayError` | Overflow/div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), stack/re-entry depth `24` (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`), memory budget (`R008`), wall-clock timeout (`R009`), replay trace mismatch (`R010`) |
 | `I001` | `IOError` | CLI file not found |

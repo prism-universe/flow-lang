@@ -50,27 +50,28 @@ The Python prototype reached **55/55 passing tests** and was **frozen as the v0.
 
 To ship a single native binary with zero external Cargo dependencies in the core:
 
-- **Bytecode VM & Fuel Limit:** Compact `Copy` `OpCode` with side tables, flat `Vec<Value>` operand/locals stack, boxed `Record`/`Extern` keeping `Value <= 48 B`, dense compile-time record field indices, `call_value_1`/`call_value_2` higher-order fast paths, frame-cached dispatch, `remaining_steps: u64` fuel counter (`--max-steps=<N>` → `R007`), `max_reentry_depth = 32` (`R005`), and UTF-8 BOM tolerance.
-- **Developer Toolchain:** `flow init` + `flow.toml`, `flow fmt [--write]`, inline `test "name" { ... }` blocks (`flow test`), `flow repl`, `flow verify --json`, `flow fix --write`, and `flow add` + SHA-256 `flow.lock` (zero `postinstall` scripts).
+- **Bytecode VM & Fuel Limit:** Compact `Copy` `OpCode` with side tables, flat `Vec<Value>` operand/locals stack, boxed `Record`/`Extern` keeping `Value <= 48 B`, dense compile-time record field indices, `call_value_1`/`call_value_2` higher-order fast paths, frame-cached dispatch, `remaining_steps: u64` fuel counter (`--max-steps=<N>` → `R007`), memory budget (`--max-mem-mb=<N>` → `R008`), wall-clock deadline (`--timeout-ms=<N>` → `R009`), `max_reentry_depth = 24` (`R005`), and UTF-8 BOM tolerance.
+- **Developer Toolchain:** `flow init` + `flow.toml` (`cmd_timeout_ms`, `[extern.<name>]`), `flow fmt [--write]`, inline `test "name" { ... }` blocks (`flow test`), `flow repl`, `flow verify --json`, `flow build` (Proof-Carrying Bytecode `.flb`), `flow bind --pyi|--dts|--json-schema`, `flow run --fn=<name> --arg=<json>`, `--record`/`--replay` deterministic traces (`R010`), `flow fix --write`, and `flow add` + SHA-256 `flow.lock` (zero `postinstall` scripts).
 - **Static Contract Prover:** `IntRange { min, max, not_zero }` intervals plus a relational ordering graph (`RelEnv` with transitive closure), branch-sensitive postcondition proving (proving `clamp(v, lo, hi)` statically with zero Z3), **bytecode elision of proven `ensure` clauses**, and **interprocedural `ensure` return-range summaries**.
 - **Zero-Dep Stdlib & Optional Features:** 20 zero-dep modules (129 total builtins across 25 modules — incl. `base64`, `bytes`, `path`, `url`, `template`, `log`, OS-entropy `uuid`, Hinnant ISO-8601 `time` w/ mock clock, immutable `map`, `list`, RFC 4180 `csv`, `toml`, `yaml`, `test`, `sha512`, `hmac_sha256`), plus opt-in Cargo features (`regex` incl. captures, `http`, `sqlite` incl. parameterized queries, `wasm` w/ configurable fuel & string ABI, `ai`, `full`).
 - **IDE, Browser & Python Integration:** Zero-dep stdio JSON-RPC `flow lsp` (hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format), VS Code client (`prism-flow-lang`), zero-dep `wasm32` browser playground (`flow-wasm/` + `playground/`), and PyO3 bindings (`prism-flow-lang` / `import flow_lang`).
 - **Ecosystem & Spec:** Frozen [`SPEC_v1.0.md`](SPEC_v1.0.md), Scoop/Homebrew/winget manifests (`packaging/`), static registry prototype (`registry/index.json`), and dual slim/full cross-platform releases.
-- **Security & Soundness Hardening:** Disabled SQLite `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), enforced per-hop `net.http` checks on HTTP/AI redirects (max 5), capped `range()` at `1,000,000` (`R002`) with fuel accounting (`R007`), invalidated `RelEnv` facts on `let` shadowing and guarded `IntRange` against `i64` overflow, added parser nesting cap `MAX_NESTING_DEPTH = 32` (`P008`), enforced `extern "cmd:..."` subprocess timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) & `4 MB` stdout cap, and capped callback re-entry at `32` (`R005`).
+- **Security & Soundness Hardening:** Disabled SQLite `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), enforced per-hop `net.http` checks on HTTP/AI redirects (max 5), capped `range()` at `1,000,000` (`R002`) with fuel accounting (`R007`), invalidated `RelEnv` facts on `let` shadowing and guarded `IntRange` against `i64` overflow, added parser nesting cap `MAX_NESTING_DEPTH = 32` (`P008`), enforced `extern "cmd:..."` / `cmd-raw:` / persistent NDJSON `cmd-worker:` isolation (`env_clear()`, threaded stdin, `cmd_timeout_ms`, default `5,000 ms`, `4 MB` stdout cap, strict recursive JSON validation rejecting `NaN`/`Infinity`/closures), transitive effect inference (`effects.rs`), Proof-Carrying Bytecode verification (`.flb`), and capped callback re-entry at `24` (`R005`).
 
 ---
 
-## Key Numbers (`v1.1.1`)
+## Key Numbers (`v1.2.0`)
 
 | Metric | Value |
 | :--- | :--- |
 | External Cargo crates in default build | **0** (`std` + OS entropy APIs only) |
-| Active Rust engine (`flow-rs/src/`) | **23 files, 12,004 lines** |
+| Active Rust engine (`flow-rs/src/`) | **27 files, 15,522 lines** |
 | Standard library surface | **25 modules (20 zero-dep), 133 builtins** |
-| Slim binary size (Windows) | **~2.01 MB** (`2,108,928` B) |
-| Full binary archive size (Windows) | **~4.5 MB** zipped (`~9.9 MB` binary) |
+| Error codes (`playground/docs/errors.json`) | **46** (incl. `R008`–`R010`) |
+| Slim binary size (Windows) | **~2.01 MB** (v1.1.1 baseline) |
+| Full binary archive size (Windows) | **~4.5 MB** zipped (`~9.9 MB` binary, v1.1.1 baseline) |
 | Browser playground WASM | **~592 KB** (zero external deps, GitHub Pages) |
-| Native Rust tests (`flow-rs/tests/`) | **47 default / 54 `--features full`** |
+| Native Rust tests (`flow-rs/tests/`) | **67 default / 74 `--features full`** |
 | Python v0.5 oracle test suite | **55/55 passing** |
 | Differential oracle parity (`diff_oracle.py`) | **11/11 matched** |
 | `fib(22)` vs Python v0.5 oracle VM | **`31.3x` faster** (`29.34 ms` vs `918.13 ms`, incl. spawn) |
