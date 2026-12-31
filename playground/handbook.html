@@ -457,9 +457,9 @@
     }
     .content-wrap.wide { max-width: 1000px; }
 
-    /* Right rail ("On this page" / metadata) on wide screens */
+    /* Right rail (contextual companion panel) on wide screens */
     .rail {
-      width: 220px;
+      width: 248px;
       flex-shrink: 0;
       padding: 36px 20px 28px 0;
       overflow-y: auto;
@@ -469,27 +469,86 @@
     @media (min-width: 1240px) {
       .rail.visible { display: block; }
     }
+    .rail-section {
+      margin-top: 20px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
     .rail-title {
       font-size: 10.5px;
       font-weight: 600;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--dim);
-      margin-bottom: 10px;
+      margin-bottom: 8px;
     }
     .rail-link {
-      display: block;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      width: 100%;
       padding: 3px 0 3px 10px;
+      border: 0;
       border-left: 1px solid var(--border);
+      background: transparent;
       color: var(--muted);
+      font-family: var(--sans);
       font-size: 12px;
+      text-align: left;
       text-decoration: none;
-      line-height: 1.4;
+      line-height: 1.45;
       cursor: pointer;
     }
     .rail-link:hover { color: var(--text); border-left-color: var(--border-strong); text-decoration: none; }
+    .rail-link.active { color: var(--accent); border-left-color: var(--accent); font-weight: 500; }
+    .rail-link .rail-count { font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+    .rail-link.active .rail-count { color: var(--accent); }
+    .rail-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .rail-chip {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+      text-decoration: none;
+      line-height: 1.35;
+      transition: color 0.1s, border-color 0.1s, background 0.1s;
+    }
+    .rail-chip:hover { color: var(--text); border-color: var(--border-strong); text-decoration: none; }
+    .rail-chip.active { color: var(--accent); background: var(--accent-bg); border-color: var(--accent); }
+    .rail-chip.err { color: var(--err); }
+    .rail-chip.err:hover { border-color: var(--err); color: var(--err); }
+    .rail-prog {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--dim);
+      margin-bottom: 6px;
+    }
+    .rail-prog-track {
+      height: 2px;
+      background: var(--border);
+      border-radius: 2px;
+      overflow: hidden;
+      margin-bottom: 10px;
+    }
+    .rail-prog-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 2px;
+    }
     .rail-facts {
-      margin-top: 22px;
+      margin-top: 20px;
       padding-top: 14px;
       border-top: 1px solid var(--border);
       display: flex;
@@ -1717,6 +1776,32 @@
       }
     }
 
+    function extractChapterRefs(ch) {
+      const text = [ch.summary || "", ch.body || "", (ch.gotchas || []).join("\n"), ch.snippet || ""].join("\n");
+      const knownMods = new Set((refData?.modules || []).map((m) => m.id));
+      const mods = [...new Set((text.match(/std\/[a-z]+/g) || []).filter((m) => knownMods.has(m)))].sort();
+      const knownErrs = new Set((refData?.errors || []).map((e) => e.code));
+      const errs = [...new Set((text.match(/\b[ETPMCRI]\d{3}\b/g) || []).filter((c) => knownErrs.has(c)))].sort();
+      // Rank examples sharing mentioned modules, error codes, or chapter-id keyword tokens
+      const tokens = new Set(ch.id.split("-").slice(1).filter((w) => w.length >= 3));
+      const related = examples
+        .map((ex) => {
+          let score = 0;
+          const tags = ex.tags || [];
+          for (const m of mods) if (tags.includes(m) || ex.code.includes(`"${m}"`)) score += 3;
+          for (const c of errs) if (tags.includes(c) || ex.expected_error === c) score += 3;
+          for (const t of tokens) {
+            if (ex.id.includes(t) || tags.some((tg) => tg.toLowerCase().includes(t))) score += 1;
+          }
+          return { ex, score };
+        })
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 4)
+        .map((x) => x.ex);
+      return { mods, errs, related };
+    }
+
     function updateRightRail(ch) {
       if (!ch) {
         rightRailEl.classList.remove("visible");
@@ -1728,15 +1813,34 @@
       if (ch.gotchas && ch.gotchas.length) sections.push({ label: "Watch Out", id: "ch-gotchas" });
       if (ch.snippet) sections.push({ label: "Try It Live", id: "ch-try" });
 
+      const chIdx = chapters.findIndex((c) => c.id === ch.id);
+      const pct = chIdx >= 0 ? Math.round(((chIdx + 1) / chapters.length) * 100) : 0;
+      const { mods, errs, related } = extractChapterRefs(ch);
+      const hashBase = currentView === "internals" ? `internals=${ch.id}` : `ch=${ch.id}`;
+
       rightRailEl.innerHTML = `
         <div class="rail-title">On this page</div>
         ${sections.map((s) => `<a class="rail-link" data-jump="${s.id}">${escapeHtml(s.label)}</a>`).join("")}
-        <div class="rail-facts">
-          <div class="rail-fact"><span>Version</span><code>${escapeHtml(refData?.flow_version || "1.2.0")}</code></div>
-          <div class="rail-fact"><span>Core deps</span><code>0</code></div>
-          <div class="rail-fact"><span>Builtins</span><code>${refData?.generated_from?.builtins || 133}</code></div>
-          <div class="rail-fact"><span>Modules</span><code>${refData?.generated_from?.modules || 25}</code></div>
-          <div class="rail-fact"><span>Sandbox</span><code>deny-all</code></div>
+        ${mods.length ? `
+          <div class="rail-section">
+            <div class="rail-title">Modules mentioned</div>
+            <div class="rail-chips">${mods.slice(0, 8).map((m) => `<a class="rail-chip" href="#ref=${escapeHtml(m)}">${escapeHtml(m)}</a>`).join("")}${mods.length > 8 ? `<a class="rail-chip" href="#ref">+${mods.length - 8}</a>` : ""}</div>
+          </div>` : ""}
+        ${errs.length ? `
+          <div class="rail-section">
+            <div class="rail-title">Error codes</div>
+            <div class="rail-chips">${errs.slice(0, 10).map((c) => `<a class="rail-chip err" href="#err=${escapeHtml(c)}">${escapeHtml(c)}</a>`).join("")}</div>
+          </div>` : ""}
+        ${related.length ? `
+          <div class="rail-section">
+            <div class="rail-title">Related examples</div>
+            ${related.map((ex) => `<a class="rail-link" href="#ex=${escapeHtml(ex.id)}" title="${escapeHtml(ex.summary || "")}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(ex.title)}</span></a>`).join("")}
+          </div>` : ""}
+        <div class="rail-section">
+          <div class="rail-prog"><span>Chapter ${chIdx + 1} / ${chapters.length}</span><span>${pct}%</span></div>
+          <div class="rail-prog-track" aria-hidden="true"><div class="rail-prog-fill" style="width:${pct}%"></div></div>
+          <button type="button" class="rail-link" id="railCopyChLink">Copy chapter link</button>
+          <a class="rail-link" href="./index.html">Open Playground ↗</a>
         </div>
       `;
       rightRailEl.querySelectorAll("[data-jump]").forEach((a) => {
@@ -1745,6 +1849,73 @@
           if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
         };
       });
+      const cpBtn = rightRailEl.querySelector("#railCopyChLink");
+      if (cpBtn) {
+        cpBtn.onclick = async () => {
+          const url = location.origin + location.pathname + "#" + hashBase;
+          try {
+            await navigator.clipboard.writeText(url);
+            cpBtn.textContent = "Link copied ✓";
+            setTimeout(() => { cpBtn.textContent = "Copy chapter link"; }, 1100);
+          } catch (_) {}
+        };
+      }
+    }
+
+    function updateExamplesRightRail() {
+      rightRailEl.classList.add("visible");
+      const modes = [
+        ["all", "All Examples", examples.length],
+        ["wasm_ok", "WASM Runnable", examples.filter((e) => e.run_mode === "wasm_ok").length],
+        ["wasm_denied", "Sandbox Denial", examples.filter((e) => e.run_mode === "wasm_denied").length],
+        ["expect_error", "Error Demos", examples.filter((e) => e.run_mode === "expect_error").length],
+        ["native_feature", "Native CLI", examples.filter((e) => e.run_mode === "native_feature").length],
+      ];
+      const tagCounts = new Map();
+      for (const ex of examples) {
+        for (const tg of (ex.tags || [])) tagCounts.set(tg, (tagCounts.get(tg) || 0) + 1);
+      }
+      const topTags = [...tagCounts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 14);
+      const isFiltered = Boolean(exQuery.trim() || exFilterMode !== "all" || exFilterDiff !== "all" || exFilterTag);
+
+      rightRailEl.innerHTML = `
+        <div class="rail-title">By runtime</div>
+        ${modes.map(([k, lbl, n]) => `<button type="button" class="rail-link ${exFilterMode === k ? "active" : ""}" data-rmode="${k}"><span>${lbl}</span><span class="rail-count">${n}</span></button>`).join("")}
+        <div class="rail-section">
+          <div class="rail-title">Top tags</div>
+          <div class="rail-chips">
+            ${topTags.map(([tg, n]) => `<button type="button" class="rail-chip ${exFilterTag === tg ? "active" : ""}" data-rtag="${escapeHtml(tg)}" title="Filter by #${escapeHtml(tg)} (${n})">${escapeHtml(tg)}</button>`).join("")}
+          </div>
+        </div>
+        <div class="rail-section">
+          ${isFiltered ? `<button type="button" class="rail-link" id="railClearEx">Clear all filters</button>` : ""}
+          <a class="rail-link" href="#ref">Language Reference →</a>
+          <a class="rail-link" href="./index.html">Open Playground ↗</a>
+        </div>
+      `;
+      rightRailEl.querySelectorAll("[data-rmode]").forEach((b) => {
+        b.onclick = () => {
+          exFilterMode = b.dataset.rmode;
+          contentEl.querySelectorAll("[data-mode]").forEach((x) => x.classList.toggle("active", x.dataset.mode === exFilterMode));
+          paintExamplesList();
+        };
+      });
+      rightRailEl.querySelectorAll("[data-rtag]").forEach((b) => {
+        b.onclick = () => {
+          const tg = b.dataset.rtag;
+          exFilterTag = exFilterTag === tg ? "" : tg;
+          paintExamplesList();
+        };
+      });
+      const clr = rightRailEl.querySelector("#railClearEx");
+      if (clr) {
+        clr.onclick = () => {
+          exQuery = ""; exFilterMode = "all"; exFilterDiff = "all"; exFilterTag = "";
+          renderExamplesShell();
+        };
+      }
     }
 
     function renderPipelineBar(activeId) {
@@ -1861,7 +2032,7 @@
     }
 
     function renderExamplesShell() {
-      updateRightRail(null);
+      updateExamplesRightRail();
       contentEl.innerHTML = `
         <div class="eyebrow"><span>${examples.length} CI-Verified Programs</span><span>·</span><span>docs_sync.rs</span></div>
         <h1>Examples Library</h1>
@@ -1921,6 +2092,7 @@
       if (clearTagBtn) {
         clearTagBtn.onclick = () => { exFilterTag = ""; paintExamplesList(); };
       }
+      updateExamplesRightRail();
       listEl.innerHTML = "";
       if (!filtered.length) {
         listEl.innerHTML = `<div class="empty-state"><p>No examples match those filters.</p><button type="button" class="btn outlined" id="resetExBtn">Reset filters</button></div>`;
@@ -2018,19 +2190,21 @@
       ];
       rightRailEl.innerHTML = `
         <div class="rail-title">On this page</div>
-        <a class="rail-link" href="#ref" data-rjump-sec="all">All Reference</a>
-        <a class="rail-link" href="#ref" data-rjump-sec="modules">Std Modules (${refData.modules.length})</a>
-        <a class="rail-link" href="#ref" data-rjump-sec="errors">Error Codes (${refData.errors.length})</a>
-        <div class="rail-title" style="margin-top:14px">Error Families</div>
-        ${errGroups.map(([p, lbl]) => {
-          const n = refData.errors.filter((e) => e.code.startsWith(p)).length;
-          return n ? `<a class="rail-link" href="#ref" data-rjump-err="${p}">${p}00 · ${lbl} (${n})</a>` : "";
-        }).join("")}
-        <div class="rail-facts">
-          <div class="rail-fact"><span>Version</span><code>${escapeHtml(refData.flow_version)}</code></div>
-          <div class="rail-fact"><span>Builtins</span><code>${refData.generated_from.builtins}</code></div>
-          <div class="rail-fact"><span>Modules</span><code>${refData.generated_from.modules}</code></div>
-          <div class="rail-fact"><span>Shortcut</span><code>/ search</code></div>
+        <a class="rail-link ${refSection === "all" ? "active" : ""}" href="#ref" data-rjump-sec="all"><span>All Reference</span></a>
+        <a class="rail-link ${refSection === "modules" ? "active" : ""}" href="#ref" data-rjump-sec="modules"><span>Std Modules</span><span class="rail-count">${refData.modules.length}</span></a>
+        <a class="rail-link ${refSection === "errors" && refErrGroup === "all" ? "active" : ""}" href="#ref" data-rjump-sec="errors"><span>Error Codes</span><span class="rail-count">${refData.errors.length}</span></a>
+        <div class="rail-section">
+          <div class="rail-title">Error Families</div>
+          ${errGroups.map(([p, lbl]) => {
+            const n = refData.errors.filter((e) => e.code.startsWith(p)).length;
+            return n ? `<a class="rail-link ${refSection === "errors" && refErrGroup === p ? "active" : ""}" href="#ref" data-rjump-err="${p}"><span>${p}00 · ${lbl}</span><span class="rail-count">${n}</span></a>` : "";
+          }).join("")}
+        </div>
+        <div class="rail-section">
+          <div class="rail-title">Shortcuts</div>
+          <a class="rail-link" href="#ch=19-cli-project-cheatsheet">CLI Cheat Sheet →</a>
+          <a class="rail-link" href="#examples">Examples Library →</a>
+          <a class="rail-link" href="./index.html">Open Playground ↗</a>
         </div>
       `;
       rightRailEl.querySelectorAll("[data-rjump-sec]").forEach((a) => {
@@ -2125,6 +2299,7 @@
             x.classList.toggle("active", on);
             x.setAttribute("aria-pressed", String(on));
           });
+          updateRefRightRail();
           paintReferenceBody();
         };
       });
