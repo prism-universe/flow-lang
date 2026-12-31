@@ -13,6 +13,7 @@ use flow::fmt::format_program;
 use flow::lexer::Lexer;
 use flow::loader::load_program;
 use flow::parser::Parser;
+use flow::stdlib::sha256_hex;
 use flow::vm::FlowVM;
 
 static LAST_RESULT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
@@ -59,14 +60,21 @@ fn compute_result_tid(checker: &TypeChecker) -> u16 {
     enum_names.iter().position(|n| n == "Result").unwrap_or(0) as u16
 }
 
-fn err_json(err: &FlowError, stdout: Option<&str>) -> String {
+fn err_json_with_hash(phase: &str, source_sha256: &str, err: &FlowError, stdout: Option<&str>) -> String {
     match stdout {
         Some(out) => format!(
-            "{{\"ok\":false,\"stdout\":{},\"error\":{}}}",
+            "{{\"ok\":false,\"phase\":{},\"source_sha256\":{},\"stdout\":{},\"error\":{}}}",
+            json_escape(phase),
+            json_escape(source_sha256),
             json_escape(out),
             err.to_json()
         ),
-        None => format!("{{\"ok\":false,\"error\":{}}}", err.to_json()),
+        None => format!(
+            "{{\"ok\":false,\"phase\":{},\"source_sha256\":{},\"error\":{}}}",
+            json_escape(phase),
+            json_escape(source_sha256),
+            err.to_json()
+        ),
     }
 }
 
@@ -101,16 +109,17 @@ pub extern "C" fn flow_result_len() -> usize {
 #[no_mangle]
 pub extern "C" fn flow_run(ptr: *const u8, len: usize, max_steps: u32, now_ms: f64) {
     let src = read_utf8(ptr, len);
+    let src_hash = sha256_hex(src.as_bytes());
     let prog = match load_program(&src, "playground.fl") {
         Ok(p) => p,
         Err(e) => {
-            store_json(err_json(&e, None));
+            store_json(err_json_with_hash("verify", &src_hash, &e, None));
             return;
         }
     };
     let mut checker = TypeChecker::new();
     if let Err(e) = checker.check(&prog) {
-        store_json(err_json(&e, None));
+        store_json(err_json_with_hash("verify", &src_hash, &e, None));
         return;
     }
     let (caps, ffi) = collect_capability_details(&prog);
@@ -131,7 +140,8 @@ pub extern "C" fn flow_run(ptr: *const u8, len: usize, max_steps: u32, now_ms: f
             let proven = checker.contract_proofs.iter().filter(|p| p.status == "proven").count();
             let runtime = checker.contract_proofs.iter().filter(|p| p.status == "runtime").count();
             store_json(format!(
-                "{{\"ok\":true,\"stdout\":{},\"value\":{},\"required_capabilities\":{},\"required_ffi\":{},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":{}}}}}",
+                "{{\"ok\":true,\"phase\":\"run\",\"source_sha256\":{},\"stdout\":{},\"value\":{},\"required_capabilities\":{},\"required_ffi\":{},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":{}}}}}",
+                json_escape(&src_hash),
                 json_escape(&stdout_str),
                 json_escape(&val.format_flow()),
                 json_str_array(&caps),
@@ -143,7 +153,7 @@ pub extern "C" fn flow_run(ptr: *const u8, len: usize, max_steps: u32, now_ms: f
         }
         Err(e) => {
             let stdout_str = String::from_utf8_lossy(&out).into_owned();
-            store_json(err_json(&e, Some(&stdout_str)));
+            store_json(err_json_with_hash("run", &src_hash, &e, Some(&stdout_str)));
         }
     }
 }
@@ -152,23 +162,25 @@ pub extern "C" fn flow_run(ptr: *const u8, len: usize, max_steps: u32, now_ms: f
 #[no_mangle]
 pub extern "C" fn flow_verify(ptr: *const u8, len: usize) {
     let src = read_utf8(ptr, len);
+    let src_hash = sha256_hex(src.as_bytes());
     let prog = match load_program(&src, "playground.fl") {
         Ok(p) => p,
         Err(e) => {
-            store_json(err_json(&e, None));
+            store_json(err_json_with_hash("verify", &src_hash, &e, None));
             return;
         }
     };
     let mut checker = TypeChecker::new();
     if let Err(e) = checker.check(&prog) {
-        store_json(err_json(&e, None));
+        store_json(err_json_with_hash("verify", &src_hash, &e, None));
         return;
     }
     let (caps, ffi) = collect_capability_details(&prog);
     let proven = checker.contract_proofs.iter().filter(|p| p.status == "proven").count();
     let runtime = checker.contract_proofs.iter().filter(|p| p.status == "runtime").count();
     store_json(format!(
-        "{{\"ok\":true,\"required_capabilities\":{},\"required_ffi\":{},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":{}}}}}",
+        "{{\"ok\":true,\"phase\":\"verify\",\"source_sha256\":{},\"required_capabilities\":{},\"required_ffi\":{},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":{}}}}}",
+        json_escape(&src_hash),
         json_str_array(&caps),
         json_str_array(&ffi),
         proven,
@@ -181,13 +193,14 @@ pub extern "C" fn flow_verify(ptr: *const u8, len: usize) {
 #[no_mangle]
 pub extern "C" fn flow_fmt(ptr: *const u8, len: usize) {
     let src = read_utf8(ptr, len);
+    let src_hash = sha256_hex(src.as_bytes());
     let res = Lexer::new(&src, "playground.fl")
         .tokenize()
         .and_then(|t| Parser::new(t).parse())
         .map(|p| format_program(&p));
     match res {
         Ok(formatted) => store_json(format!("{{\"ok\":true,\"formatted\":{}}}", json_escape(&formatted))),
-        Err(e) => store_json(err_json(&e, None)),
+        Err(e) => store_json(err_json_with_hash("fmt", &src_hash, &e, None)),
     }
 }
 
@@ -195,16 +208,17 @@ pub extern "C" fn flow_fmt(ptr: *const u8, len: usize) {
 #[no_mangle]
 pub extern "C" fn flow_dis(ptr: *const u8, len: usize) {
     let src = read_utf8(ptr, len);
+    let src_hash = sha256_hex(src.as_bytes());
     let prog = match load_program(&src, "playground.fl") {
         Ok(p) => p,
         Err(e) => {
-            store_json(err_json(&e, None));
+            store_json(err_json_with_hash("verify", &src_hash, &e, None));
             return;
         }
     };
     let mut checker = TypeChecker::new();
     if let Err(e) = checker.check(&prog) {
-        store_json(err_json(&e, None));
+        store_json(err_json_with_hash("verify", &src_hash, &e, None));
         return;
     }
     let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields).compile(&prog);
@@ -216,16 +230,17 @@ pub extern "C" fn flow_dis(ptr: *const u8, len: usize) {
 #[no_mangle]
 pub extern "C" fn flow_inspect(ptr: *const u8, len: usize) {
     let src = read_utf8(ptr, len);
+    let src_hash = sha256_hex(src.as_bytes());
     let prog = match load_program(&src, "playground.fl") {
         Ok(p) => p,
         Err(e) => {
-            store_json(err_json(&e, None));
+            store_json(err_json_with_hash("verify", &src_hash, &e, None));
             return;
         }
     };
     let mut checker = TypeChecker::new();
     if let Err(e) = checker.check(&prog) {
-        store_json(err_json(&e, None));
+        store_json(err_json_with_hash("verify", &src_hash, &e, None));
         return;
     }
     let (caps, ffi) = collect_capability_details(&prog);

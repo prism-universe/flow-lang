@@ -75,20 +75,21 @@
       --tok-bi: #116329;
     }
 
+    [hidden] { display: none !important; }
     * {
       box-sizing: border-box;
       scrollbar-width: thin;
-      scrollbar-color: var(--scroll-thumb) transparent;
+      scrollbar-color: transparent transparent;
     }
-    *::-webkit-scrollbar { width: 8px; height: 8px; }
+    *:hover { scrollbar-color: rgba(139, 148, 158, 0.24) transparent; }
+    *::-webkit-scrollbar { width: 6px; height: 6px; }
     *::-webkit-scrollbar-track { background: transparent; }
     *::-webkit-scrollbar-thumb {
-      background-color: var(--scroll-thumb);
+      background-color: transparent;
       border-radius: 999px;
-      border: 2px solid transparent;
-      background-clip: content-box;
     }
-    *::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
+    *:hover::-webkit-scrollbar-thumb { background-color: rgba(139, 148, 158, 0.22); }
+    *::-webkit-scrollbar-thumb:hover { background-color: rgba(139, 148, 158, 0.42); }
     *::-webkit-scrollbar-corner { background: transparent; }
 
     html, body {
@@ -130,13 +131,15 @@
     .read-progress {
       position: absolute;
       left: 0;
-      bottom: -1px;
-      height: 2px;
+      bottom: 0;
+      height: 1px;
       width: 0%;
-      background: var(--accent);
-      transition: width 0.08s linear;
+      background: var(--border-strong);
+      opacity: 0;
+      transition: width 0.1s linear, opacity 0.2s ease;
       pointer-events: none;
     }
+    .read-progress.active { opacity: 0.7; }
     .menu-btn {
       display: none;
       width: 28px;
@@ -502,40 +505,46 @@
     .eyebrow {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       font-family: var(--mono);
       font-size: 11px;
-      color: var(--accent);
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      margin-bottom: 8px;
+      color: var(--dim);
+      letter-spacing: 0.02em;
+      margin-bottom: 10px;
+    }
+    .eyebrow .part-tag {
+      color: var(--muted);
+      font-weight: 500;
     }
     h1 {
       margin: 0 0 10px;
-      font-size: 28px;
-      font-weight: 700;
-      letter-spacing: -0.025em;
-      line-height: 1.2;
+      font-size: 30px;
+      font-weight: 650;
+      letter-spacing: -0.028em;
+      line-height: 1.18;
       color: var(--text);
     }
     h2 {
-      margin: 30px 0 12px;
-      font-size: 17px;
+      margin: 34px 0 12px;
+      font-size: 16.5px;
       font-weight: 600;
-      letter-spacing: -0.01em;
-      padding-bottom: 6px;
+      letter-spacing: -0.015em;
+      color: var(--text);
+      padding-bottom: 8px;
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       gap: 8px;
     }
-    h3 { margin: 20px 0 6px; font-size: 14.5px; font-weight: 600; letter-spacing: -0.005em; }
-    p { margin: 0 0 13px; color: var(--text); }
+    h3 { margin: 22px 0 7px; font-size: 14px; font-weight: 600; letter-spacing: -0.008em; color: var(--text); }
+    p { margin: 0 0 14px; color: var(--text); }
     .lead {
-      font-size: 15px;
+      font-size: 15.5px;
       color: var(--muted);
-      line-height: 1.6;
-      margin: 0 0 24px;
+      line-height: 1.62;
+      margin: 0 0 26px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
     }
 
     ul, ol { margin: 0 0 16px; padding-left: 22px; }
@@ -657,6 +666,51 @@
     .run-meta {
       display: block;
       margin-top: 6px;
+      font-size: 11px;
+      color: var(--dim);
+    }
+    .receipt-out {
+      padding: 12px 16px;
+      border-top: 1px solid var(--border);
+      border-left: 3px solid var(--accent);
+      background: var(--bg);
+      font-size: 12px;
+      color: var(--text);
+    }
+    .receipt-out.fail { border-left-color: var(--err); background: var(--err-bg); color: var(--err); }
+    .receipt-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .receipt-hash {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      background: var(--panel-2);
+      padding: 1px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+      border: 0;
+    }
+    .receipt-hash:hover { color: var(--text); background: var(--elev); }
+    .receipt-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      margin: 6px 0 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .receipt-row { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+    .receipt-disclaimer {
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
       font-size: 11px;
       color: var(--dim);
     }
@@ -1187,14 +1241,31 @@
       return { res: JSON.parse(json), elapsedMs };
     }
 
+    async function verifyInWasm(code) {
+      const wasm = await loadWasm();
+      const enc = encoder.encode(code);
+      const ptr = wasm.flow_alloc(enc.length);
+      new Uint8Array(wasm.memory.buffer, ptr, enc.length).set(enc);
+      const t0 = performance.now();
+      wasm.flow_verify(ptr, enc.length);
+      const elapsedMs = performance.now() - t0;
+      wasm.flow_dealloc(ptr, enc.length);
+      const rPtr = wasm.flow_result_ptr();
+      const rLen = wasm.flow_result_len();
+      const json = decoder.decode(new Uint8Array(wasm.memory.buffer, rPtr, rLen));
+      return { res: JSON.parse(json), elapsedMs };
+    }
+
     function makeCodeBlock(code, label, canRun, runMode, expected) {
       const wrap = document.createElement("div");
       wrap.className = "code-block";
       const runBtn = canRun ? `<button type="button" class="btn sm primary" data-run>${ICONS.play} Run</button>` : "";
+      const verifyBtn = canRun ? `<button type="button" class="btn sm" data-verify title="Statically verify contracts without executing">Verify</button>` : "";
       wrap.innerHTML = `
         <div class="code-bar">
           <span class="code-bar-title">${escapeHtml(label)}</span>
           <div class="code-bar-actions">
+            ${verifyBtn}
             ${runBtn}
             <button type="button" class="btn sm" data-copy title="Copy code">${ICONS.copy} Copy</button>
             <a class="btn sm" href="${playgroundHref(code)}" title="Open in Flow Playground">Playground ${ICONS.ext}</a>
@@ -1210,6 +1281,77 @@
           setTimeout(() => { cBtn.innerHTML = `${ICONS.copy} Copy`; }, 1200);
         } catch (_) {}
       };
+      const vBtn = wrap.querySelector("[data-verify]");
+      if (vBtn) {
+        vBtn.onclick = async () => {
+          vBtn.disabled = true;
+          vBtn.textContent = "Verifying…";
+          let recEl = wrap.querySelector(".receipt-out");
+          if (!recEl) {
+            recEl = document.createElement("div");
+            recEl.className = "receipt-out";
+            wrap.appendChild(recEl);
+          }
+          try {
+            const { res, elapsedMs } = await verifyInWasm(code);
+            const fullHash = res.source_sha256 || "";
+            const shortHash = fullHash ? fullHash.slice(0, 12) + "…" : "unavailable";
+            if (res.ok) {
+              recEl.className = "receipt-out";
+              const proven = res.contracts?.proven ?? 0;
+              const rt = res.contracts?.runtime ?? 0;
+              const proofs = res.contracts?.proofs || [];
+              const caps = res.required_capabilities || [];
+              const ffi = res.required_ffi || [];
+              const rowsHtml = proofs.length
+                ? `<div class="receipt-rows">${proofs.map((p) => {
+                    const cls = p.status === "proven" ? "ok" : "warn";
+                    const note = p.status === "proven" ? "proven · check elided" : "runtime · checked on execution";
+                    return `<div class="receipt-row"><span class="pill ${cls}">${escapeHtml(note)}</span><span>${escapeHtml(p.fn)} · ${escapeHtml(p.kind)}</span></div>`;
+                  }).join("")}</div>`
+                : `<div class="receipt-rows"><div class="receipt-row">No declared <code>require</code> / <code>ensure</code> contracts.</div></div>`;
+              const capText = caps.length || ffi.length ? `caps: ${[...caps, ...ffi].join(", ")}` : "caps: none";
+              recEl.innerHTML = `
+                <div class="receipt-head">
+                  <span class="pill ok">Verified (not executed)</span>
+                  <span class="pill">${proven} proven · ${rt} runtime</span>
+                  <button type="button" class="receipt-hash" data-hash="${escapeHtml(fullHash)}" title="Click to copy full SHA-256: ${escapeHtml(fullHash)}">sha256:${escapeHtml(shortHash)}</button>
+                  <span style="color:var(--dim)">${escapeHtml(capText)} · ${elapsedMs.toFixed(1)} ms</span>
+                </div>
+                ${rowsHtml}
+                <div class="receipt-disclaimer">Covers declared contract clauses for this exact source hash only — does not establish overall program safety or termination.</div>
+              `;
+            } else {
+              recEl.className = "receipt-out fail";
+              recEl.innerHTML = `
+                <div class="receipt-head">
+                  <span class="pill err">Verification failed (did not execute)</span>
+                  <span class="pill err">${escapeHtml(res.error.code)}</span>
+                  <button type="button" class="receipt-hash" data-hash="${escapeHtml(fullHash)}" title="Click to copy full SHA-256: ${escapeHtml(fullHash)}">sha256:${escapeHtml(shortHash)}</button>
+                </div>
+                <div style="font-family:var(--mono);font-size:12px">${escapeHtml(res.error.kind)}: ${escapeHtml(res.error.message)}${res.error.replacement ? `\nreplacement: ${escapeHtml(res.error.replacement)}` : ""}</div>
+                <div class="receipt-disclaimer">Verification error occurred before execution — distinct from a runtime execution failure.</div>
+              `;
+            }
+            const hBtn = recEl.querySelector("[data-hash]");
+            if (hBtn && fullHash) {
+              hBtn.onclick = async () => {
+                try {
+                  await navigator.clipboard.writeText(fullHash);
+                  hBtn.textContent = "sha256 copied ✓";
+                  setTimeout(() => { hBtn.textContent = "sha256:" + shortHash; }, 1100);
+                } catch (_) {}
+              };
+            }
+          } catch (err) {
+            recEl.className = "receipt-out fail";
+            recEl.textContent = "WASM verify error: " + err.message;
+          } finally {
+            vBtn.disabled = false;
+            vBtn.textContent = "Verify";
+          }
+        };
+      }
       const rBtn = wrap.querySelector("[data-run]");
       if (rBtn) {
         rBtn.onclick = async () => {
@@ -1242,7 +1384,8 @@
             } else {
               const matchedErr = expected?.error && res.error.code === expected.error;
               outEl.className = matchedErr ? "run-out warn" : "run-out err";
-              const body = `[${res.error.code}] ${res.error.kind}: ${res.error.message}` +
+              const phaseLabel = res.phase === "verify" ? "Verification failed (did not execute)" : "Execution failed";
+              const body = `${phaseLabel} · [${res.error.code}] ${res.error.kind}: ${res.error.message}` +
                 (res.error.replacement ? `\nreplacement: ${res.error.replacement}` : "");
               if (expected?.error) {
                 badgeHtml = matchedErr
@@ -1333,7 +1476,9 @@
 
     mainPaneEl.addEventListener("scroll", () => {
       const max = mainPaneEl.scrollHeight - mainPaneEl.clientHeight;
-      progressEl.style.width = max > 0 ? Math.min(100, (mainPaneEl.scrollTop / max) * 100) + "%" : "0%";
+      const pct = max > 0 ? Math.min(100, (mainPaneEl.scrollTop / max) * 100) : 0;
+      progressEl.style.width = pct + "%";
+      progressEl.classList.toggle("active", mainPaneEl.scrollTop > 12);
     }, { passive: true });
 
     function setActiveTab(view) {
@@ -1506,7 +1651,7 @@
 
       contentEl.innerHTML = `
         <div id="ch-top"></div>
-        <div class="eyebrow"><span>${escapeHtml(ch.part)}</span><span>·</span><span>Chapter ${num} / ${chapters.length}</span></div>
+        <div class="eyebrow"><span class="part-tag">${escapeHtml(ch.part)}</span><span>/</span><span>Chapter ${num} of ${chapters.length}</span></div>
         <h1>${escapeHtml(ch.title)}</h1>
         <p class="lead">${escapeHtml(ch.summary)}</p>
       `;

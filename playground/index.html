@@ -80,19 +80,19 @@
       --tok-bi: #116329;
     }
 
+    [hidden] { display: none !important; }
     * {
       box-sizing: border-box;
       scrollbar-width: thin;
-      scrollbar-color: var(--scroll-thumb) transparent;
+      scrollbar-color: rgba(139, 148, 158, 0.16) transparent;
     }
-    *::-webkit-scrollbar { width: 8px; height: 8px; }
+    *::-webkit-scrollbar { width: 6px; height: 6px; }
     *::-webkit-scrollbar-track { background: transparent; }
     *::-webkit-scrollbar-thumb {
-      background-color: var(--scroll-thumb);
+      background-color: transparent;
       border-radius: 999px;
-      border: 2px solid transparent;
-      background-clip: content-box;
     }
+    *:hover::-webkit-scrollbar-thumb { background-color: var(--scroll-thumb); }
     *::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
     *::-webkit-scrollbar-corner { background: transparent; }
 
@@ -1026,7 +1026,7 @@
           <button type="button" class="dd-opt selected" role="option" data-val="200000"><span>200k steps <span class="dd-opt-hint">default</span></span><span class="dd-chk">✓</span></button>
           <button type="button" class="dd-opt" role="option" data-val="1000000"><span>1M steps</span><span class="dd-chk">✓</span></button>
         </div>
-        <select id="fuelSelect" hidden aria-hidden="true">
+        <select id="fuelSelect" hidden style="display:none" aria-hidden="true">
           <option value="10000">10k</option>
           <option value="50000">50k</option>
           <option value="200000" selected>200k</option>
