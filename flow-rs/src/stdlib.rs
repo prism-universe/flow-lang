@@ -25,7 +25,7 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "print", "str", "len", "len_str", "range", "push", "concat", "map", "filter", "reduce", "assert",
     "read_file", "write_file", "exists", "list_dir", "mkdir_all", "remove_file", "split", "join", "trim", "starts_with", "contains", "to_int", "to_float",
     "replace", "to_upper", "to_lower",
-    "assert_eq", "assert_ok", "assert_err", "approx_eq",
+    "assert_eq", "assert_ok", "assert_err", "approx_eq", "assert_snapshot",
     "json_valid", "json_get_str", "json_get_int", "json_get_float", "json_get_bool",
     "json_stringify", "json_get_list_str", "json_get_list_int",
     "abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round",
@@ -71,7 +71,7 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/csv" => Some(&["csv_parse", "csv_stringify"]),
         "std/toml" => Some(&["toml_parse", "toml_get_str", "toml_get_int"]),
         "std/yaml" => Some(&["yaml_parse", "yaml_stringify"]),
-        "std/test" => Some(&["assert_eq", "assert_ok", "assert_err", "approx_eq"]),
+        "std/test" => Some(&["assert_eq", "assert_ok", "assert_err", "approx_eq", "assert_snapshot"]),
         "std/env" => Some(&["env_get"]),
         "std/http" => Some(&["http_get", "http_post", "http_request"]),
         "std/regex" => Some(&["regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures"]),
@@ -146,6 +146,7 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "assert_ok" => s(vec![res(ta(), tb()), Str], Unit, vec!["A", "B"]),
         "assert_err" => s(vec![res(ta(), tb()), Str], Unit, vec!["A", "B"]),
         "approx_eq" => s(vec![Float, Float, Float], Bool, vec![]),
+        "assert_snapshot" => s(vec![Str, Str], Unit, vec![]),
         // std/json
         "json_valid" => s(vec![Str], Bool, vec![]),
         "json_get_str" => s(vec![Str, Str], res(Str, Str), vec![]),
@@ -392,6 +393,13 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "read_file" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
+            if let Some(ref venv) = vm.virtual_env {
+                let norm = p.replace('\\', "/");
+                return Ok(match venv.fs.get(&norm).or_else(|| venv.fs.get(p)) {
+                    Some(s) => vm.make_ok(Value::Str(s.clone())),
+                    None => vm.make_err(format!("VirtualEnv: file not found {:?}", p)),
+                });
+            }
             if let Some(ref mut rep) = vm.replayer {
                 let ev = rep.next_event("fs.read", p, p.as_bytes(), span)?;
                 return crate::trace::TraceReplayer::decode_value(
@@ -417,6 +425,10 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "write_file" => {
             let (Value::Str(p), Value::Str(content)) = (&args[0], &args[1]) else { unreachable!() };
+            if let Some(ref mut venv) = vm.virtual_env {
+                venv.fs.insert(p.replace('\\', "/"), content.clone());
+                return Ok(vm.make_ok(Value::Unit));
+            }
             if let Some(msg) = vm.policy.check_write(p) {
                 return Ok(vm.make_err(msg));
             }
@@ -433,6 +445,10 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "exists" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
+            if let Some(ref venv) = vm.virtual_env {
+                let norm = p.replace('\\', "/");
+                return Ok(vm.make_ok(Value::Bool(venv.fs.contains_key(&norm) || venv.fs.contains_key(p))));
+            }
             if let Some(ref mut rep) = vm.replayer {
                 let ev = rep.next_event("fs.exists", p, p.as_bytes(), span)?;
                 return crate::trace::TraceReplayer::decode_value(
@@ -501,6 +517,12 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "remove_file" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
+            if let Some(ref mut venv) = vm.virtual_env {
+                let norm = p.replace('\\', "/");
+                venv.fs.remove(&norm);
+                venv.fs.remove(p);
+                return Ok(vm.make_ok(Value::Unit));
+            }
             if let Some(msg) = vm.policy.check_write(p) {
                 return Ok(vm.make_err(msg));
             }
@@ -645,6 +667,47 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             (Value::Float(a), Value::Float(b), Value::Float(eps)) => Ok(Value::Bool((a - b).abs() <= eps.abs())),
             _ => unreachable!(),
         },
+        "assert_snapshot" => {
+            let (Value::Str(snap_name), Value::Str(raw_val)) = (&args[0], &args[1]) else { unreachable!() };
+            let Some(ref dir) = vm.snapshot_dir else {
+                return Err(FlowError::new(
+                    "AssertionError",
+                    "R003",
+                    "assert_snapshot requires 'flow test' (no snapshot directory configured)",
+                    Some(span.clone()),
+                ));
+            };
+            let safe: String = snap_name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                .collect();
+            let snap_path = Path::new(dir).join(format!("{}.snap", safe));
+            let actual = raw_val.replace("\r\n", "\n");
+            if vm.update_snapshots || !snap_path.exists() {
+                if let Some(parent) = snap_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                fs::write(&snap_path, &actual).map_err(|e| {
+                    FlowError::new("RuntimeError", "R006", format!("Failed writing snapshot {}: {}", snap_path.display(), e), Some(span.clone()))
+                })?;
+                return Ok(Value::Unit);
+            }
+            let expected = fs::read_to_string(&snap_path)
+                .map_err(|e| FlowError::new("RuntimeError", "R006", format!("Failed reading snapshot {}: {}", snap_path.display(), e), Some(span.clone())))?
+                .replace("\r\n", "\n");
+            if actual != expected {
+                return Err(FlowError::new(
+                    "AssertionError",
+                    "R003",
+                    format!(
+                        "Snapshot '{}' mismatch\nexpected: {:?}\nactual:   {:?}\n(re-run with 'flow test --update-snapshots' to accept)",
+                        snap_name, expected, actual
+                    ),
+                    Some(span.clone()),
+                ));
+            }
+            Ok(Value::Unit)
+        }
         "sort_int" => {
             let Value::List(xs) = &args[0] else { unreachable!() };
             let mut ints: Vec<i64> = xs.iter().map(|v| match v { Value::Int(i) => *i, _ => unreachable!() }).collect();
@@ -1041,6 +1104,12 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "env_get" => {
             let Value::Str(k) = &args[0] else { unreachable!() };
+            if let Some(ref venv) = vm.virtual_env {
+                return Ok(match venv.env.get(k) {
+                    Some(v) => vm.make_ok(Value::Str(v.clone())),
+                    None => vm.make_err(format!("VirtualEnv: env var not set {:?}", k)),
+                });
+            }
             if let Some(ref mut rep) = vm.replayer {
                 let ev = rep.next_event("env.read", k, k.as_bytes(), span)?;
                 return crate::trace::TraceReplayer::decode_value(
@@ -1066,14 +1135,32 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "http_get" => {
             let Value::Str(url) = &args[0] else { unreachable!() };
+            if let Some(ref venv) = vm.virtual_env {
+                return Ok(match venv.http.get(url) {
+                    Some(body) => vm.make_ok(Value::Str(body.clone())),
+                    None => vm.make_err(format!("VirtualEnv: unmocked HTTP GET {:?}", url)),
+                });
+            }
             Ok(crate::stdlib_ext::http_get(vm, url))
         }
         "http_post" => {
             let (Value::Str(url), Value::Str(body), Value::Str(ct)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            if let Some(ref venv) = vm.virtual_env {
+                return Ok(match venv.http.get(url) {
+                    Some(resp) => vm.make_ok(Value::Str(resp.clone())),
+                    None => vm.make_err(format!("VirtualEnv: unmocked HTTP POST {:?}", url)),
+                });
+            }
             Ok(crate::stdlib_ext::http_post(vm, url, body, ct))
         }
         "http_request" => {
             let (Value::Str(method), Value::Str(url), Value::Str(body), Value::Str(ct)) = (&args[0], &args[1], &args[2], &args[3]) else { unreachable!() };
+            if let Some(ref venv) = vm.virtual_env {
+                return Ok(match venv.http.get(url) {
+                    Some(resp) => vm.make_ok(Value::Str(resp.clone())),
+                    None => vm.make_err(format!("VirtualEnv: unmocked HTTP {} {:?}", method, url)),
+                });
+            }
             Ok(crate::stdlib_ext::http_request(vm, method, url, body, ct))
         }
         "regex_match" => {

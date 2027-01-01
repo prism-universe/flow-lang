@@ -4,6 +4,16 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 
 ## [Unreleased]
 
+## [1.4.0] — 2027-01-01
+### Added
+- **Contract-driven fuzzing & automatic shrinking (`flow-rs/src/fuzzer.rs`, `flow test --fuzz`):** Zero-dep deterministic `SplitMix64` fuzzer using `require` `IntRange` hints and readable small boundaries before `i64::MAX`/`i64::MIN`, shrinking failing `Int`, `Float`, `String`, and `List<T>` inputs and printing copy-pasteable `test "<fn>_regression_<code>" { ... }` blocks (`--fuzz-iters`, `--seed`).
+- **Verified counterexample witnesses (`flow verify` / `verify --json`):** Runs bounded `deny_all()` witness search on pure functions with unproven (`runtime`) `ensure` clauses and emits `"counterexamples"` only when a concrete failing input is verified.
+- **Repo-wide symbol map & reverse impact trace (`flow map`, `flow deps`):** `flow map [dir] [--json]` dumps types, enums, functions, contracts, effects, tests, and capabilities; `flow deps <fn_name> [dir] [--json]` walks the inverted `effects.rs` call graph backward to show impacted callers and tests.
+- **Deterministic micro-benchmarking (`flow bench`):** `flow bench <file.fl> [--fn=<name>] [--arg=<json>] [--iters=<N>] [--json]` reports `min/median/mean/max ms` and exact deterministic VM `fuel_steps`.
+- **Deterministic virtual environment (`flow test --virtual-env`):** In-memory `VirtualEnv` overlay (`[test.mocks.fs]`, `[test.mocks.env]`, `[test.mocks.http]` in `flow.toml`) isolating `read_file`, `write_file`, `exists`, `remove_file`, `env_get`, and `http_*` from disk and network.
+- **Snapshot / golden testing (`std/test` `assert_snapshot` + `flow test --update-snapshots`):** Adds `assert_snapshot(name: String, value: String) -> Unit` (`134` total builtins) storing LF-normalized files under `__snapshots__/<stem>/<name>.snap`.
+- **Tests:** Added `flow-rs/tests/superpowers_tests.rs` (5 integration tests; **78 default / 85 `--features full`** Rust tests across 16 suites).
+
 ## [1.3.0] — 2027-01-01
 ### Added
 - **Modular CLI (`flow-rs/src/cli/`):** Split monolithic `main.rs` (`1,220` → `9` lines) into `help.rs` (single `COMMANDS` registry), `args.rs` (per-command flag validation, empty-value rejection, Levenshtein `"Did you mean?"` hints, per-subcommand `--help`/`-h`), `output.rs` (`NO_COLOR` / `--color=auto|always|never`), `docs_cmd.rs`, and `workflow_cmd.rs`. Kept inside the binary crate so `flow-wasm` stays zero-bloat.
@@ -122,7 +132,8 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 - Initial Rust port (`flow-rs/`) with flat-stack `Copy`-opcode VM, `--max-steps` fuel limit (`R007`), `flow init`/`fmt`/`test`/`repl`/`inspect`/`add`, `extern "cmd:..."`, `std/map`, deny-by-default sandboxing, and cross-platform installers.
 - Frozen Python v0.5 reference oracle (`flow/`, `55/55` tests).
 
-[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/prism-universe/flow-lang/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/prism-universe/flow-lang/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/prism-universe/flow-lang/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/prism-universe/flow-lang/compare/v1.1.0...v1.1.1

@@ -1,6 +1,6 @@
 //! Zero-dependency `flow.toml` project config loader and `flow init` scaffolder.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -27,6 +27,9 @@ pub struct FlowConfig {
     pub timeout_ms: Option<u64>,
     pub cmd_timeout_ms: Option<u64>,
     pub externs: HashMap<String, ExternConfig>,
+    pub mock_fs: BTreeMap<String, String>,
+    pub mock_env: BTreeMap<String, String>,
+    pub mock_http: BTreeMap<String, String>,
 }
 
 /// Strips TOML `#` comments outside single- and double-quoted strings.
@@ -140,6 +143,23 @@ pub fn load_flow_toml(script_path: &str) -> Option<FlowConfig> {
                 _ => {}
             }
             continue;
+        }
+        let unquoted_key = key.trim_matches('"').trim_matches('\'').to_string();
+        let unquoted_val = val.trim_matches('"').trim_matches('\'').to_string();
+        match section.as_str() {
+            "test.mocks.fs" => {
+                cfg.mock_fs.insert(unquoted_key.replace('\\', "/"), unquoted_val);
+                continue;
+            }
+            "test.mocks.env" => {
+                cfg.mock_env.insert(unquoted_key, unquoted_val);
+                continue;
+            }
+            "test.mocks.http" => {
+                cfg.mock_http.insert(unquoted_key, unquoted_val);
+                continue;
+            }
+            _ => {}
         }
 
         if section == "sandbox" || section.is_empty() {

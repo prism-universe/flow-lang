@@ -37,6 +37,13 @@ pub struct CliArgs {
     pub agent: bool,
     pub filter: Option<String>,
     pub changed: bool,
+    pub fuzz: bool,
+    pub fuzz_iters: usize,
+    pub seed: u64,
+    pub virtual_env: bool,
+    pub update_snapshots: bool,
+    pub bench_iters: usize,
+    pub extra_target: Option<String>,
     pub watch_mode: Option<String>,
     pub guide_mode: String,
     pub update_variant: Option<String>,
@@ -168,6 +175,13 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
     let mut agent = false;
     let mut filter: Option<String> = None;
     let mut changed = false;
+    let mut fuzz = false;
+    let mut fuzz_iters: usize = 100;
+    let mut seed: u64 = 42;
+    let mut virtual_env = false;
+    let mut update_snapshots = false;
+    let mut bench_iters: usize = 50;
+    let mut extra_target: Option<String> = None;
     let mut watch_mode: Option<String> = None;
     let mut guide_mode = "full".to_string();
     let mut update_variant: Option<String> = None;
@@ -209,6 +223,18 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
             agent = true;
         } else if arg == "--changed" {
             changed = true;
+        } else if arg == "--fuzz" {
+            fuzz = true;
+        } else if arg == "--virtual-env" {
+            virtual_env = true;
+        } else if arg == "--update-snapshots" {
+            update_snapshots = true;
+        } else if let Some(v) = arg.strip_prefix("--fuzz-iters=") {
+            fuzz_iters = v.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --fuzz-iters value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--seed=") {
+            seed = v.parse::<u64>().map_err(|_| format!("Invalid --seed value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--iters=") {
+            bench_iters = v.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --iters value: {}", v))?;
         } else if arg == "--dry-run" {
             dry_run = true;
         } else if arg == "--slim" {
@@ -276,6 +302,8 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
             return Err(format!("Missing value for flag '{}' (use {}=<value>)", arg, arg));
         } else if file.is_none() {
             file = Some(arg.clone());
+        } else if command == "deps" && extra_target.is_none() {
+            extra_target = Some(arg.clone());
         } else {
             return Err(format!("Unexpected argument: '{}'\nUsage: {}", arg, spec.usage));
         }
@@ -329,6 +357,13 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
         agent,
         filter,
         changed,
+        fuzz,
+        fuzz_iters,
+        seed,
+        virtual_env,
+        update_snapshots,
+        bench_iters,
+        extra_target,
         watch_mode,
         guide_mode,
         update_variant,

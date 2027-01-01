@@ -519,8 +519,21 @@ fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeCh
         .iter()
         .map(|(k, v)| format!("{}:{}", json_escape(k), json_str_array(v)))
         .collect();
+    let witnesses = flow::fuzzer::find_counterexamples(program, checker, 64);
+    let witness_json: Vec<String> = witnesses
+        .iter()
+        .map(|w| {
+            format!(
+                "{{\"fn\":{},\"call\":{},\"code\":{},\"message\":{}}}",
+                json_escape(&w.fn_name),
+                json_escape(&flow::fuzzer::format_failure_call(w)),
+                json_escape(&w.error_code),
+                json_escape(&w.error_message),
+            )
+        })
+        .collect();
     format!(
-        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
+        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"counterexamples\":[{}],\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
         json_escape(&receipt.source_sha256),
         if receipt.policy_ok { "true" } else { "false" },
         if receipt.max_steps.is_some() { "true" } else { "false" },
@@ -532,6 +545,7 @@ fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeCh
         json_str_array(&receipt.missing_capabilities),
         json_str_array(&receipt.required_ffi),
         fn_eff_entries.join(","),
+        witness_json.join(","),
         receipt.proven_count,
         receipt.runtime_count,
         proofs_json.join(",")
@@ -577,6 +591,9 @@ pub fn run() -> ExitCode {
         "gate" => return workflow_cmd::run_gate(&args),
         "watch" => return workflow_cmd::run_watch(&args),
         "test" => return workflow_cmd::run_test_command(&args),
+        "map" => return workflow_cmd::run_map(&args),
+        "deps" => return workflow_cmd::run_deps(&args),
+        "bench" => return workflow_cmd::run_bench(&args),
         "add" => {
             let pkg_path = args.file.as_deref().unwrap();
             return match add_package(pkg_path, args.trust) {
@@ -814,6 +831,14 @@ pub fn run() -> ExitCode {
                     println!("{}", build_verify_json(&receipt, &program, &checker));
                 } else {
                     println!("{}", format_trust_receipt_human(&file_path, &receipt));
+                    for w in flow::fuzzer::find_counterexamples(&program, &checker, 64) {
+                        println!(
+                            "Counterexample: {} violates {} ({})",
+                            flow::fuzzer::format_failure_call(&w),
+                            w.error_code,
+                            w.error_message
+                        );
+                    }
                 }
                 if args.strict_policy && !receipt.policy_ok {
                     return Err(FlowError::new(

@@ -12,6 +12,7 @@ pub mod effects;
 pub mod error;
 pub mod flb;
 pub mod fmt;
+pub mod fuzzer;
 pub mod interop;
 pub mod lexer;
 pub mod loader;

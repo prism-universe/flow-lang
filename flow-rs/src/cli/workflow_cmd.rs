@@ -9,15 +9,20 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use flow::ast::{Program, TopItem};
+use flow::capabilities::collect_capability_details;
 use flow::checker::TypeChecker;
 use flow::compiler::BytecodeCompiler;
-use flow::error::{json_escape, FlowError};
+use flow::effects::{infer_effects, reverse_deps};
+use flow::error::{json_escape, FlowError, SourceSpan};
 use flow::fmt::format_program;
+use flow::fuzzer::{format_failure_call, fuzz_program};
+use flow::interop::json_to_value;
 use flow::lexer::Lexer;
 use flow::loader::load_program;
 use flow::parser::Parser;
 use flow::stdlib::{parse_json, sha256_hex, JsonVal};
-use flow::vm::FlowVM;
+use flow::types::FlowType;
+use flow::vm::{FlowVM, Value, VirtualEnv};
 
 use super::args::CliArgs;
 use super::output::{
@@ -187,6 +192,20 @@ pub fn run_tests_on_file(
         let mut out = io::stdout();
         let mut vm = FlowVM::new(policy.clone(), &mut out);
         vm.result_type_id = result_tid;
+        vm.record_fields = checker.record_fields.clone();
+        let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("default");
+        let base_dir = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        vm.snapshot_dir = Some(base_dir.join("__snapshots__").join(stem).to_string_lossy().to_string());
+        vm.update_snapshots = args.update_snapshots;
+        if args.virtual_env {
+            let mut venv = VirtualEnv::default();
+            if let Some(ref c) = cfg {
+                venv.fs = c.mock_fs.clone();
+                venv.env = c.mock_env.clone();
+                venv.http = c.mock_http.clone();
+            }
+            vm.virtual_env = Some(venv);
+        }
         if let Some(steps) = max_steps {
             vm.set_max_steps(steps);
         }
@@ -292,6 +311,27 @@ pub fn run_test_command(args: &CliArgs) -> ExitCode {
             Err(err) => {
                 print_err(&err, Some(&src), args.json);
                 return exit_code_for_static_error(&err);
+            }
+        }
+        if args.fuzz {
+            if let Ok(program) = load_program(&src, &pstr) {
+                let mut checker = TypeChecker::new();
+                if checker.check(&program).is_ok() {
+                    let (tested, fails) = fuzz_program(&program, &checker, args.fuzz_iters, args.seed);
+                    summary.passed += tested.saturating_sub(fails.len());
+                    for fail in fails {
+                        summary.failed += 1;
+                        let call = format_failure_call(&fail);
+                        summary.failed_details.push((
+                            format!("{}::fuzz({})", pstr, fail.fn_name),
+                            format!("[{}] {} — {}\n{}", fail.error_code, call, fail.error_message, fail.regression_test),
+                        ));
+                        if !args.json {
+                            println!("  FUZZ FAIL  {} [{}] — {}", call, fail.error_code, fail.error_message);
+                            println!("  Minimal regression test:\n{}", fail.regression_test);
+                        }
+                    }
+                }
             }
         }
     }
@@ -570,4 +610,305 @@ fn run_watch_once(args: &CliArgs, target: &Path, mode: &str) -> ExitCode {
         }
     }
     ExitCode::from(worst)
+}
+
+pub fn run_map(args: &CliArgs) -> ExitCode {
+    let target_str = args.file.clone().unwrap_or_else(|| ".".to_string());
+    let target = Path::new(&target_str);
+    if !target.exists() {
+        let err = FlowError::new("IOError", "I001", format!("Path not found: {}", target_str), None);
+        print_err(&err, None, args.json);
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let files = discover_fl_files(target);
+    let mut json_files = Vec::new();
+    for p in &files {
+        let pstr = p.to_string_lossy().to_string();
+        let Ok(src) = fs::read_to_string(p) else { continue };
+        let Ok(prog) = load_program(&src, &pstr) else { continue };
+        let mut checker = TypeChecker::new();
+        if checker.check(&prog).is_err() {
+            continue;
+        }
+        let effs = infer_effects(&prog);
+        let (caps, _ffi) = collect_capability_details(&prog);
+        let mut syms_human = Vec::new();
+        let mut fns_json = Vec::new();
+        let mut types_list = Vec::new();
+        let mut enums_list = Vec::new();
+        let mut tests_list = Vec::new();
+        for item in &prog.items {
+            match item {
+                TopItem::Type(td) => {
+                    types_list.push(td.name.clone());
+                    syms_human.push(format!("  type {}", td.name));
+                }
+                TopItem::Enum(ed) => {
+                    enums_list.push(ed.name.clone());
+                    syms_human.push(format!("  enum {}", ed.name));
+                }
+                TopItem::Fn(f) => {
+                    let (ptys, ret) = &checker.fn_sigs[&f.name];
+                    let ps: Vec<String> = ptys.iter().map(|t| t.to_string()).collect();
+                    let fe = effs.get(&f.name).cloned().unwrap_or_default();
+                    let tag = if fe.is_empty() { "pure".to_string() } else { format!("eff:{}", fe.join(",")) };
+                    let req_n = f.contracts.iter().filter(|c| c.kind == "require").count();
+                    let ens_n = f.contracts.iter().filter(|c| c.kind == "ensure").count();
+                    syms_human.push(format!(
+                        "  fn {}({}) -> {} [{} | req:{} ens:{}]",
+                        f.name, ps.join(", "), ret, tag, req_n, ens_n
+                    ));
+                    fns_json.push(format!(
+                        "{{\"name\":{},\"sig\":{},\"effects\":{},\"require\":{},\"ensure\":{}}}",
+                        json_escape(&f.name),
+                        json_escape(&format!("({}) -> {}", ps.join(", "), ret)),
+                        super::output::json_str_array(&fe),
+                        req_n,
+                        ens_n
+                    ));
+                }
+                TopItem::ExternFn(ext) => {
+                    syms_human.push(format!("  extern fn {}", ext.name));
+                }
+                TopItem::Test(t) => {
+                    tests_list.push(t.name.clone());
+                }
+                _ => {}
+            }
+        }
+        if args.json {
+            json_files.push(format!(
+                "{{\"file\":{},\"types\":{},\"enums\":{},\"capabilities\":{},\"tests\":{},\"functions\":[{}]}}",
+                json_escape(&pstr),
+                super::output::json_str_array(&types_list),
+                super::output::json_str_array(&enums_list),
+                super::output::json_str_array(&caps),
+                super::output::json_str_array(&tests_list),
+                fns_json.join(",")
+            ));
+        } else {
+            let cap_lbl = if caps.is_empty() { "pure".to_string() } else { format!("caps: {}", caps.join(", ")) };
+            println!("{} ({} · {} test(s))", pstr, cap_lbl, tests_list.len());
+            for line in syms_human {
+                println!("{}", line);
+            }
+        }
+    }
+    if args.json {
+        println!("{{\"ok\":true,\"files\":[{}]}}", json_files.join(","));
+    }
+    ExitCode::from(EXIT_OK)
+}
+
+pub fn run_deps(args: &CliArgs) -> ExitCode {
+    let target_sym = args.file.as_deref().unwrap_or("");
+    let scope_str = args.extra_target.clone().unwrap_or_else(|| ".".to_string());
+    let scope = Path::new(&scope_str);
+    if !scope.exists() {
+        let err = FlowError::new("IOError", "I001", format!("Path not found: {}", scope_str), None);
+        print_err(&err, None, args.json);
+        return ExitCode::from(EXIT_USAGE);
+    }
+    let files = discover_fl_files(scope);
+    let mut hits_json = Vec::new();
+    let mut total_hits = 0usize;
+    for p in &files {
+        let pstr = p.to_string_lossy().to_string();
+        let Ok(src) = fs::read_to_string(p) else { continue };
+        let Ok(prog) = load_program(&src, &pstr) else { continue };
+        let has_target = prog.items.iter().any(|it| match it {
+            TopItem::Fn(f) => f.name == target_sym,
+            TopItem::ExternFn(e) => e.name == target_sym,
+            _ => false,
+        });
+        if !has_target {
+            continue;
+        }
+        let (callers, tests) = reverse_deps(&prog, target_sym);
+        total_hits += 1;
+        if args.json {
+            hits_json.push(format!(
+                "{{\"file\":{},\"affected_functions\":{},\"affected_tests\":{}}}",
+                json_escape(&pstr),
+                super::output::json_str_array(&callers),
+                super::output::json_str_array(&tests)
+            ));
+        } else {
+            println!("{} — impact of '{}'", pstr, target_sym);
+            println!(
+                "  callers: {}",
+                if callers.is_empty() { "none".to_string() } else { callers.join(", ") }
+            );
+            println!(
+                "  tests:   {}",
+                if tests.is_empty() { "none".to_string() } else { tests.join(", ") }
+            );
+        }
+    }
+    if args.json {
+        println!(
+            "{{\"ok\":true,\"target\":{},\"matches\":[{}]}}",
+            json_escape(target_sym),
+            hits_json.join(",")
+        );
+    } else if total_hits == 0 {
+        println!("No declaration named '{}' found under {}", target_sym, scope_str);
+    }
+    ExitCode::from(EXIT_OK)
+}
+
+pub fn run_bench(args: &CliArgs) -> ExitCode {
+    let file_path = args.file.clone().unwrap();
+    let src = match fs::read_to_string(&file_path) {
+        Ok(s) => s,
+        Err(_) => {
+            let err = FlowError::new("IOError", "I001", format!("File not found: {}", file_path), None);
+            print_err(&err, None, args.json);
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    let program = match load_program(&src, &file_path) {
+        Ok(p) => p,
+        Err(e) => {
+            print_err(&e, Some(&src), args.json);
+            return exit_code_for_static_error(&e);
+        }
+    };
+    let mut checker = TypeChecker::new();
+    if let Err(e) = checker.check(&program) {
+        print_err(&e, Some(&src), args.json);
+        return exit_code_for_static_error(&e);
+    }
+    let result_tid = compute_result_tid(&checker);
+    let rec_fields = checker.record_fields.clone();
+    let fn_sig = args.fn_name.as_ref().and_then(|n| checker.fn_sigs.get(n).cloned());
+    if let Some(ref fname) = args.fn_name {
+        if fn_sig.is_none() {
+            let err = FlowError::new("CliError", "R006", format!("Function '{}' not found in {}", fname, file_path), None);
+            print_err(&err, None, args.json);
+            return ExitCode::from(EXIT_USAGE);
+        }
+    }
+
+    let call_args_template: Vec<Value> = if let (Some(ref fname), Some((ref ptys, _))) = (&args.fn_name, &fn_sig) {
+        match args.fn_arg_json.as_deref() {
+            None if ptys.is_empty() => Vec::new(),
+            None => {
+                let err = FlowError::new("CliError", "R006", format!("Function '{}' expects {} arg(s); pass --arg=<json>", fname, ptys.len()), None);
+                print_err(&err, None, args.json);
+                return ExitCode::from(EXIT_USAGE);
+            }
+            Some(raw) => {
+                let jv = match parse_json(raw) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let err = FlowError::new("CliError", "R006", format!("Invalid --arg JSON: {}", e), None);
+                        print_err(&err, None, args.json);
+                        return ExitCode::from(EXIT_USAGE);
+                    }
+                };
+                match jv {
+                    JsonVal::Arr(items) if items.len() == ptys.len() => {
+                        let mut out = Vec::with_capacity(items.len());
+                        for (it, ty) in items.iter().zip(ptys.iter()) {
+                            match json_to_value(it, ty, &rec_fields, result_tid) {
+                                Ok(v) => out.push(v),
+                                Err(e) => {
+                                    let err = FlowError::new("CliError", "R006", format!("Argument type error: {}", e), None);
+                                    print_err(&err, None, args.json);
+                                    return ExitCode::from(EXIT_USAGE);
+                                }
+                            }
+                        }
+                        out
+                    }
+                    single if ptys.len() == 1 => match json_to_value(&single, &ptys[0], &rec_fields, result_tid) {
+                        Ok(v) => vec![v],
+                        Err(e) => {
+                            let err = FlowError::new("CliError", "R006", format!("Argument type error: {}", e), None);
+                            print_err(&err, None, args.json);
+                            return ExitCode::from(EXIT_USAGE);
+                        }
+                    },
+                    _ => {
+                        let err = FlowError::new("CliError", "R006", format!("Function '{}' expects {} argument(s)", fname, ptys.len()), None);
+                        print_err(&err, None, args.json);
+                        return ExitCode::from(EXIT_USAGE);
+                    }
+                }
+            }
+        }
+    } else {
+        Vec::new()
+    };
+
+    let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
+        .with_proofs(&checker.contract_proofs)
+        .compile(&program);
+    let (policy, max_steps) = build_policy_and_steps(args, &file_path);
+    let budget = max_steps.unwrap_or(50_000_000);
+    let span = SourceSpan { file: file_path.clone(), line: 1, col: 1, end_line: 1, end_col: 1 };
+    let fn_slot = args.fn_name.as_ref().and_then(|n| module.global_names.iter().position(|g| g == n));
+
+    let mut times_ms = Vec::with_capacity(args.bench_iters);
+    let mut fuel_used = 0u64;
+    for _ in 0..args.bench_iters {
+        let mut sink = io::sink();
+        let mut vm = FlowVM::new(policy.clone(), &mut sink);
+        vm.result_type_id = result_tid;
+        vm.record_fields = rec_fields.clone();
+        vm.set_max_steps(budget);
+        let t0 = Instant::now();
+        let run_res = if let Some(slot) = fn_slot {
+            if let Err(e) = vm.run(&module) {
+                print_err(&e, Some(&src), args.json);
+                return exit_code_for_error(&e);
+            }
+            let callee = vm.get_global(slot).cloned().unwrap();
+            let before = vm.remaining_steps;
+            let t_fn = Instant::now();
+            let r = vm.call_value(callee, call_args_template.clone(), &span);
+            let elapsed = t_fn.elapsed().as_secs_f64() * 1000.0;
+            fuel_used = before.saturating_sub(vm.remaining_steps);
+            times_ms.push(elapsed);
+            r.map(|_| Value::Unit)
+        } else {
+            let r = vm.run(&module);
+            let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+            fuel_used = budget.saturating_sub(vm.remaining_steps);
+            times_ms.push(elapsed);
+            r
+        };
+        if let Err(e) = run_res {
+            print_err(&e, Some(&src), args.json);
+            return exit_code_for_error(&e);
+        }
+    }
+
+    times_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let min_ms = times_ms[0];
+    let med_ms = times_ms[times_ms.len() / 2];
+    let max_ms = times_ms[times_ms.len() - 1];
+    let mean_ms = times_ms.iter().sum::<f64>() / times_ms.len() as f64;
+    let label = args.fn_name.as_deref().unwrap_or(file_path.as_str());
+
+    if args.json {
+        println!(
+            "{{\"ok\":true,\"target\":{},\"iters\":{},\"fuel_steps\":{},\"min_ms\":{:.4},\"median_ms\":{:.4},\"mean_ms\":{:.4},\"max_ms\":{:.4}}}",
+            json_escape(label),
+            args.bench_iters,
+            fuel_used,
+            min_ms,
+            med_ms,
+            mean_ms,
+            max_ms
+        );
+    } else {
+        println!(
+            "bench {} ({} iters)\n  fuel:   {} VM steps (deterministic)\n  time:   min {:.3} ms · median {:.3} ms · mean {:.3} ms · max {:.3} ms",
+            label, args.bench_iters, fuel_used, min_ms, med_ms, mean_ms, max_ms
+        );
+    }
+    let _ = FlowType::Unit;
+    ExitCode::from(EXIT_OK)
 }

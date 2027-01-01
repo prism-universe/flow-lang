@@ -1,6 +1,6 @@
 # Flow Language Specification — v1.0.0
 
-**Status:** Stable (`1.x`, current `1.3.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
+**Status:** Stable (`1.x`, current `1.4.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
 
 ---
 
@@ -82,6 +82,14 @@ cmd_timeout_ms = 5000
 # Optional resource envelope:
 # max_mem_mb = 64
 # timeout_ms = 5000
+
+# Optional test-only virtual environment mocks (activated via flow test --virtual-env):
+# [test.mocks.fs]
+# "config.txt" = "mock-value"
+# [test.mocks.env]
+# API_MODE = "staging"
+# [test.mocks.http]
+# "https://api.example.com/health" = "{\"ok\":true}"
 
 # Optional per-extern override:
 # [extern.analyze]

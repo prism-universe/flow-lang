@@ -60,18 +60,18 @@ To ship a single native binary with zero external Cargo dependencies in the core
 
 ---
 
-## Key Numbers (`v1.3.0`)
+## Key Numbers (`v1.4.0`)
 
 | Metric | Value |
 | :--- | :--- |
 | External Cargo crates in default build | **0** (`std` + OS entropy APIs only) |
-| Active Rust engine (`flow-rs/src/`) | **33 files, 17,535 lines** |
-| Standard library surface | **25 modules (20 zero-dep), 133 builtins** |
+| Active Rust engine (`flow-rs/src/`) | **34 files, 18,718 lines** |
+| Standard library surface | **25 modules (20 zero-dep), 134 builtins** |
 | Error codes (`playground/docs/errors.json`) | **46** (incl. `R008`–`R010`) |
 | Slim binary size (Windows) | **~2.38 MB** (`2,493,952` B; `970,895` B zipped, `v1.2.0` baseline) |
 | Full binary archive size (Windows) | **~4.49 MB** zipped (`4,705,356` B, `v1.2.0` baseline) |
 | Browser playground WASM | **~592 KB** (zero external deps, GitHub Pages) |
-| Native Rust tests (`flow-rs/tests/`) | **73 default / 80 `--features full`** |
+| Native Rust tests (`flow-rs/tests/`) | **78 default / 85 `--features full`** |
 | Python v0.5 oracle test suite | **55/55 passing** |
 | Differential oracle parity (`diff_oracle.py`) | **11/11 matched** |
 | `fib(22)` vs Python v0.5 oracle VM | **`31.3x` faster** (`29.34 ms` vs `918.13 ms`, incl. spawn) |

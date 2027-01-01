@@ -89,7 +89,10 @@ flowchart LR
 | `flow bind --pyi\|--dts\|--json-schema main.fl` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions & records |
 | `flow fix --write main.fl` | Apply machine-applicable error patches and re-check |
 | `flow inspect --json main.fl` | Export types, enums, signatures, `std_modules`, proofs & capabilities |
-| `flow test [file.fl\|dir] [--filter=<substr>] [--changed]` | Discover and run inline `test "name" { ... }` blocks (with SHA-256 + import hash caching via `.flow-cache/`) |
+| `flow test [file.fl\|dir] [--filter=<substr>] [--changed] [--fuzz] [--virtual-env] [--update-snapshots]` | Discover and run `test` blocks (SHA-256 + import caching, contract-driven fuzzing & shrinking, in-memory FS/env/HTTP mocks, golden snapshots) |
+| `flow bench <file.fl> [--fn=<name>] [--arg=<json>] [--iters=<N>] [--json]` | Benchmark wall-clock ms and exact deterministic VM fuel instructions |
+| `flow map [dir\|file.fl] [--json]` | Compact repo-wide symbol, contract, effect, and capability map |
+| `flow deps <fn_name> [dir\|file.fl] [--json]` | Transitive reverse call-graph impact (affected callers & tests) |
 | `flow gate [file.fl\|dir] [--strict-policy] [--json]` | Single CI/agent verification gate: `fmt --check` → `check` → `verify` → `test` |
 | `flow fmt [--write\|--check] main.fl` | Canonical zero-config formatting (`--check` exits `3` on diff) |
 | `flow watch <file.fl\|dir> [--run\|--test\|--verify\|--check]` | Zero-dep 250 ms polling loop for live feedback on save |
@@ -147,7 +150,7 @@ res = flow_lang.run(
 <details>
 <summary><b>Stdlib &amp; optional Cargo feature profiles</b></summary>
 
-- **20 zero-dep modules (133 total builtins across 25 modules):** `fs` (`read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file`), `json` (`json_stringify`, list getters), `str`, `math` (`sin`, `cos`, `log`, `clamp_*`), `list`, `map`, `hash` (`sha256`, `sha512`, `hmac_sha256`), `time` (mock clock + ISO-8601), `base64`, `bytes`, `path`, `url`, `template`, `log`, `uuid` (OS entropy), `csv` (RFC 4180 + `csv_stringify`), `toml`, `yaml`, `test` (`assert_eq`/`assert_ok`/`assert_err`/`approx_eq`), `env` — plus pure `cosine_similarity` in `std/ai`.
+- **20 zero-dep modules (134 total builtins across 25 modules):** `fs` (`read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file`), `json` (`json_stringify`, list getters), `str`, `math` (`sin`, `cos`, `log`, `clamp_*`), `list`, `map`, `hash` (`sha256`, `sha512`, `hmac_sha256`), `time` (mock clock + ISO-8601), `base64`, `bytes`, `path`, `url`, `template`, `log`, `uuid` (OS entropy), `csv` (RFC 4180 + `csv_stringify`), `toml`, `yaml`, `test` (`assert_eq`/`assert_ok`/`assert_err`/`approx_eq`/`assert_snapshot`), `env` — plus pure `cosine_similarity` in `std/ai`.
 - **5 opt-in features** (`cargo build --release --manifest-path flow-rs/Cargo.toml --features <name>`):
   `regex` (`std/regex`, incl. `regex_captures`), `http` (`std/http`, `ureq`+`rustls`), `sqlite` (`std/sqlite`, bundled + parameterized `db_*_params`), `wasm` (`std/wasm`, fuel-metered `wasmi` + string ABI), `ai` (`std/ai` LLM calls), or `full`.
 </details>
@@ -186,7 +189,8 @@ res = flow_lang.run(
 | [`flow-rs/src/bind.rs`](flow-rs/src/bind.rs) | Typed host binding generator (`--pyi`, `--dts`, `--json-schema`) |
 | [`flow-rs/src/interop.rs`](flow-rs/src/interop.rs) | Hardened `extern` adapters (`cmd:`, `cmd-raw:`, pooled NDJSON `cmd-worker:`), `env_clear()`, threaded stdin, strict JSON |
 | [`flow-rs/src/cli/`](flow-rs/src/cli/) | Modular CLI (`help.rs` registry, `args.rs` + Levenshtein hints, `docs_cmd.rs`, `workflow_cmd.rs`, exit codes `0`–`5`) |
-| [`flow-rs/tests/`](flow-rs/tests/) | 15 integration suites: audit regressions, CLI robustness, VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interop, resource envelope/replay, effects/aliased modules, `.flb` bytecode, `docs_sync` (`73` default / `80` `--features full`) |
+| [`flow-rs/src/fuzzer.rs`](flow-rs/src/fuzzer.rs) | Contract-driven fuzzer (`SplitMix64`), automatic shrinking & verified counterexample witnesses |
+| [`flow-rs/tests/`](flow-rs/tests/) | 16 integration suites: audit regressions, CLI robustness, `superpowers_tests` (`map`/`deps`/`bench`/`fuzz`/snapshots/`--virtual-env`), VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interop, resource envelope/replay, effects/aliased modules, `.flb` bytecode, `docs_sync` (`78` default / `85` `--features full`) |
 | [`registry/index.json`](registry/index.json) | Static registry prototype (1 sample package, `postinstall: false`) |
 
 ---
@@ -195,4 +199,4 @@ res = flow_lang.run(
 
 [SPEC v1.0](docs/SPEC_v1.0.md) · [Getting Started](docs/GETTING_STARTED.md) · [Examples](docs/EXAMPLES.md) · [Story of Flow](docs/FLOW_DOCUMENTARY.md) · [Distribution](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [License (Apache-2.0)](LICENSE)
 
-*Layout: `flow-rs/` (33 files, 17,535 lines, 73 default / 80 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
+*Layout: `flow-rs/` (34 files, 18,718 lines, 78 default / 85 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*

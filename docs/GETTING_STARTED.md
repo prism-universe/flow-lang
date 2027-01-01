@@ -106,7 +106,10 @@ cmd_timeout_ms = 5000
 | `flow bind <file.fl> --pyi\|--dts\|--json-schema` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions and records. |
 | `flow fix <file.fl> [--write] [--json]` | Iteratively apply machine-applicable `FlowError.replacement` patches (BOM-safe) and re-check. |
 | `flow inspect --json <file.fl>` | Emit full schema: types, enums, functions, externs, tests, `std_modules`, `enabled_features`, `required_capabilities`, `required_ffi`, and `contract_proofs`. |
-| `flow test [file.fl\|dir] [--filter=<substr>] [--changed] [--json]` | Discover and run `test "name" { ... }` blocks across a file or directory; `--changed` caches SHA-256 + transitive import hashes in `.flow-cache/`. |
+| `flow test [file.fl\|dir] [--filter=<substr>] [--changed] [--fuzz] [--virtual-env] [--update-snapshots] [--json]` | Discover and run `test` blocks across a file or directory; `--changed` caches SHA-256 + import hashes; `--fuzz` generates contract-guided inputs & shrinks failures; `--virtual-env` uses in-memory `[test.mocks.*]`; `--update-snapshots` updates `__snapshots__/*.snap`. |
+| `flow bench <file.fl> [--fn=<name>] [--arg=<json>] [--iters=<N>] [--json]` | Report wall-clock timing (`min/median/mean/max ms`) and exact deterministic VM `fuel_steps`. |
+| `flow map [dir\|file.fl] [--json]` | Dump compact repo-wide symbol, contract, effect, and capability map. |
+| `flow deps <fn_name> [dir\|file.fl] [--json]` | Trace transitive reverse call-graph impact (affected callers & tests) for a function. |
 | `flow gate [file.fl\|dir] [--strict-policy] [--json]` | Run the single CI/agent gate: `fmt --check` → `check` → `verify` → `test`. |
 | `flow fmt <file.fl> [--write\|--check]` | Format source to canonical Flow style (`--check` exits `3` on diff without modifying the file). |
 | `flow watch <file.fl\|dir> [--run\|--test\|--verify\|--check]` | Zero-dep 250 ms polling loop re-checking/running/testing/verifying on save. |
@@ -232,7 +235,7 @@ Import local files with `import "./helpers.fl"` or aliased as `import "./helpers
 | `std/csv` | `csv_parse` (RFC 4180), `csv_stringify` | pure |
 | `std/toml` | `toml_parse`, `toml_get_str`, `toml_get_int` (flat + `[section]` dot keys) | pure |
 | `std/yaml` | `yaml_parse`, `yaml_stringify` (nested dot-key subset) | pure |
-| `std/test` | `assert_eq`, `assert_ok`, `assert_err`, `approx_eq` | pure |
+| `std/test` | `assert_eq`, `assert_ok`, `assert_err`, `approx_eq`, `assert_snapshot` | pure |
 | `std/hash` | `sha256`, `sha512`, `hmac_sha256` | pure |
 | `std/time` | `unix_time_ms`, `format_iso8601`, `parse_iso8601`, `add_seconds`, `diff_ms`, `set_mock_clock_ms`, `clear_mock_clock` | pure |
 | `std/fs` | `read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file` | `fs.read`, `fs.write` |

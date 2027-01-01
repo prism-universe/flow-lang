@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "flow_version": "1.3.0",
-  "generated_from": {"builtins": 133, "modules": 25, "error_codes": 46},
+  "flow_version": "1.4.0",
+  "generated_from": {"builtins": 134, "modules": 25, "error_codes": 46},
   "modules": [
     {"id":"core","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["print","str","len","len_str","range","push","concat","map","filter","reduce","assert"]},
     {"id":"std/fs","feature":null,"wasm_status":"denied","capabilities":["fs.read","fs.write"],"builtins":["read_file","write_file","exists","list_dir","mkdir_all","remove_file"]},
@@ -22,7 +22,7 @@
     {"id":"std/csv","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["csv_parse","csv_stringify"]},
     {"id":"std/toml","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["toml_parse","toml_get_str","toml_get_int"]},
     {"id":"std/yaml","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["yaml_parse","yaml_stringify"]},
-    {"id":"std/test","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["assert_eq","assert_ok","assert_err","approx_eq"]},
+    {"id":"std/test","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["assert_eq","assert_ok","assert_err","approx_eq","assert_snapshot"]},
     {"id":"std/env","feature":null,"wasm_status":"denied","capabilities":["env.read"],"builtins":["env_get"]},
     {"id":"std/http","feature":"http","wasm_status":"native_feature","capabilities":["net.http"],"builtins":["http_get","http_post","http_request"]},
     {"id":"std/regex","feature":"regex","wasm_status":"native_feature","capabilities":[],"builtins":["regex_match","regex_find","regex_find_all","regex_replace","regex_captures"]},
@@ -149,6 +149,7 @@
     {"name":"assert_eq","module":"std/test","signature":"(A, A, String) -> Unit","type_params":["A"],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"assert_err","module":"std/test","signature":"(Result<A, B>, String) -> Unit","type_params":["A","B"],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"assert_ok","module":"std/test","signature":"(Result<A, B>, String) -> Unit","type_params":["A","B"],"capability":null,"feature":null,"wasm_status":"ok"},
+    {"name":"assert_snapshot","module":"std/test","signature":"(String, String) -> Unit","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"b64_decode","module":"std/base64","signature":"(String) -> Result<String, String>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"b64_encode","module":"std/base64","signature":"(String) -> String","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},
     {"name":"bytes_concat","module":"std/bytes","signature":"(List<Int>, List<Int>) -> List<Int>","type_params":[],"capability":null,"feature":null,"wasm_status":"ok"},

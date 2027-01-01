@@ -9,8 +9,8 @@ Everything needed to release, install, and distribute **Flow (`flow-rs`)** acros
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds and publishes **both** variants when you push a version tag:
 
 ```powershell
-git tag v1.3.0
-git push origin v1.3.0
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
 Artifacts produced for each release across all 4 targets + checksums:

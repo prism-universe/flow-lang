@@ -28,6 +28,6 @@ Report privately via **GitHub Security Advisories** (`Security` tab → *Report 
 ## Supported Versions
 | Version | Supported |
 | :--- | :--- |
-| `1.3.x` | Yes |
-| `1.2.x` | Security fixes only (upgrade to `1.3.x`) |
-| `< 1.2` | No (upgrade to `1.3.x`) |
+| `1.4.x` | Yes |
+| `1.3.x` | Security fixes only (upgrade to `1.4.x`) |
+| `< 1.3` | No (upgrade to `1.4.x`) |

@@ -144,6 +144,14 @@ struct CallFrame {
 
 pub type HostCallback = Rc<dyn Fn(&ExternAdapterSpec, &[Value], &SourceSpan) -> Result<Value, FlowError>>;
 
+/// Deterministic in-memory virtual environment for isolated tests (`--virtual-env`).
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEnv {
+    pub fs: std::collections::BTreeMap<String, String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    pub http: std::collections::BTreeMap<String, String>,
+}
+
 pub struct FlowVM<'a> {
     pub stack: Vec<Value>,
     frames: Vec<CallFrame>,
@@ -165,6 +173,9 @@ pub struct FlowVM<'a> {
     pub record_fields: HashMap<String, HashMap<String, FlowType>>,
     pub recorder: Option<TraceRecorder>,
     pub replayer: Option<TraceReplayer>,
+    pub virtual_env: Option<VirtualEnv>,
+    pub snapshot_dir: Option<String>,
+    pub update_snapshots: bool,
     workers: RefCell<WorkerPool>,
     #[cfg(feature = "sqlite")]
     pub sqlite_mem: Option<rusqlite::Connection>,
@@ -194,6 +205,9 @@ impl<'a> FlowVM<'a> {
             record_fields: HashMap::new(),
             recorder: None,
             replayer: None,
+            virtual_env: None,
+            snapshot_dir: None,
+            update_snapshots: false,
             workers: RefCell::new(WorkerPool::default()),
             #[cfg(feature = "sqlite")]
             sqlite_mem: None,

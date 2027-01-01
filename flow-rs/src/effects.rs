@@ -228,3 +228,84 @@ pub fn infer_effects(program: &Program) -> BTreeMap<String, Vec<String>> {
         .map(|(k, v)| (k, v.into_iter().collect()))
         .collect()
 }
+
+/// Builds the direct user-function call graph (caller -> sorted callees).
+pub fn call_graph(program: &Program) -> BTreeMap<String, Vec<String>> {
+    let mut externs = BTreeSet::new();
+    let mut user_fns = BTreeSet::new();
+    for item in &program.items {
+        match item {
+            TopItem::ExternFn(e) => { externs.insert(e.name.clone()); }
+            TopItem::Fn(f) => { user_fns.insert(f.name.clone()); }
+            _ => {}
+        }
+    }
+    let mut graph = BTreeMap::new();
+    for item in &program.items {
+        if let TopItem::Fn(f) = item {
+            let mut effs = BTreeSet::new();
+            let mut callees = BTreeSet::new();
+            let mut param_scope = BTreeSet::new();
+            for p in &f.params {
+                param_scope.insert(p.name.clone());
+            }
+            let mut locals = vec![param_scope];
+            for c in &f.contracts {
+                collect_refs_expr(&c.expr, &externs, &user_fns, &mut locals, &mut effs, &mut callees);
+            }
+            collect_refs_block(&f.body, &externs, &user_fns, &mut locals, &mut effs, &mut callees);
+            graph.insert(f.name.clone(), callees.into_iter().collect());
+        }
+    }
+    graph
+}
+
+/// Computes transitive reverse dependencies of `target` (function or extern name):
+/// returns `(affected_functions, affected_test_names)`.
+pub fn reverse_deps(program: &Program, target: &str) -> (Vec<String>, Vec<String>) {
+    let mut externs = BTreeSet::new();
+    let mut user_fns = BTreeSet::new();
+    for item in &program.items {
+        match item {
+            TopItem::ExternFn(e) => { externs.insert(e.name.clone()); }
+            TopItem::Fn(f) => { user_fns.insert(f.name.clone()); }
+            _ => {}
+        }
+    }
+    let cg = call_graph(program);
+    let mut rev: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for (caller, callees) in &cg {
+        for callee in callees {
+            rev.entry(callee.clone()).or_default().insert(caller.clone());
+        }
+    }
+
+    let mut impacted: BTreeSet<String> = BTreeSet::new();
+    let mut stack = vec![target.to_string()];
+    while let Some(cur) = stack.pop() {
+        if let Some(callers) = rev.get(&cur) {
+            for c in callers {
+                if impacted.insert(c.clone()) {
+                    stack.push(c.clone());
+                }
+            }
+        }
+    }
+
+    let mut affected_tests = BTreeSet::new();
+    let mut target_set = impacted.clone();
+    target_set.insert(target.to_string());
+    for item in &program.items {
+        if let TopItem::Test(t) = item {
+            let mut effs = BTreeSet::new();
+            let mut callees = BTreeSet::new();
+            let mut locals = vec![BTreeSet::new()];
+            collect_refs_block(&t.body, &externs, &user_fns, &mut locals, &mut effs, &mut callees);
+            if callees.iter().any(|c| target_set.contains(c)) {
+                affected_tests.insert(t.name.clone());
+            }
+        }
+    }
+
+    (impacted.into_iter().collect(), affected_tests.into_iter().collect())
+}
