@@ -1114,16 +1114,27 @@
     .ref-details summary {
       cursor: pointer;
       user-select: none;
+      list-style: none;
       color: var(--muted);
       font-family: var(--mono);
       font-size: 11px;
       display: inline-flex;
       align-items: center;
-      gap: 5px;
-      padding: 2px 4px;
+      gap: 6px;
+      padding: 3px 8px;
+      border: 1px solid var(--border);
       border-radius: 4px;
+      background: var(--panel);
+      transition: color 0.12s, border-color 0.12s, background 0.12s;
     }
-    .ref-details summary:hover { color: var(--accent); background: var(--accent-bg); }
+    .ref-details summary::-webkit-details-marker { display: none; }
+    .ref-details summary::before {
+      content: "▸";
+      font-size: 10px;
+      transition: transform 0.14s ease;
+    }
+    .ref-details[open] > summary::before { transform: rotate(90deg); }
+    .ref-details summary:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
     .ref-details[open] > .code-wrap { margin-top: 6px; }
     .ref-status {
       display: flex;
@@ -1651,7 +1662,7 @@
           .filter((e) => e.isIntersecting)
           .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
         if (hit && hit.target.id) setActiveSideId(hit.target.id);
-      }, { root: mainPaneEl, rootMargin: "-10% 0px -70% 0px", threshold: 0 });
+      }, { root: mainPaneEl, rootMargin: "-10% 0px -55% 0px", threshold: 0 });
       targets.forEach((el) => spyObserver.observe(el));
     }
     function flashElement(el) {
@@ -1764,8 +1775,16 @@
             btn.innerHTML = `<span class="nav-lbl">${escapeHtml(it)}</span>`;
             btn.onclick = () => {
               closeMobileNav();
-              setActiveSideId(prefix + it);
-              flashElement(document.getElementById(prefix + it));
+              const targetId = prefix + it;
+              if (!document.getElementById(targetId)) {
+                refSection = "all";
+                refFilter = "all";
+                refErrGroup = "all";
+                refQuery = "";
+                renderReferenceShell();
+              }
+              setActiveSideId(targetId);
+              flashElement(document.getElementById(targetId));
             };
             det.appendChild(btn);
           }
@@ -2334,13 +2353,16 @@
 
           const sec = document.createElement("section");
           sec.setAttribute("aria-labelledby", `ref-h-${m.id}`);
-          const wsCls = m.wasm_status === "ok" ? "ok" : m.wasm_status === "denied" ? "warn" : "";
+          const isPartialAi = m.id === "std/ai";
+          const wsCls = isPartialAi ? "warn" : (m.wasm_status === "ok" ? "ok" : m.wasm_status === "denied" ? "warn" : "");
+          const wsLabel = isPartialAi ? "partial WASM" : (m.wasm_status === "ok" ? "WASM ok" : m.wasm_status === "denied" ? "sandboxed" : "native");
+          const wsTitle = isPartialAi ? "cosine_similarity runs pure in WASM; LLM calls require --features ai + net.http" : "Browser WASM runtime status";
           const head = document.createElement("div");
           head.className = "ref-section-head";
           head.id = `ref-mod-${m.id}`;
           head.innerHTML = `
             <h3 id="ref-h-${escapeHtml(m.id)}">${escapeHtml(m.id)}</h3>
-            <span class="pill ${wsCls}" title="Browser WASM runtime status">${escapeHtml(m.wasm_status === "ok" ? "WASM ok" : m.wasm_status === "denied" ? "sandboxed" : "native")}</span>
+            <span class="pill ${wsCls}" title="${escapeHtml(wsTitle)}">${escapeHtml(wsLabel)}</span>
             ${m.feature ? `<span class="pill" title="Requires Cargo feature">--features ${escapeHtml(m.feature)}</span>` : ""}
             ${m.capabilities.length ? `<span class="pill warn" title="Required sandbox capability">${escapeHtml(m.capabilities.join(", "))}</span>` : ""}
             <button type="button" class="anchor-btn" data-anchor="ref=${escapeHtml(m.id)}" title="Copy deep link to ${escapeHtml(m.id)}" aria-label="Copy link to ${escapeHtml(m.id)}">#</button>
@@ -2434,7 +2456,13 @@
       });
 
       if (refSection === "modules") {
-        // intentionally omitted
+        const note = document.createElement("div");
+        note.className = "ref-note";
+        note.innerHTML = `<span>Viewing standard library modules only — ${refData.errors.length} diagnostic error codes are available under Errors.</span><button type="button" class="btn sm outlined" id="jumpErrTabBtn">Show Error Codes →</button>`;
+        body.appendChild(note);
+        note.querySelector("#jumpErrTabBtn").onclick = () => {
+          refSection = "errors"; refErrGroup = "all"; renderReferenceShell(); mainPaneEl.scrollTop = 0;
+        };
       } else if (refSection === "all" && refFilter !== "all" && !q) {
         const note = document.createElement("div");
         note.className = "ref-note";
