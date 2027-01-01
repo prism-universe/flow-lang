@@ -4,6 +4,31 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 
 ## [Unreleased]
 
+## [1.3.0] — 2027-01-01
+### Added
+- **Modular CLI (`flow-rs/src/cli/`):** Split monolithic `main.rs` (`1,220` → `9` lines) into `help.rs` (single `COMMANDS` registry), `args.rs` (per-command flag validation, empty-value rejection, Levenshtein `"Did you mean?"` hints, per-subcommand `--help`/`-h`), `output.rs` (`NO_COLOR` / `--color=auto|always|never`), `docs_cmd.rs`, and `workflow_cmd.rs`. Kept inside the binary crate so `flow-wasm` stays zero-bloat.
+- **Standardized CLI exit codes (`0`–`5`):** `0` success, `1` runtime error/test failure, `2` CLI usage/invalid flag/missing file (`I001`), `3` static error (lex/parse/import/type/static `C001`–`C002`, or `fmt --check` diff), `4` sandbox policy (`--strict-policy`) or `.flb` integrity refusal, `5` deterministic replay mismatch (`R010`).
+- **Compiler-generated onboarding & offline docs:**
+  - `flow guide [--ai|--compact|--json]` emitting syntax rules, real gotchas, and **only** modules/features compiled into the active binary (clearly noting `std/ai` `cosine_similarity`-only status on slim builds).
+  - `flow explain <CODE> [--json]` (offline lookup from embedded `playground/docs/errors.json`, case-insensitive).
+  - `flow doc [module|builtin] [--json]` (live signatures/capabilities/feature flags + embedded `modules.json`, shorthand `flow doc map` supported).
+- **Project templates & agent bootstrap:** `flow init [dir] [--template=cli|pipeline|worker|api] [--agent]` (generates `worker.py` for `worker`, and `AGENTS.md` from live `flow guide --ai` output with `--agent`).
+- **Daily-driver CI/agent workflows:**
+  - `flow fmt <file.fl> --check` (BOM-safe non-mutating check exiting `3` on diff).
+  - Directory-aware `flow test [file.fl|dir] [--filter=<substr>] [--changed] [--json]` with SHA-256 + transitive local-import hash caching in `.flow-cache/test-hashes.json` (cache skipped automatically when `--filter` is active).
+  - `flow gate [file.fl|dir] [--strict-policy] [--json]` running `fmt --check` → `check` → `verify` → `test`.
+  - `flow watch <file.fl|dir> [--run|--test|--verify|--check]` (zero-dep 250 ms mtime polling loop).
+  - `flow doctor [dir] [--json]` (variant, features, `PATH` shadowing, `flow.toml`, `flow.lock`, `extern` executables).
+  - `flow completions <powershell|bash|zsh|fish>` generated directly from `COMMANDS`.
+- **Tests:** Added `flow-rs/tests/cli_robustness_tests.rs` (6 integration tests; **73 default / 80 `--features full`** Rust tests across 15 suites).
+
+### Fixed
+- `flow test` / `flow gate` now honor `flow.toml` `max_mem_mb` and `timeout_ms` consistently with `flow run`.
+- `flow fmt --check` and `flow gate` strip leading UTF-8 BOM (`\u{feff}`) before diffing against canonical formatter output.
+- `flow test --changed` no longer poisons `.flow-cache/test-hashes.json` when combined with `--filter`.
+- `flow doctor` fails fast with exit code `2` when the target directory does not exist.
+- Empty flag values (`--out=`, `--fn=`, `--arg=`, `--record=`, `--replay=`) are rejected cleanly with exit code `2`.
+
 ## [1.2.0] — 2027-01-01
 ### Added
 - **Hardened polyglot interop (`interop.rs`):** Quote-aware `split_cmd_argv`, `env_clear()` subprocess isolation (forwarding minimal OS essentials plus explicit `--allow-env` keys), threaded stdin writer (fixes `> 64 KB` pipe deadlocks), strict JSON boundary (`NaN`/`Infinity` and closures rejected), recursive JSON validation for `List<T>`, `Map<String, V>`, `Record` (canonical order, missing/extra fields rejected), and `Result<T, String>`, explicit `cmd-raw:` scheme, persistent NDJSON `cmd-worker:` pool with automatic crash/timeout respawn, and `flow.toml` `[extern.<name>]` + `cmd_timeout_ms`.
@@ -97,7 +122,8 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 - Initial Rust port (`flow-rs/`) with flat-stack `Copy`-opcode VM, `--max-steps` fuel limit (`R007`), `flow init`/`fmt`/`test`/`repl`/`inspect`/`add`, `extern "cmd:..."`, `std/map`, deny-by-default sandboxing, and cross-platform installers.
 - Frozen Python v0.5 reference oracle (`flow/`, `55/55` tests).
 
-[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/prism-universe/flow-lang/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/prism-universe/flow-lang/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/prism-universe/flow-lang/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/prism-universe/flow-lang/compare/v1.0.1...v1.1.0

@@ -1,0 +1,378 @@
+//! Single source of truth for all CLI commands, flags, descriptions, and help text.
+
+#[derive(Clone, Copy)]
+pub struct CommandSpec {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub summary: &'static str,
+    pub usage: &'static str,
+    pub requires_target: bool,
+    pub allowed_flags: &'static [&'static str],
+    pub notes: &'static str,
+}
+
+pub const COMMANDS: &[CommandSpec] = &[
+    CommandSpec {
+        name: "run",
+        aliases: &[],
+        summary: "Execute a Flow script or Proof-Carrying Bytecode (.flb) in the sandbox",
+        usage: "flow run <file.fl|file.flb> [flags]",
+        requires_target: true,
+        allowed_flags: &[
+            "--json", "--strict-policy", "--color=",
+            "--allow-all", "--no-fs",
+            "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
+            "--allow-ffi=", "--allow-db=", "--allow-wasm=",
+            "--max-steps=", "--max-mem-mb=", "--timeout-ms=",
+            "--record=", "--replay=", "--fn=", "--arg=",
+        ],
+        notes: "Loads sibling flow.toml automatically unless capability flags are passed on the CLI. Use --fn=<name> --arg=<json> to invoke a typed entry function directly.",
+    },
+    CommandSpec {
+        name: "build",
+        aliases: &[],
+        summary: "Compile verified Proof-Carrying Bytecode (.flb / FLB1) with Trust Receipt",
+        usage: "flow build <file.fl> [--out=<file.flb>] [sandbox-flags] [--json]",
+        requires_target: true,
+        allowed_flags: &[
+            "--json", "--out=", "--color=",
+            "--allow-all", "--no-fs",
+            "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
+            "--allow-ffi=", "--allow-db=", "--allow-wasm=", "--max-steps=",
+        ],
+        notes: "Bundles compiled bytecode (with proven ensure clauses elided), embedded Trust Receipt JSON, and a SHA-256 payload digest.",
+    },
+    CommandSpec {
+        name: "check",
+        aliases: &[],
+        summary: "Lex, parse, type-check, and check static contracts without executing",
+        usage: "flow check <file.fl> [--json]",
+        requires_target: true,
+        allowed_flags: &["--json", "--color="],
+        notes: "Returns exit code 3 on static errors (lex/parse/import/type/static C001-C002).",
+    },
+    CommandSpec {
+        name: "verify",
+        aliases: &[],
+        summary: "Emit a tamper-evident Trust Receipt (.fl or .flb) and check policy",
+        usage: "flow verify <file.fl|file.flb> [--strict-policy] [--json] [sandbox-flags]",
+        requires_target: true,
+        allowed_flags: &[
+            "--json", "--strict-policy", "--color=",
+            "--allow-all", "--no-fs",
+            "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
+            "--allow-ffi=", "--allow-db=", "--allow-wasm=", "--max-steps=",
+        ],
+        notes: "With --strict-policy, exits with code 4 if any required capability is undeclared.",
+    },
+    CommandSpec {
+        name: "fix",
+        aliases: &[],
+        summary: "Iteratively apply machine-applicable error replacement patches",
+        usage: "flow fix <file.fl> [--write] [--json]",
+        requires_target: true,
+        allowed_flags: &["--write", "--json", "--color="],
+        notes: "Without --write, prints the patched source to stdout without modifying the file.",
+    },
+    CommandSpec {
+        name: "inspect",
+        aliases: &[],
+        summary: "Export JSON schema: types, enums, functions, effects, proofs, and caps",
+        usage: "flow inspect <file.fl> [--json]",
+        requires_target: true,
+        allowed_flags: &["--json", "--color="],
+        notes: "Always outputs structured JSON including transitive function_effects and pure flags.",
+    },
+    CommandSpec {
+        name: "bind",
+        aliases: &[],
+        summary: "Generate typed host bindings (--pyi, --dts, or --json-schema)",
+        usage: "flow bind <file.fl> [--pyi|--dts|--json-schema]",
+        requires_target: true,
+        allowed_flags: &["--pyi", "--dts", "--json-schema", "--color="],
+        notes: "Defaults to --json-schema if no format flag is specified.",
+    },
+    CommandSpec {
+        name: "dis",
+        aliases: &[],
+        summary: "Disassemble compiled bytecode and nested closures",
+        usage: "flow dis <file.fl>",
+        requires_target: true,
+        allowed_flags: &["--color="],
+        notes: "Shows exact compiled instructions with statically proven ensure clauses elided.",
+    },
+    CommandSpec {
+        name: "fmt",
+        aliases: &[],
+        summary: "Format Flow source to canonical style (or verify with --check)",
+        usage: "flow fmt <file.fl> [--write|--check]",
+        requires_target: true,
+        allowed_flags: &["--write", "--check", "--json", "--color="],
+        notes: "Use --check in CI to exit with code 3 when a file is not canonically formatted.",
+    },
+    CommandSpec {
+        name: "init",
+        aliases: &[],
+        summary: "Scaffold a new Flow project (flow.toml, main.fl, tests/, optional AGENTS.md)",
+        usage: "flow init [dir] [--template=cli|pipeline|worker|api] [--agent]",
+        requires_target: false,
+        allowed_flags: &["--template=", "--agent", "--json", "--color="],
+        notes: "With --agent, writes AGENTS.md containing live compiler rules for AI coding agents.",
+    },
+    CommandSpec {
+        name: "test",
+        aliases: &[],
+        summary: "Run top-level test blocks across a file or directory",
+        usage: "flow test [file.fl|dir] [--filter=<substr>] [--changed] [--json] [sandbox-flags]",
+        requires_target: false,
+        allowed_flags: &[
+            "--filter=", "--changed", "--json", "--color=",
+            "--allow-all", "--no-fs",
+            "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
+            "--allow-ffi=", "--allow-db=", "--allow-wasm=",
+            "--max-steps=", "--max-mem-mb=", "--timeout-ms=",
+        ],
+        notes: "Defaults to discovering *.fl under ./tests (or .). --changed skips unchanged files using SHA-256 + import hashes in .flow-cache/.",
+    },
+    CommandSpec {
+        name: "gate",
+        aliases: &[],
+        summary: "Run CI/agent gate: fmt --check -> check -> verify -> test",
+        usage: "flow gate [file.fl|dir] [--strict-policy] [--json] [sandbox-flags]",
+        requires_target: false,
+        allowed_flags: &[
+            "--strict-policy", "--json", "--filter=", "--changed", "--color=",
+            "--allow-all", "--no-fs",
+            "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
+            "--allow-ffi=", "--allow-db=", "--allow-wasm=",
+            "--max-steps=", "--max-mem-mb=", "--timeout-ms=",
+        ],
+        notes: "Single-command verification loop for humans, CI, and AI agents.",
+    },
+    CommandSpec {
+        name: "watch",
+        aliases: &[],
+        summary: "Poll a file or directory and re-check, run, test, or verify on save",
+        usage: "flow watch <file.fl|dir> [--run|--test|--verify|--check] [sandbox-flags]",
+        requires_target: true,
+        allowed_flags: &[
+            "--run", "--test", "--verify", "--check", "--strict-policy", "--color=",
+            "--allow-all", "--no-fs",
+            "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
+            "--allow-ffi=", "--allow-db=", "--allow-wasm=",
+            "--max-steps=", "--max-mem-mb=", "--timeout-ms=",
+        ],
+        notes: "Zero-dependency mtime polling loop (250 ms interval). Defaults to --check.",
+    },
+    CommandSpec {
+        name: "guide",
+        aliases: &[],
+        summary: "Emit a compiler-generated Flow spec tailored to this exact binary",
+        usage: "flow guide [--ai|--compact|--json]",
+        requires_target: false,
+        allowed_flags: &["--ai", "--compact", "--json", "--color="],
+        notes: "Lists only modules/features compiled into this binary (slim vs full) plus real gotchas.",
+    },
+    CommandSpec {
+        name: "explain",
+        aliases: &[],
+        summary: "Explain a diagnostic error code offline with cause, fix, and example",
+        usage: "flow explain <CODE> [--json]",
+        requires_target: true,
+        allowed_flags: &["--json", "--color="],
+        notes: "Example: flow explain C001 or flow explain R007.",
+    },
+    CommandSpec {
+        name: "doc",
+        aliases: &[],
+        summary: "Browse offline stdlib module and builtin signatures, caps, and examples",
+        usage: "flow doc [module|builtin] [--json]",
+        requires_target: false,
+        allowed_flags: &["--json", "--color="],
+        notes: "With no argument, lists all modules and their availability in this binary.",
+    },
+    CommandSpec {
+        name: "doctor",
+        aliases: &[],
+        summary: "Diagnose Flow installation, features, PATH, flow.toml, and extern tools",
+        usage: "flow doctor [dir] [--json]",
+        requires_target: false,
+        allowed_flags: &["--json", "--color="],
+        notes: "Checks flow.toml syntax, flow.lock presence, PATH shadowing, and referenced cmd: executables.",
+    },
+    CommandSpec {
+        name: "completions",
+        aliases: &[],
+        summary: "Print shell tab-completion script (powershell, bash, zsh, or fish)",
+        usage: "flow completions <powershell|bash|zsh|fish>",
+        requires_target: true,
+        allowed_flags: &[],
+        notes: "Generated directly from the CLI command registry so completions never drift.",
+    },
+    CommandSpec {
+        name: "repl",
+        aliases: &[],
+        summary: "Start an interactive REPL printing '=> value : Type'",
+        usage: "flow repl",
+        requires_target: false,
+        allowed_flags: &["--color="],
+        notes: "Runs inside CapabilityPolicy::deny_all(). Type 'exit' to quit.",
+    },
+    CommandSpec {
+        name: "lsp",
+        aliases: &[],
+        summary: "Start stdio JSON-RPC Language Server",
+        usage: "flow lsp [--stdio]",
+        requires_target: false,
+        allowed_flags: &["--stdio"],
+        notes: "Accepts --stdio as a compatibility flag for editor clients like VS Code.",
+    },
+    CommandSpec {
+        name: "add",
+        aliases: &[],
+        summary: "Inspect, hash, and lock a local package file into flow.lock",
+        usage: "flow add <pkg.fl> [--trust] [--json]",
+        requires_target: true,
+        allowed_flags: &["--trust", "--json", "--color="],
+        notes: "Blocks capability escalation unless --trust is passed explicitly. Zero postinstall scripts.",
+    },
+    CommandSpec {
+        name: "update",
+        aliases: &["--update"],
+        summary: "Self-update via the SHA-256-verified official installer",
+        usage: "flow update [--slim|--full] [--dry-run]",
+        requires_target: false,
+        allowed_flags: &["--slim", "--full", "--dry-run"],
+        notes: "Preserves your current slim vs full variant unless overridden.",
+    },
+    CommandSpec {
+        name: "version",
+        aliases: &["--version", "-V"],
+        summary: "Print Flow version and enabled Cargo features",
+        usage: "flow --version",
+        requires_target: false,
+        allowed_flags: &[],
+        notes: "",
+    },
+];
+
+pub fn find_command(raw: &str) -> Option<&'static CommandSpec> {
+    COMMANDS
+        .iter()
+        .find(|c| c.name == raw || c.aliases.contains(&raw))
+}
+
+pub fn all_command_names() -> Vec<&'static str> {
+    COMMANDS.iter().map(|c| c.name).collect()
+}
+
+pub fn all_known_flags(spec: &CommandSpec) -> Vec<&'static str> {
+    let mut flags = spec.allowed_flags.to_vec();
+    flags.push("--help");
+    flags.push("-h");
+    flags
+}
+
+pub fn format_top_help(version_line: &str) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "{} — statically typed, contract-verified, sandboxed ADT language\n\n",
+        version_line
+    ));
+    out.push_str("Usage: flow <command> [target] [flags]\n\n");
+    let groups: &[(&str, &[&str])] = &[
+        ("Core", &["run", "build", "check", "verify", "fix", "inspect", "bind", "dis", "fmt"]),
+        ("Project & CI", &["init", "test", "gate", "watch", "add", "doctor"]),
+        ("Docs & AI", &["guide", "explain", "doc", "completions"]),
+        ("Tooling", &["repl", "lsp", "update", "version"]),
+    ];
+    for (title, names) in groups {
+        out.push_str(&format!("{}:\n", title));
+        for &n in *names {
+            if let Some(spec) = find_command(n) {
+                out.push_str(&format!("  {:<13} {}\n", spec.name, spec.summary));
+            }
+        }
+        out.push('\n');
+    }
+    out.push_str("Exit codes:\n");
+    out.push_str("  0  Success\n");
+    out.push_str("  1  Runtime error or test failure\n");
+    out.push_str("  2  CLI usage, invalid flag, or missing file\n");
+    out.push_str("  3  Static error (lex/parse/import/type/static contract)\n");
+    out.push_str("  4  Sandbox policy or .flb integrity refusal\n");
+    out.push_str("  5  Deterministic replay trace mismatch (R010)\n\n");
+    out.push_str("Run 'flow <command> --help' for details on any command.\n");
+    out.push_str("AI agents: run 'flow guide --ai' once to learn exact syntax, gotchas, and enabled builtins.\n");
+    out
+}
+
+pub fn format_command_help(spec: &CommandSpec) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("flow {} — {}\n\n", spec.name, spec.summary));
+    out.push_str(&format!("Usage:\n  {}\n", spec.usage));
+    if !spec.allowed_flags.is_empty() {
+        out.push_str("\nFlags:\n");
+        for f in spec.allowed_flags {
+            let desc = describe_flag(f);
+            out.push_str(&format!("  {:<18} {}\n", flag_display(f), desc));
+        }
+    }
+    if !spec.notes.is_empty() {
+        out.push_str(&format!("\nNotes:\n  {}\n", spec.notes));
+    }
+    out
+}
+
+fn flag_display(f: &str) -> String {
+    if f.ends_with('=') {
+        format!("{}<val>", f)
+    } else {
+        f.to_string()
+    }
+}
+
+fn describe_flag(f: &str) -> &'static str {
+    match f {
+        "--json" => "Emit structured JSON output",
+        "--write" => "Apply changes in place",
+        "--check" => "Check without modifying; exit 3 on diff",
+        "--trust" => "Allow capability escalation when locking a package",
+        "--strict-policy" => "Fail closed (exit 4) on undeclared capabilities",
+        "--allow-all" => "Grant all sandbox capabilities (trusted local scripts only)",
+        "--no-fs" => "Explicitly disable filesystem access",
+        "--allow-read=" => "Allow fs.read inside directory",
+        "--allow-write=" => "Allow fs.write inside directory",
+        "--allow-net=" => "Allow net.http to matching host pattern",
+        "--allow-env=" => "Allow env.read for matching key pattern",
+        "--allow-ffi=" => "Allow extern target pattern (e.g. cmd:python*)",
+        "--allow-db=" => "Allow db.sqlite inside directory or :memory:",
+        "--allow-wasm=" => "Allow wasm.exec inside directory",
+        "--max-steps=" => "VM instruction fuel cap (R007)",
+        "--max-mem-mb=" => "Cumulative allocation cap in MB (R008)",
+        "--timeout-ms=" => "Wall-clock execution timeout in ms (R009)",
+        "--record=" => "Record side-effect trace JSON file",
+        "--replay=" => "Replay side-effect trace JSON offline (R010)",
+        "--fn=" => "Invoke a specific top-level function after module load",
+        "--arg=" => "JSON argument(s) passed to --fn",
+        "--pyi" => "Emit Python type stubs (.pyi)",
+        "--dts" => "Emit TypeScript declarations (.d.ts)",
+        "--json-schema" => "Emit JSON Schema",
+        "--out=" => "Output path for built .flb bundle",
+        "--template=" => "Starter template: cli, pipeline, worker, or api",
+        "--agent" => "Generate AGENTS.md with live compiler rules",
+        "--filter=" => "Run only tests whose name contains substring",
+        "--changed" => "Skip unchanged test files using .flow-cache/ hashes",
+        "--run" => "Execute target on file change",
+        "--test" => "Run tests on file change",
+        "--verify" => "Verify Trust Receipt on file change",
+        "--ai" => "Emit token-budgeted AI agent specification",
+        "--compact" => "Emit minimal single-screen cheat sheet",
+        "--stdio" => "Accepted compatibility flag for LSP clients",
+        "--slim" => "Install/update slim zero-dep binary",
+        "--full" => "Install/update full feature binary",
+        "--dry-run" => "Print installer command without executing",
+        "--color=" => "Color mode: auto, always, or never",
+        _ => "",
+    }
+}

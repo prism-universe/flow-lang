@@ -51,7 +51,7 @@ The Python prototype reached **55/55 passing tests** and was **frozen as the v0.
 To ship a single native binary with zero external Cargo dependencies in the core:
 
 - **Bytecode VM & Fuel Limit:** Compact `Copy` `OpCode` with side tables, flat `Vec<Value>` operand/locals stack, boxed `Record`/`Extern` keeping `Value <= 48 B`, dense compile-time record field indices, `call_value_1`/`call_value_2` higher-order fast paths, frame-cached dispatch, `remaining_steps: u64` fuel counter (`--max-steps=<N>` → `R007`), memory budget (`--max-mem-mb=<N>` → `R008`), wall-clock deadline (`--timeout-ms=<N>` → `R009`), `max_reentry_depth = 24` (`R005`), and UTF-8 BOM tolerance.
-- **Developer Toolchain:** `flow init` + `flow.toml` (`cmd_timeout_ms`, `[extern.<name>]`), `flow fmt [--write]`, inline `test "name" { ... }` blocks (`flow test`), `flow repl`, `flow verify --json`, `flow build` (Proof-Carrying Bytecode `.flb`), `flow bind --pyi|--dts|--json-schema`, `flow run --fn=<name> --arg=<json>`, `--record`/`--replay` deterministic traces (`R010`), `flow fix --write`, and `flow add` + SHA-256 `flow.lock` (zero `postinstall` scripts).
+- **Developer Toolchain:** `flow init --template=cli|pipeline|worker|api --agent`, `flow.toml` (`cmd_timeout_ms`, `[extern.<name>]`), `flow fmt [--write|--check]`, directory-aware `flow test [--filter|--changed]` with SHA-256 import-graph caching, `flow gate`, `flow watch`, `flow guide [--ai|--compact|--json]`, `flow explain <CODE>`, `flow doc [module|builtin]`, `flow doctor`, `flow completions`, `flow repl`, `flow verify --json`, `flow build` (Proof-Carrying Bytecode `.flb`), `flow bind --pyi|--dts|--json-schema`, `flow run --fn=<name> --arg=<json>`, `--record`/`--replay` deterministic traces (`R010`), `flow fix --write`, standardized exit codes (`0`–`5`), and `flow add` + SHA-256 `flow.lock` (zero `postinstall` scripts).
 - **Static Contract Prover:** `IntRange { min, max, not_zero }` intervals plus a relational ordering graph (`RelEnv` with transitive closure), branch-sensitive postcondition proving (proving `clamp(v, lo, hi)` statically with zero Z3), **bytecode elision of proven `ensure` clauses**, and **interprocedural `ensure` return-range summaries**.
 - **Zero-Dep Stdlib & Optional Features:** 20 zero-dep modules (129 total builtins across 25 modules — incl. `base64`, `bytes`, `path`, `url`, `template`, `log`, OS-entropy `uuid`, Hinnant ISO-8601 `time` w/ mock clock, immutable `map`, `list`, RFC 4180 `csv`, `toml`, `yaml`, `test`, `sha512`, `hmac_sha256`), plus opt-in Cargo features (`regex` incl. captures, `http`, `sqlite` incl. parameterized queries, `wasm` w/ configurable fuel & string ABI, `ai`, `full`).
 - **IDE, Browser & Python Integration:** Zero-dep stdio JSON-RPC `flow lsp` (hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format), VS Code client (`prism-flow-lang`), zero-dep `wasm32` browser playground (`flow-wasm/` + `playground/`), and PyO3 bindings (`prism-flow-lang` / `import flow_lang`).
@@ -60,18 +60,18 @@ To ship a single native binary with zero external Cargo dependencies in the core
 
 ---
 
-## Key Numbers (`v1.2.0`)
+## Key Numbers (`v1.3.0`)
 
 | Metric | Value |
 | :--- | :--- |
 | External Cargo crates in default build | **0** (`std` + OS entropy APIs only) |
-| Active Rust engine (`flow-rs/src/`) | **27 files, 15,522 lines** |
+| Active Rust engine (`flow-rs/src/`) | **33 files, 17,535 lines** |
 | Standard library surface | **25 modules (20 zero-dep), 133 builtins** |
 | Error codes (`playground/docs/errors.json`) | **46** (incl. `R008`–`R010`) |
-| Slim binary size (Windows) | **~2.38 MB** (`2,493,952` B; `970,895` B zipped) |
-| Full binary archive size (Windows) | **~4.49 MB** zipped (`4,705,356` B) |
+| Slim binary size (Windows) | **~2.38 MB** (`2,493,952` B; `970,895` B zipped, `v1.2.0` baseline) |
+| Full binary archive size (Windows) | **~4.49 MB** zipped (`4,705,356` B, `v1.2.0` baseline) |
 | Browser playground WASM | **~592 KB** (zero external deps, GitHub Pages) |
-| Native Rust tests (`flow-rs/tests/`) | **67 default / 74 `--features full`** |
+| Native Rust tests (`flow-rs/tests/`) | **73 default / 80 `--features full`** |
 | Python v0.5 oracle test suite | **55/55 passing** |
 | Differential oracle parity (`diff_oracle.py`) | **11/11 matched** |
 | `fib(22)` vs Python v0.5 oracle VM | **`31.3x` faster** (`29.34 ms` vs `918.13 ms`, incl. spawn) |

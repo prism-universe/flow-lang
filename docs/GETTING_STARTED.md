@@ -106,14 +106,31 @@ cmd_timeout_ms = 5000
 | `flow bind <file.fl> --pyi\|--dts\|--json-schema` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions and records. |
 | `flow fix <file.fl> [--write] [--json]` | Iteratively apply machine-applicable `FlowError.replacement` patches (BOM-safe) and re-check. |
 | `flow inspect --json <file.fl>` | Emit full schema: types, enums, functions, externs, tests, `std_modules`, `enabled_features`, `required_capabilities`, `required_ffi`, and `contract_proofs`. |
-| `flow test <file.fl> [flags]` | Run all `test "name" { ... }` blocks in isolation with timing. |
-| `flow fmt <file.fl> [--write]` | Format source to canonical Flow style. |
+| `flow test [file.fl\|dir] [--filter=<substr>] [--changed] [--json]` | Discover and run `test "name" { ... }` blocks across a file or directory; `--changed` caches SHA-256 + transitive import hashes in `.flow-cache/`. |
+| `flow gate [file.fl\|dir] [--strict-policy] [--json]` | Run the single CI/agent gate: `fmt --check` → `check` → `verify` → `test`. |
+| `flow fmt <file.fl> [--write\|--check]` | Format source to canonical Flow style (`--check` exits `3` on diff without modifying the file). |
+| `flow watch <file.fl\|dir> [--run\|--test\|--verify\|--check]` | Zero-dep 250 ms polling loop re-checking/running/testing/verifying on save. |
+| `flow guide [--ai\|--compact\|--json]` | Emit a compiler-generated Flow guide tailored to the exact binary (slim vs `full`) plus real gotchas. |
+| `flow explain <CODE> [--json]` | Look up any diagnostic error code offline with cause, fix, and minimal reproducer. |
+| `flow doc [module\|builtin] [--json]` | Browse offline stdlib signatures, capabilities, Cargo feature flags, and examples. |
+| `flow doctor [dir] [--json]` | Diagnose version, variant, `PATH` shadowing, `flow.toml`, `flow.lock`, and `extern` executables. |
+| `flow completions <powershell\|bash\|zsh\|fish>` | Generate shell tab-completion scripts from the CLI command registry. |
 | `flow repl` | Interactive REPL printing `=> value : Type`. |
 | `flow dis <file.fl>` | Disassemble compiled bytecode and nested closures. |
 | `flow lsp` | Start stdio JSON-RPC Language Server (diagnostics, hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format). |
 | `flow add <pkg.fl> [--trust]` | Statically inspect, SHA-256 hash, lock in `flow.lock`, and block capability escalation unless `--trust`. |
-| `flow init [dir]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`). |
+| `flow init [dir] [--template=cli\|pipeline\|worker\|api] [--agent]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`, optional `worker.py` and `AGENTS.md`). |
 | `flow update` / `flow --update` | Self-update via the SHA-256-verified installer (`--full`, `--slim`, `--dry-run`). |
+
+### Exit Codes
+- `0` — Success
+- `1` — Runtime error or test failure
+- `2` — CLI usage, invalid flag, or missing file (`I001`)
+- `3` — Static error (lex, parse, import, type, static `C001`/`C002`, or `fmt --check` diff)
+- `4` — Sandbox policy (`--strict-policy`) or `.flb` integrity refusal
+- `5` — Deterministic replay trace mismatch (`R010`)
+
+*Every subcommand supports `--help` / `-h`, `--color=auto|always|never` (honors `NO_COLOR`), and `"Did you mean?"` typo suggestions.*
 
 ### Sandbox & Execution Flags (`flow run` / `flow test`)
 - `--strict-policy` — Fail closed before execution if any required capability is undeclared (`flow run` / `flow verify`)

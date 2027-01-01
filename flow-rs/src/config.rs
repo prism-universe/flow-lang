@@ -186,13 +186,49 @@ impl FlowConfig {
 }
 
 pub fn init_project(dir: &str) -> Result<(), String> {
+    init_project_with_options(dir, "cli", None)
+}
+
+pub fn init_project_with_options(dir: &str, template: &str, agents_md: Option<&str>) -> Result<(), String> {
     let root = Path::new(dir);
     let tests_dir = root.join("tests");
     fs::create_dir_all(&tests_dir).map_err(|e| format!("Failed creating {}: {}", tests_dir.display(), e))?;
 
     let toml_path = root.join("flow.toml");
     if !toml_path.exists() {
-        let content = r#"[project]
+        let content = match template {
+            "worker" => r#"[project]
+name = "my-flow-worker"
+version = "0.1.0"
+
+[sandbox]
+# Grant only the specific worker command(s) you trust:
+allow_read = []
+allow_write = []
+allow_net = []
+allow_env = []
+allow_ffi = ["cmd:python*"]
+allow_db = []
+allow_wasm = []
+max_steps = 500000
+cmd_timeout_ms = 5000
+"#,
+            "api" => r#"[project]
+name = "my-flow-api"
+version = "0.1.0"
+
+[sandbox]
+allow_read = []
+allow_write = []
+allow_net = ["api.example.com"]
+allow_env = []
+allow_ffi = []
+allow_db = []
+allow_wasm = []
+max_steps = 500000
+cmd_timeout_ms = 5000
+"#,
+            _ => r#"[project]
 name = "my-flow-app"
 version = "0.1.0"
 
@@ -207,13 +243,55 @@ allow_db = []
 allow_wasm = []
 max_steps = 500000
 cmd_timeout_ms = 5000
-"#;
+"#,
+        };
         fs::write(&toml_path, content).map_err(|e| format!("Failed writing flow.toml: {}", e))?;
     }
 
     let main_path = root.join("main.fl");
     if !main_path.exists() {
-        let content = r#"fn greet(name: String) -> String
+        let content = match template {
+            "pipeline" => r#"fn score(n: Int) -> Int
+  require n >= 0
+  ensure result >= 0
+{
+  n * n
+}
+
+let total = range(1, 10)
+  |> filter(|x| => x % 2 == 0)
+  |> map(|x| => score(x))
+  |> reduce(0, |acc, x| => acc + x)
+
+print(str(total))
+"#,
+            "worker" => r#"extern "cmd:python worker.py" fn analyze(payload: String) -> Result<String, String>
+
+fn run_job(text: String) -> Result<String, String>
+  require len_str(text) > 0
+{
+  analyze(text)
+}
+
+match run_job("hello from Flow") {
+  Ok(res) => print(res)
+  Err(err) => print("worker error: " + err)
+}
+"#,
+            "api" => r#"import "std/http"
+
+fn fetch_status(url: String) -> Result<String, String>
+  require len_str(url) > 0
+{
+  http_get(url)
+}
+
+match fetch_status("https://api.example.com/health") {
+  Ok(body) => print(body)
+  Err(err) => print("request blocked or failed: " + err)
+}
+"#,
+            _ => r#"fn greet(name: String) -> String
   require len_str(name) > 0
 {
   "Hello, " + name + "!"
@@ -221,8 +299,22 @@ cmd_timeout_ms = 5000
 
 let msg = "Flow" |> greet()
 print(msg)
-"#;
+"#,
+        };
         fs::write(&main_path, content).map_err(|e| format!("Failed writing main.fl: {}", e))?;
+    }
+
+    if template == "worker" {
+        let worker_path = root.join("worker.py");
+        if !worker_path.exists() {
+            let py = r#"import json, sys
+
+args = json.loads(sys.stdin.read() or "[]")
+text = args[0] if args else ""
+print(json.dumps({"ok": True, "length": len(text), "echo": text}))
+"#;
+            fs::write(&worker_path, py).map_err(|e| format!("Failed writing worker.py: {}", e))?;
+        }
     }
 
     let test_path = tests_dir.join("basic.fl");
@@ -238,6 +330,11 @@ test "double multiplies by two" {
 }
 "#;
         fs::write(&test_path, content).map_err(|e| format!("Failed writing tests/basic.fl: {}", e))?;
+    }
+
+    if let Some(guide) = agents_md {
+        let agents_path = root.join("AGENTS.md");
+        fs::write(&agents_path, guide).map_err(|e| format!("Failed writing AGENTS.md: {}", e))?;
     }
     Ok(())
 }

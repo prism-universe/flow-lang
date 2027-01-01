@@ -1,6 +1,6 @@
 # Flow Language Specification — v1.0.0
 
-**Status:** Stable (`1.x`, current `1.2.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
+**Status:** Stable (`1.x`, current `1.3.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
 
 ---
 
@@ -78,20 +78,37 @@ allow_ffi = []
 allow_db = []
 allow_wasm = []
 max_steps = 500000
+cmd_timeout_ms = 5000
+# Optional resource envelope:
+# max_mem_mb = 64
+# timeout_ms = 5000
+
+# Optional per-extern override:
+# [extern.analyze]
+# timeout_ms = 10000
 ```
 
 `flow.lock` records each package's `name`, `source`, `sha256`, `capabilities`, and `ffi`. `flow add` never runs `postinstall` scripts and blocks silent capability escalation unless `--trust` is passed.
 
-## 7. Diagnostic Code Ranges (Frozen)
+## 7. Diagnostic Code Ranges & CLI Exit Codes (Frozen)
 | Range | Kind | Meaning |
 | :--- | :--- | :--- |
 | `E001–E004` | `LexError` | Invalid token, unterminated comment/string, bad escape |
 | `P001–P008` | `ParseError` | Missing newline, chained comparison, malformed pattern, max expression nesting depth `32` (`P008`) |
-| `M001–M002` | `ImportError` | Module not found, circular import |
+| `M001–M002` | `ImportError` | Module not found (`M001`), circular import (`M002`) |
 | `T001–T019` | `TypeError` | Type mismatch, undefined ident (`T007`), inference (`T012`), `?` (`T013`), exhaustiveness (`T014`), cycle (`T017`), FFI closure (`T019`) |
 | `C001–C002` | `ContractViolation` | `require` (`C001`) / `ensure` (`C002`) violation (static or runtime) |
-| `R001–R007` | `RuntimeError` | Div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), depth (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`) |
-| `I001` | `IOError` | CLI file not found |
+| `R001–R010` | `RuntimeError` / `ReplayError` | Overflow/div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), depth `24` (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`), memory budget (`R008`), wall-clock timeout (`R009`), replay mismatch (`R010`) |
+| `I001` | `IOError` | CLI file/path not found |
+
+| Exit Code | Meaning |
+| :--- | :--- |
+| `0` | Success |
+| `1` | Runtime error or test failure |
+| `2` | CLI usage, invalid flag, or missing file (`I001`) |
+| `3` | Static error (lex/parse/import/type/static `C001`–`C002`, or `fmt --check` diff) |
+| `4` | Sandbox policy (`--strict-policy`) or `.flb` integrity refusal |
+| `5` | Deterministic replay trace mismatch (`R010`) |
 
 ## 8. Compatibility Guarantee
 Minor versions (`1.x.y`) will not break valid v1.0.0 Flow syntax, diagnostic code meanings, `flow.toml` / `flow.lock` keys, or `--json` output fields.

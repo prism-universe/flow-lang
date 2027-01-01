@@ -82,15 +82,22 @@ flowchart LR
 
 | Command | Purpose |
 | :--- | :--- |
-| `flow init my-app` | Scaffold `flow.toml`, `main.fl`, and `tests/basic.fl` |
+| `flow init [dir] [--template=cli\|pipeline\|worker\|api] [--agent]` | Scaffold `flow.toml`, `main.fl`, `tests/basic.fl` (plus `AGENTS.md` with `--agent`) |
 | `flow run [--strict-policy] [--fn=<name> --arg=<json>] main.fl\|.flb` | Run a script or `.flb` bundle inside the deny-by-default sandbox (auto-reads `flow.toml`, `--max-steps`, `--max-mem-mb`, `--timeout-ms`, `--record`/`--replay`; `--strict-policy` fails closed on undeclared capabilities) |
 | `flow build [--out=<file.flb>] main.fl` | Compile Proof-Carrying Bytecode (`FLB1`) with embedded Trust Receipt JSON and SHA-256 payload digest |
 | `flow verify [--json] [--strict-policy] main.fl\|.flb` | Tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, `function_effects`, fuel bound, VM-escape check, capability diff vs `flow.toml`) |
 | `flow bind --pyi\|--dts\|--json-schema main.fl` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions & records |
 | `flow fix --write main.fl` | Apply machine-applicable error patches and re-check |
 | `flow inspect --json main.fl` | Export types, enums, signatures, `std_modules`, proofs & capabilities |
-| `flow test main.fl` | Execute inline `test "name" { ... }` blocks (`~1–2 ms` on small suites) |
-| `flow fmt --write main.fl` | Canonical zero-config formatting |
+| `flow test [file.fl\|dir] [--filter=<substr>] [--changed]` | Discover and run inline `test "name" { ... }` blocks (with SHA-256 + import hash caching via `.flow-cache/`) |
+| `flow gate [file.fl\|dir] [--strict-policy] [--json]` | Single CI/agent verification gate: `fmt --check` → `check` → `verify` → `test` |
+| `flow fmt [--write\|--check] main.fl` | Canonical zero-config formatting (`--check` exits `3` on diff) |
+| `flow watch <file.fl\|dir> [--run\|--test\|--verify\|--check]` | Zero-dep 250 ms polling loop for live feedback on save |
+| `flow guide [--ai\|--compact\|--json]` | Compiler-generated Flow spec tailored to this exact binary (slim vs `full`) + real gotchas |
+| `flow explain <CODE> [--json]` | Offline error explanation, cause, fix, and minimal reproducer |
+| `flow doc [module\|builtin] [--json]` | Offline stdlib module and builtin signatures, caps, features, and examples |
+| `flow doctor [dir] [--json]` | Diagnose install variant, features, `PATH` shadowing, `flow.toml`, `flow.lock`, and `extern` executables |
+| `flow completions <powershell\|bash\|zsh\|fish>` | Generate shell tab-completion scripts from the CLI command registry |
 | `flow repl` | Interactive prompt printing `=> value : Type` |
 | `flow add pkg.fl [--trust]` | SHA-256 `flow.lock`, zero `postinstall` scripts, blocks capability escalation |
 | `flow lsp` | Built-in stdio JSON-RPC LSP (hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format) |
@@ -178,7 +185,8 @@ res = flow_lang.run(
 | [`flow-rs/src/flb.rs`](flow-rs/src/flb.rs) | Proof-Carrying Bytecode (`.flb` / `FLB1`) serializer, SHA-256 digest & strict verifier |
 | [`flow-rs/src/bind.rs`](flow-rs/src/bind.rs) | Typed host binding generator (`--pyi`, `--dts`, `--json-schema`) |
 | [`flow-rs/src/interop.rs`](flow-rs/src/interop.rs) | Hardened `extern` adapters (`cmd:`, `cmd-raw:`, pooled NDJSON `cmd-worker:`), `env_clear()`, threaded stdin, strict JSON |
-| [`flow-rs/tests/`](flow-rs/tests/) | 14 integration suites: audit regressions, VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interop, resource envelope/replay, effects/aliased modules, `.flb` bytecode, `docs_sync` (`67` default / `74` `--features full`) |
+| [`flow-rs/src/cli/`](flow-rs/src/cli/) | Modular CLI (`help.rs` registry, `args.rs` + Levenshtein hints, `docs_cmd.rs`, `workflow_cmd.rs`, exit codes `0`–`5`) |
+| [`flow-rs/tests/`](flow-rs/tests/) | 15 integration suites: audit regressions, CLI robustness, VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interop, resource envelope/replay, effects/aliased modules, `.flb` bytecode, `docs_sync` (`73` default / `80` `--features full`) |
 | [`registry/index.json`](registry/index.json) | Static registry prototype (1 sample package, `postinstall: false`) |
 
 ---
@@ -187,4 +195,4 @@ res = flow_lang.run(
 
 [SPEC v1.0](docs/SPEC_v1.0.md) · [Getting Started](docs/GETTING_STARTED.md) · [Examples](docs/EXAMPLES.md) · [Story of Flow](docs/FLOW_DOCUMENTARY.md) · [Distribution](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [License (Apache-2.0)](LICENSE)
 
-*Layout: `flow-rs/` (27 files, 15,522 lines, 67 default / 74 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
+*Layout: `flow-rs/` (33 files, 17,535 lines, 73 default / 80 `--features full` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*

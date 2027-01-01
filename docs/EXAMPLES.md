@@ -199,7 +199,7 @@ test "rejects division by zero" {
   }
 }
 ```
-Run with `flow test <file.fl>` — each `test` block executes in isolation on a fresh VM (`~1–2 ms` on small suites).
+Run with `flow test <file.fl>` (or `flow test tests/ --changed` to discover all `*.fl` files and skip unchanged suites via SHA-256 + import hashing) — each `test` block executes in isolation on a fresh VM (`~1–2 ms` on small suites). Run `flow gate . --strict-policy` for the full `fmt --check` → `check` → `verify` → `test` loop, or `flow guide --ai` to bootstrap an AI agent.
 
 ---
 
