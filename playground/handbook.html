@@ -1644,9 +1644,12 @@
     let refFilter = "all", refQuery = "", refSection = "all", refErrGroup = "all";
     let sideQuery = "";
     let spyObserver = null;
+    let spySelector = "";
+    let spyLockUntil = 0;
 
     function resetSpy() {
       if (spyObserver) { spyObserver.disconnect(); spyObserver = null; }
+      spySelector = "";
     }
     function setActiveSideId(targetId) {
       sideNavEl.querySelectorAll(".nav-item[data-target]").forEach((btn) => {
@@ -1655,9 +1658,17 @@
     }
     function setupScrollSpy(selector) {
       resetSpy();
+      spySelector = selector;
       const targets = contentEl.querySelectorAll(selector);
       if (!targets.length || typeof IntersectionObserver === "undefined") return;
       spyObserver = new IntersectionObserver((entries) => {
+        if (Date.now() < spyLockUntil) return;
+        const maxScroll = mainPaneEl.scrollHeight - mainPaneEl.clientHeight;
+        if (maxScroll > 0 && mainPaneEl.scrollTop >= maxScroll - 24) {
+          const last = targets[targets.length - 1];
+          if (last && last.id) setActiveSideId(last.id);
+          return;
+        }
         const hit = entries
           .filter((e) => e.isIntersecting)
           .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
@@ -1667,6 +1678,7 @@
     }
     function flashElement(el) {
       if (!el) return;
+      spyLockUntil = Date.now() + 650;
       el.scrollIntoView({ behavior: "smooth", block: "start" });
       el.classList.remove("flash-hit");
       void el.offsetWidth;
@@ -1688,6 +1700,10 @@
       const pct = max > 0 ? Math.min(100, (mainPaneEl.scrollTop / max) * 100) : 0;
       progressEl.style.width = pct + "%";
       progressEl.classList.toggle("active", mainPaneEl.scrollTop > 12);
+      if (spySelector && Date.now() >= spyLockUntil && max > 0 && mainPaneEl.scrollTop >= max - 24) {
+        const all = contentEl.querySelectorAll(spySelector);
+        if (all.length && all[all.length - 1].id) setActiveSideId(all[all.length - 1].id);
+      }
     }, { passive: true });
 
     function setActiveTab(view) {
