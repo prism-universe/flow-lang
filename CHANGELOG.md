@@ -4,6 +4,36 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 
 ## [Unreleased]
 
+## [1.4.8] — 2027-01-02
+### Added
+- **Hardened zero-dependency HTTP/1.1 server (`flow serve`, `flow-rs/src/server.rs`):** Pure `std::net::TcpListener` runtime executing compiled handlers (`fn handle(req: HttpReq) -> HttpResp`) with startup-verified `FLB2` payload caching (`extract_verified_flb`) and a fresh isolated `FlowVM` per request (zero cross-request leaks, zero `Rc` sharing).
+  - Protocol & DoS hardening: strict `HTTP/1.0`/`1.1` (`505`), RFC 9110 header name (`tchar`) and control-char validation, duplicate `Content-Length`/`Host` rejection (`400`), required `Host` on `HTTP/1.1`, `TE`+`CL` smuggling rejection (`400`), `%00` target rejection, bounded `Transfer-Encoding: chunked` decoding, overall wall-clock header/body deadlines (Slowloris protection), bounded worker pool + queue (`--workers=`, `503` + `Retry-After: 1`), bounded per-IP token-bucket rate limiter (`--rate-limit=`, `429` + `Retry-After: 1`, `10_000`-IP cap with stale/LRU eviction), bounded HTTP/1.1 keep-alive (up to 64 reqs/conn, silent idle timeout close, `--no-keep-alive`), `HEAD`/`204`/`304` body suppression, CRLF header stripping, default `X-Content-Type-Options: nosniff`, and zero-dep OS signal graceful drain (`SIGINT`/`SIGTERM` / Windows `SetConsoleCtrlHandler`).
+  - Observability & replay: `GET /healthz` (JSON), Prometheus `GET /metrics`, `X-Request-Id` echo/generation, structured JSON access logs, `--record-failures=<dir>` emitting both `<id>.trace.json` and secret-redacted `<id>.req.json` sidecars (with `body_sha256`), `flow trace inspect <trace.json> [--json]`, and `flow replay-http <req.json> <file.fl> [--body=<str|@path>] [--replay=<trace.json>] [--json]`.
+  - Built-in `HttpReq` & `HttpResp` records; `HttpReq` parameters are automatically tainted in the `T025` firewall (blocking unsanitized SQLi/SSRF/path-traversal).
+- **Optional native TLS 1.3 serving (`--features tls`):** Unified `ConnStream` (`Plain`/`Tls`) reusing cached `rustls` (`builder_with_provider(aws_lc_rs::default_provider())`) and `rustls-pki-types` (`PemObject`) for `--tls-cert=` / `--tls-key=` without adding default dependencies.
+- **Outbound HTTP hardening & concurrency (`--features http`, `stdlib_ext.rs`):**
+  - True DNS-pinned SSRF protection via `check_net_resolve_pinned_addrs` and a custom `PinnedResolver` plugged into `ureq::Agent::with_parts` (eliminates DNS-rebinding TOCTOU).
+  - Restricted schemes to `http`/`https`, strict numeric ports (`1..=65535`), blocked `0.0.0.0/8`, multicast (`224.0.0.0/4`), benchmarking (`198.18.0.0/15`), and reserved (`240.0.0.0/4`) ranges under wildcard allowlists.
+  - Cross-origin redirects strip `Authorization`, `Proxy-Authorization`, and `Cookie` headers and refuse `https://` → `http://` downgrades; `http_fetch` metadata map now adds `url` and `retry_after`.
+  - `http_fetch_retry` (bounded `1..=5`, retries `429`/`502`/`503`/`504` and transient errors respecting `Retry-After` and `vm.deadline`).
+  - `http_batch(urls, max_concurrency)` (`std::thread::scope`, max `32` URLs / `8` workers, order-preserving, full SSRF/redirect checks).
+- **Pure zero-dep networking & webhook helpers (`150` total builtins, `25` modules):**
+  - `std/url`: `url_query_params_all`, `form_encode`, `parse_cookies`, `route_match` (`:param` & `*rest`), and protocol-relative `url_join` fix.
+  - `std/http`: pure `resp_json`, `resp_text`, `resp_with_cors`, and `resp_sse` (usable under `deny_all()`).
+  - `std/hash`: `const_time_eq` and `verify_hmac_sha256` (constant-time, strips optional `sha256=` prefix).
+  - Automatic secret-key redaction (`[REDACTED]`) in `std/log`, `flow trace inspect`, and `.req.json` sidecars; expanded `is_secret_key` for `api_key`, `x_api_key`, `private_key`, `access_key`, `jwt`, and `session*`.
+- **Tests:** Added `tier1_networking_tests.rs` (9), `phase_n2_networking_tests.rs` (3), `phase_n3_networking_tests.rs` (3), and live loopback `http_client_live_tests.rs` (3 under `--features http`) — **117 default / 120 incl. live `--features http` tests passing, 0 warnings**; `flow-wasm`, `flow-py`, and `--features tls` build cleanly with 0 warnings.
+
+### Fixed
+- Preserved auto-tainted `req: HttpReq` entries in `checker.rs::check_fn_decl` by moving `saved_taint = std::mem::take(&mut self.taint_env)` before the parameter loop.
+- Added `#[cfg(not(target_arch = "wasm32"))]` on `server.rs::next_req_id()` and kept `flow-wasm` zero-dep clean.
+
+## [1.4.5] — 2027-01-02
+### Added
+- **Trust hardening & daily-driver ergonomics:** Comment-preserving `flow fmt`, exact binary-search fuzzer shrinking, advisory `gate` vs `--strict-fmt`, overflow warnings, `VirtualEnv` `list_dir`/`mkdir_all`, generic `fn` & `type` records, structured `std/http` helpers (`http_get_headers`, `http_post_json`, `http_fetch`), reverse `flow bind --from-py=` / `--from-dts=`, and `flow init --template=webhook|edge-proxy|worker`.
+- **Hybrid ergonomics & record invariants:** `let mut` & local reassignment (`T020`, `T021`), record copy-on-update (`Type { ..base, field: val }`), fuel-metered `for x in xs` (zero-alloc `range(a, b)` fast path), bounded `loop max N { ... } else { ... }` (`T022`), and declarative record invariants (`type Port { value: Int; require ... }`, `C003`, proven elision, JSON validation & schema bounds).
+- **Language superpowers & `FLB2`:** `ensure fuel <= N` (`C004`, `LoadFuelUsed`), enforceable `pure fn` (`T023`), effect-proven `memo fn` (`T024`, bounded 4096-entry FIFO, `NaN` bypass), monotonic `sandbox(...) { ... }` (`T026`, `CapabilityPolicy::narrow`), speculative `dry_run { ... }` (`DryRunResult<T>`, virtual FS overlay, `R011`), zero-cost provenance/taint firewall (`T025`, `trust(val, "reason")`, `flow.toml` `taint_check`), and `FLB2` bytecode (opcodes `38..=44`).
+
 ## [1.4.0] — 2027-01-01
 ### Added
 - **Contract-driven fuzzing & automatic shrinking (`flow-rs/src/fuzzer.rs`, `flow test --fuzz`):** Zero-dep deterministic `SplitMix64` fuzzer using `require` `IntRange` hints and readable small boundaries before `i64::MAX`/`i64::MIN`, shrinking failing `Int`, `Float`, `String`, and `List<T>` inputs and printing copy-pasteable `test "<fn>_regression_<code>" { ... }` blocks (`--fuzz-iters`, `--seed`).

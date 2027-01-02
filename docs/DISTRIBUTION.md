@@ -9,13 +9,13 @@ Everything needed to release, install, and distribute **Flow (`flow-rs`)** acros
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) builds and publishes **both** variants when you push a version tag:
 
 ```powershell
-git tag v1.4.0
-git push origin v1.4.0
+git tag v1.4.8
+git push origin v1.4.8
 ```
 
 Artifacts produced for each release across all 4 targets + checksums:
 - `flow-v<tag>-<target>.{zip,tar.gz}` — zero external Cargo deps (`~948 KB` compressed; `~2.38 MB` Windows binary)
-- `flow-full-v<tag>-<target>.{zip,tar.gz}` — includes `std/http`, `std/regex`, `std/sqlite`, `std/wasm`, and `std/ai` (`~4.5–5.3 MB` compressed)
+- `flow-full-v<tag>-<target>.{zip,tar.gz}` — includes `std/http`, `std/regex`, `std/sqlite`, `std/wasm`, and `std/ai` (`~4.5–5.3 MB` compressed; build locally with `--features tls` for native TLS 1.3 serving in `flow serve`)
 - Targets: `x86_64-pc-windows-msvc`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`
 - `SHA256SUMS.txt` (verified automatically by `install.ps1` and `install.sh`)
 

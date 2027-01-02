@@ -83,12 +83,17 @@ fn extract_url_host(url: &str) -> Option<&str> {
 }
 
 fn is_blocked_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
     ip.is_loopback()
         || ip.is_private()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
-        || ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64 // CGNAT 100.64.0.0/10
+        || ip.is_multicast()
+        || o[0] == 0 // 0.0.0.0/8 ("this network")
+        || (o[0] == 100 && (o[1] & 0b1100_0000) == 64) // CGNAT 100.64.0.0/10
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // Benchmarking 198.18.0.0/15
+        || o[0] >= 240 // Reserved 240.0.0.0/4
 }
 
 fn is_blocked_ssrf_host(host_lower: &str) -> bool {
@@ -455,6 +460,103 @@ impl CapabilityPolicy {
         None
     }
 
+    /// DNS-pinned SSRF check returning all validated `SocketAddr`s so HTTP clients can
+    /// plug them directly into a custom resolver and eliminate DNS-rebinding TOCTOU.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn check_net_resolve_pinned_addrs(
+        &self,
+        url: &str,
+    ) -> Result<(String, u16, Vec<std::net::SocketAddr>), String> {
+        use std::net::ToSocketAddrs;
+        if let Some(msg) = self.check_net(url) {
+            return Err(msg);
+        }
+        let (scheme_raw, rest) = url
+            .split_once("://")
+            .ok_or_else(|| format!("Invalid URL: {:?}", url))?;
+        let scheme = scheme_raw.to_ascii_lowercase();
+        let default_port: u16 = match scheme.as_str() {
+            "http" => 80,
+            "https" => 443,
+            other => {
+                return Err(format!(
+                    "Unsupported URL scheme {:?} (only http and https are allowed)",
+                    other
+                ));
+            }
+        };
+        let authority = rest
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .split('#')
+            .next()
+            .unwrap_or("");
+        let host_port = authority.rsplit('@').next().unwrap_or(authority);
+        let (host, port) = if host_port.starts_with('[') {
+            let end = host_port
+                .find(']')
+                .ok_or_else(|| format!("Invalid IPv6 URL host: {:?}", url))?;
+            let h = &host_port[1..end];
+            let tail = &host_port[end + 1..];
+            let p = if tail.is_empty() {
+                default_port
+            } else if let Some(ps) = tail.strip_prefix(':') {
+                ps.parse::<u16>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("Invalid port in URL: {:?}", url))?
+            } else {
+                return Err(format!("Invalid IPv6 authority in URL: {:?}", url));
+            };
+            (h.to_string(), p)
+        } else if let Some((h, ps)) = host_port.rsplit_once(':') {
+            let p = ps
+                .parse::<u16>()
+                .ok()
+                .filter(|&n| n > 0)
+                .ok_or_else(|| format!("Invalid port in URL: {:?}", url))?;
+            (h.to_string(), p)
+        } else {
+            (host_port.to_string(), default_port)
+        };
+        let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+        let exact_allowed = self.net_hosts.iter().any(|p| {
+            !p.contains('*')
+                && !p.contains('?')
+                && p.trim_end_matches('.').eq_ignore_ascii_case(&host_lower)
+        });
+        let addrs: Vec<std::net::SocketAddr> = (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|e| format!("DNS resolution failed for {:?}: {}", host, e))?
+            .collect();
+        if addrs.is_empty() {
+            return Err(format!("DNS resolution returned no addresses for {:?}", host));
+        }
+        if !exact_allowed {
+            for sa in &addrs {
+                let ip_str = sa.ip().to_string();
+                if is_blocked_ssrf_host(&ip_str) {
+                    return Err(format!(
+                        "Permission denied: DNS-pinned SSRF check blocked {:?} -> {} (private/loopback/metadata IP)",
+                        host, ip_str
+                    ));
+                }
+            }
+        }
+        Ok((host, port, addrs))
+    }
+
+    /// DNS-pinned SSRF check returning the first validated `(host, port, ip)`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn check_net_resolve_pinned(&self, url: &str) -> Result<(String, u16, std::net::IpAddr), String> {
+        let (host, port, addrs) = self.check_net_resolve_pinned_addrs(url)?;
+        Ok((host, port, addrs[0].ip()))
+    }
+
     pub fn check_env(&self, key: &str) -> Option<String> {
         if !self.env_allowed {
             return Some(format!("Permission denied: env.read is disabled for {:?}", key));
@@ -509,7 +611,7 @@ pub fn builtin_capability(name: &str) -> Option<&'static str> {
     match name {
         "read_file" | "exists" | "list_dir" => Some("fs.read"),
         "write_file" | "mkdir_all" | "remove_file" => Some("fs.write"),
-        "http_get" | "http_post" | "http_request" | "http_get_headers" | "http_post_json" | "http_fetch" | "ai_complete" | "ai_json" => Some("net.http"),
+        "http_get" | "http_post" | "http_request" | "http_get_headers" | "http_post_json" | "http_fetch" | "http_fetch_retry" | "http_batch" | "ai_complete" | "ai_json" => Some("net.http"),
         "env_get" => Some("env.read"),
         "db_exec" | "db_query" | "db_exec_params" | "db_query_params" => Some("db.sqlite"),
         "wasm_call_i64" | "wasm_call_str" => Some("wasm.exec"),

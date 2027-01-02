@@ -227,18 +227,21 @@ impl BytecodeCompiler {
                 }
             }
         }
-        // Fallback: prefer user-defined record types over built-in DryRunResult
+        // Fallback: prefer user-defined record types over built-in DryRunResult / HttpReq / HttpResp
+        const BUILTINS: &[&str] = &["DryRunResult", "HttpReq", "HttpResp"];
         for (rname, m) in &self.record_field_indices {
-            if rname == "DryRunResult" {
+            if BUILTINS.contains(&rname.as_str()) {
                 continue;
             }
             if let Some(idx) = m.get(field) {
                 return *idx;
             }
         }
-        if let Some(m) = self.record_field_indices.get("DryRunResult") {
-            if let Some(idx) = m.get(field) {
-                return *idx;
+        for b in BUILTINS {
+            if let Some(m) = self.record_field_indices.get(*b) {
+                if let Some(idx) = m.get(field) {
+                    return *idx;
+                }
             }
         }
         0

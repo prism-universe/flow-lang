@@ -32,18 +32,19 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "sin", "cos", "log", "clamp_int", "clamp_float",
     "sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all",
     "chunk", "flatten", "zip", "find",
-    "sha256", "sha512", "hmac_sha256", "csv_parse", "csv_stringify", "env_get",
+    "sha256", "sha512", "hmac_sha256", "verify_hmac_sha256", "const_time_eq", "csv_parse", "csv_stringify", "env_get",
     "toml_parse", "toml_get_str", "toml_get_int",
     "yaml_parse", "yaml_stringify",
     "unix_time_ms", "format_iso8601", "parse_iso8601", "add_seconds", "diff_ms", "set_mock_clock_ms", "clear_mock_clock",
     "b64_encode", "b64_decode", "hex_encode", "hex_decode", "url_encode", "url_decode",
     "bytes_from_str", "bytes_to_str", "bytes_len", "bytes_slice", "bytes_concat",
     "path_join", "path_ext", "path_stem", "path_normalize",
-    "url_parse", "url_join", "url_query_params",
+    "url_parse", "url_join", "url_query_params", "url_query_params_all", "form_encode", "parse_cookies", "route_match",
     "render_template",
     "log_info", "log_warn", "log_error",
     "uuid_v4", "uuid_v7",
-    "http_get", "http_post", "http_request", "http_get_headers", "http_post_json", "http_fetch",
+    "http_get", "http_post", "http_request", "http_get_headers", "http_post_json", "http_fetch", "http_fetch_retry", "http_batch",
+    "resp_json", "resp_text", "resp_with_cors", "resp_sse",
     "regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures",
     "db_exec", "db_query", "db_exec_params", "db_query_params",
     "wasm_call_i64", "wasm_call_str",
@@ -59,12 +60,12 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/math" => Some(&["abs_int", "abs_float", "min_int", "max_int", "sqrt", "pow", "floor", "ceil", "round", "sin", "cos", "log", "clamp_int", "clamp_float"]),
         "std/list" => Some(&["sort_int", "sort_str", "reverse", "take", "drop", "unique_int", "unique_str", "any", "all", "chunk", "flatten", "zip", "find"]),
         "std/map" => Some(&["map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge"]),
-        "std/hash" => Some(&["sha256", "sha512", "hmac_sha256"]),
+        "std/hash" => Some(&["sha256", "sha512", "hmac_sha256", "verify_hmac_sha256", "const_time_eq"]),
         "std/time" => Some(&["unix_time_ms", "format_iso8601", "parse_iso8601", "add_seconds", "diff_ms", "set_mock_clock_ms", "clear_mock_clock"]),
         "std/base64" => Some(&["b64_encode", "b64_decode", "hex_encode", "hex_decode", "url_encode", "url_decode"]),
         "std/bytes" => Some(&["bytes_from_str", "bytes_to_str", "bytes_len", "bytes_slice", "bytes_concat"]),
         "std/path" => Some(&["path_join", "path_ext", "path_stem", "path_normalize"]),
-        "std/url" => Some(&["url_parse", "url_join", "url_query_params"]),
+        "std/url" => Some(&["url_parse", "url_join", "url_query_params", "url_query_params_all", "form_encode", "parse_cookies", "route_match"]),
         "std/template" => Some(&["render_template"]),
         "std/log" => Some(&["log_info", "log_warn", "log_error"]),
         "std/uuid" => Some(&["uuid_v4", "uuid_v7"]),
@@ -73,7 +74,7 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/yaml" => Some(&["yaml_parse", "yaml_stringify"]),
         "std/test" => Some(&["assert_eq", "assert_ok", "assert_err", "approx_eq", "assert_snapshot"]),
         "std/env" => Some(&["env_get"]),
-        "std/http" => Some(&["http_get", "http_post", "http_request", "http_get_headers", "http_post_json", "http_fetch"]),
+        "std/http" => Some(&["http_get", "http_post", "http_request", "http_get_headers", "http_post_json", "http_fetch", "http_fetch_retry", "http_batch", "resp_json", "resp_text", "resp_with_cors", "resp_sse"]),
         "std/regex" => Some(&["regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures"]),
         "std/sqlite" => Some(&["db_exec", "db_query", "db_exec_params", "db_query_params"]),
         "std/wasm" => Some(&["wasm_call_i64", "wasm_call_str"]),
@@ -199,6 +200,8 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "sha256" => s(vec![Str], Str, vec![]),
         "sha512" => s(vec![Str], Str, vec![]),
         "hmac_sha256" => s(vec![Str, Str], Str, vec![]),
+        "verify_hmac_sha256" => s(vec![Str, Str, Str], Bool, vec![]),
+        "const_time_eq" => s(vec![Str, Str], Bool, vec![]),
         "csv_stringify" => s(vec![lst(lst(Str))], Str, vec![]),
         "toml_parse" => s(vec![Str], res(Map(Box::new(Str)), Str), vec![]),
         "toml_get_str" => s(vec![Str, Str], res(Str, Str), vec![]),
@@ -234,6 +237,10 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "url_parse" => s(vec![Str], res(Map(Box::new(Str)), Str), vec![]),
         "url_join" => s(vec![Str, Str], res(Str, Str), vec![]),
         "url_query_params" => s(vec![Str], res(Map(Box::new(Str)), Str), vec![]),
+        "url_query_params_all" => s(vec![Str], res(Map(Box::new(lst(Str))), Str), vec![]),
+        "form_encode" => s(vec![Map(Box::new(Str))], Str, vec![]),
+        "parse_cookies" => s(vec![Str], Map(Box::new(Str)), vec![]),
+        "route_match" => s(vec![Str, Str], res(Map(Box::new(Str)), Str), vec![]),
         // std/template
         "render_template" => s(vec![Str, Map(Box::new(Str))], Str, vec![]),
         // std/log
@@ -251,6 +258,12 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "http_get_headers" => s(vec![Str, Map(Box::new(Str))], res(Str, Str), vec![]),
         "http_post_json" => s(vec![Str, Str, Map(Box::new(Str))], res(Str, Str), vec![]),
         "http_fetch" => s(vec![Str, Str, Map(Box::new(Str)), Str], res(Map(Box::new(Str)), Str), vec![]),
+        "http_fetch_retry" => s(vec![Str, Str, Map(Box::new(Str)), Str, Int], res(Map(Box::new(Str)), Str), vec![]),
+        "http_batch" => s(vec![lst(Str), Int], res(lst(Map(Box::new(Str))), Str), vec![]),
+        "resp_json" => s(vec![Int, Str], Record("HttpResp".to_string()), vec![]),
+        "resp_text" => s(vec![Int, Str], Record("HttpResp".to_string()), vec![]),
+        "resp_with_cors" => s(vec![Record("HttpResp".to_string()), Str], Record("HttpResp".to_string()), vec![]),
+        "resp_sse" => s(vec![lst(Str)], Record("HttpResp".to_string()), vec![]),
         // std/regex (--features regex)
         "regex_match" => s(vec![Str, Str], res(Bool, Str), vec![]),
         "regex_find" => s(vec![Str, Str], res(Str, Str), vec![]),
@@ -871,6 +884,22 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
             let Value::Str(u) = &args[0] else { unreachable!() };
             Ok(crate::stdlib_pure::url_query_params(vm, u))
         }
+        "url_query_params_all" => {
+            let Value::Str(u) = &args[0] else { unreachable!() };
+            Ok(crate::stdlib_pure::url_query_params_all(vm, u))
+        }
+        "form_encode" => {
+            let Value::Map(m) = &args[0] else { unreachable!() };
+            Ok(Value::Str(crate::stdlib_pure::form_encode(m)))
+        }
+        "parse_cookies" => {
+            let Value::Str(h) = &args[0] else { unreachable!() };
+            Ok(crate::stdlib_pure::parse_cookies(h))
+        }
+        "route_match" => {
+            let (Value::Str(pat), Value::Str(path)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_pure::route_match(vm, pat, path))
+        }
         "render_template" => {
             let (Value::Str(tpl), Value::Map(vars)) = (&args[0], &args[1]) else { unreachable!() };
             Ok(Value::Str(crate::stdlib_pure::render_template(tpl, vars)))
@@ -937,6 +966,14 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         "hmac_sha256" => {
             let (Value::Str(k), Value::Str(m)) = (&args[0], &args[1]) else { unreachable!() };
             Ok(Value::Str(crate::stdlib_pure::hmac_sha256_hex(k.as_bytes(), m.as_bytes())))
+        }
+        "verify_hmac_sha256" => {
+            let (Value::Str(k), Value::Str(m), Value::Str(sig)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(Value::Bool(crate::stdlib_pure::verify_hmac_sha256(k, m, sig)))
+        }
+        "const_time_eq" => {
+            let (Value::Str(a), Value::Str(b)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(Value::Bool(crate::stdlib_pure::const_time_eq(a, b)))
         }
         "csv_parse" => {
             let Value::Str(s) = &args[0] else { unreachable!() };
@@ -1053,6 +1090,35 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         "http_fetch" => {
             let (Value::Str(method), Value::Str(url), Value::Map(hdrs), Value::Str(body)) = (&args[0], &args[1], &args[2], &args[3]) else { unreachable!() };
             std_http_fetch_impl(vm, method, url, hdrs, body, span)
+        }
+        "http_fetch_retry" => {
+            let (Value::Str(method), Value::Str(url), Value::Map(hdrs), Value::Str(body), Value::Int(attempts)) =
+                (&args[0], &args[1], &args[2], &args[3], &args[4])
+            else {
+                unreachable!()
+            };
+            std_http_fetch_retry_impl(vm, method, url, hdrs, body, *attempts, span)
+        }
+        "resp_json" => {
+            let (Value::Int(status), Value::Str(body)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_pure::make_http_resp(*status, "application/json; charset=utf-8", body))
+        }
+        "resp_text" => {
+            let (Value::Int(status), Value::Str(body)) = (&args[0], &args[1]) else { unreachable!() };
+            Ok(crate::stdlib_pure::make_http_resp(*status, "text/plain; charset=utf-8", body))
+        }
+        "resp_with_cors" => {
+            let Value::Str(origin) = &args[1] else { unreachable!() };
+            crate::stdlib_pure::resp_with_cors(&args[0], origin)
+                .map_err(|msg| FlowError::new("RuntimeError", "R001", msg, Some(span.clone())))
+        }
+        "resp_sse" => {
+            let Value::List(evs) = &args[0] else { unreachable!() };
+            Ok(crate::stdlib_pure::make_sse_resp(evs))
+        }
+        "http_batch" => {
+            let (Value::List(raw_urls), Value::Int(conc)) = (&args[0], &args[1]) else { unreachable!() };
+            std_http_batch_impl(vm, raw_urls, *conc, span)
         }
         "regex_match" => {
             let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else { unreachable!() };
@@ -1980,6 +2046,93 @@ fn std_http_fetch_impl(
     let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
     if let Some(ref mut rec) = vm.recorder {
         rec.record_value("net.http", url, req_key.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
+}
+
+#[inline(never)]
+fn std_http_fetch_retry_impl(
+    vm: &mut FlowVM,
+    method: &str,
+    url: &str,
+    raw_hdrs: &BTreeMap<String, Value>,
+    body: &str,
+    max_attempts: i64,
+    span: &SourceSpan,
+) -> Result<Value, FlowError> {
+    let hdrs = collect_str_headers(raw_hdrs);
+    let req_key = canonical_http_key(method, url, &hdrs, body);
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("net.http", url, req_key.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::Map(Box::new(FlowType::Str)), FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    if let Some(ref mut venv) = vm.virtual_env {
+        if let Some(resp) = venv.http.get(url) {
+            let ct = if resp.trim_start().starts_with('{') || resp.trim_start().starts_with('[') {
+                "application/json"
+            } else {
+                "text/plain"
+            };
+            let mut m = BTreeMap::new();
+            m.insert("status".to_string(), Value::Str("200".to_string()));
+            m.insert("body".to_string(), Value::Str(resp.clone()));
+            m.insert("content_type".to_string(), Value::Str(ct.to_string()));
+            m.insert("ok".to_string(), Value::Str("true".to_string()));
+            return Ok(vm.make_ok(Value::Map(m)));
+        }
+        if venv.dry_run_mode {
+            venv.record_journal(format!(
+                "{{\"kind\":\"net.http\",\"method\":{},\"url\":{},\"bytes\":{}}}",
+                crate::error::json_escape(method),
+                crate::error::json_escape(url),
+                body.len()
+            ));
+            let mut m = BTreeMap::new();
+            m.insert("status".to_string(), Value::Str("200".to_string()));
+            m.insert("body".to_string(), Value::Str(String::new()));
+            m.insert("content_type".to_string(), Value::Str("text/plain".to_string()));
+            m.insert("ok".to_string(), Value::Str("true".to_string()));
+            return Ok(vm.make_ok(Value::Map(m)));
+        }
+        return Ok(vm.make_err(format!("VirtualEnv: unmocked HTTP {} {:?}", method, url)));
+    }
+    let val = crate::stdlib_ext::http_fetch_retry(vm, method, url, &hdrs, body, max_attempts);
+    let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("net.http", url, req_key.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
+}
+
+#[inline(never)]
+fn std_http_batch_impl(
+    vm: &mut FlowVM,
+    raw_urls: &[Value],
+    max_concurrency: i64,
+    span: &SourceSpan,
+) -> Result<Value, FlowError> {
+    let urls: Vec<String> = raw_urls.iter().map(|v| v.format_flow()).collect();
+    let req_key = format!("BATCH:{}:{}", max_concurrency, urls.join("|"));
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("net.http", "batch", req_key.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::List(Box::new(FlowType::Map(Box::new(FlowType::Str)))), FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    let val = crate::stdlib_ext::http_batch(vm, &urls, max_concurrency);
+    let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("net.http", "batch", req_key.as_bytes(), is_ok, &val);
     }
     Ok(val)
 }

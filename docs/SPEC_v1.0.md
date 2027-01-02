@@ -1,6 +1,6 @@
 # Flow Language Specification — v1.0.0
 
-**Status:** Stable (`1.x`, current `1.4.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
+**Status:** Stable (`1.x`, current `1.4.8`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
 
 ---
 
@@ -14,13 +14,16 @@ Flow is a statically typed, contract-verified, capability-sandboxed language bui
 ## 2. Lexical & Syntactic Rules
 - UTF-8 source (leading BOM `\u{feff}` stripped).
 - Comments: `// line` and `/* block */`.
-- Keywords: `fn`, `let`, `type`, `enum`, `extern`, `match`, `test`, `import`, `require`, `ensure`, `if`, `else`, `true`, `false`.
+- Keywords: `fn`, `let`, `mut`, `for`, `in`, `loop`, `break`, `continue`, `type`, `enum`, `extern`, `match`, `test`, `import`, `require`, `ensure`, `if`, `else`, `true`, `false` (plus contextual `pure`, `memo`, `sandbox`, `dry_run`, `max`, and `..` copy-on-update).
 - Statement separation: newline-delimited (no semicolons). Multi-line pipelines permit `|>` on a new line.
 - Lambdas: `|x| => expr` or `|x: Int, y: Int| => { ... }` (bidirectional parameter type inference).
 - Unit value: `()` (never `Unit` as a value expression).
-- Records: `type User { name: String, age: Int }`; literals `User { name: "Ada", age: 36 }` (disambiguated from blocks after `if`/`match` via `allow_record_lit = false`).
+- Records: `type User { name: String, age: Int }` (generic `type Box<T> { value: T }`, copy-on-update `User { ..u, age: 37 }`, and declarative invariants `require ...` checked via `C003`).
+- Built-in networking records: `HttpReq { method, path, query, headers, body, request_id }` (auto-tainted in `T025`) and `HttpResp { status, headers, body }`.
 - Algebraic Data Types: `enum Option<T> { Some(T), None }` with exhaustive `match` checking.
 - Error propagation: `expr?` inside `Result<T, E>` functions (disallowed inside contracts, `T013`).
+- Structured loops & mutability: local `let mut` / reassignment (`T020`, `T021`), fuel-metered `for x in xs` (with zero-alloc `range(a, b)`), and bounded `loop max N { ... } else { ... }` (`T022`).
+- Purity, memoization & sandboxing: `pure fn` (`T023`), effect-proven `memo fn` (`T024`), `ensure fuel <= N` (`C004`), monotonic `sandbox(...) { ... }` (`T026`), speculative `dry_run { ... }` (`R011`), and provenance/taint firewall (`T025`, `trust(val, "reason")`).
 - Testing: top-level `test "description" { ... }` blocks executed by `flow test`.
 
 ## 3. Type System
@@ -48,7 +51,7 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 | :--- | :--- | :--- |
 | `fs.read` | `read_file`, `exists`, `list_dir` | `--allow-read=<dir>` / `allow_read` |
 | `fs.write` | `write_file`, `mkdir_all`, `remove_file` | `--allow-write=<dir>` / `allow_write` |
-| `net.http` | `http_get`, `http_post`, `http_request`, `ai_complete`, `ai_json` | `--allow-net=<host>` / `allow_net` |
+| `net.http` | `http_get`, `http_post`, `http_request`, `http_get_headers`, `http_post_json`, `http_fetch`, `http_fetch_retry`, `http_batch`, `ai_complete`, `ai_json` | `--allow-net=<host>` / `allow_net` |
 | `env.read` | `env_get` | `--allow-env=<KEY>` / `allow_env` |
 | `ffi.call` | `extern fn` / `extern "cmd:..."` | `--allow-ffi=<pat>` / `allow_ffi` |
 | `db.sqlite` | `db_exec`, `db_query`, `db_exec_params`, `db_query_params` | `--allow-db=<dir\|:memory:>` / `allow_db` |
@@ -56,7 +59,8 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 
 - Paths are canonicalized before prefix matching to block `../` traversal.
 - Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), memory allocations via `--max-mem-mb=<N>` / `max_mem_mb` (`R008`), wall-clock time via `--timeout-ms=<N>` / `timeout_ms` (`R009`), `max_reentry_depth` is capped at `24` (`R005`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
-- HTTP/AI clients disable automatic redirects, re-check `net.http` on every redirect hop (max 5), enforce `FLOW_HTTP_TIMEOUT_MS` (default `15,000 ms`) and a `4 MB` response-body cap, and block private/loopback/link-local/metadata IPs under wildcard allowlists.
+- HTTP/AI clients disable automatic redirects, enforce `http`/`https`-only schemes and strict numeric ports (`1..=65535`), pin DNS resolution via `PinnedResolver` (`ureq::Agent::with_parts`, eliminating DNS-rebinding TOCTOU), re-check every redirect hop (max 5), strip `Authorization`/`Proxy-Authorization`/`Cookie` cross-origin, refuse `https→http` downgrades, enforce `FLOW_HTTP_TIMEOUT_MS` (default `15,000 ms`, clamped `100..=120,000 ms`) and a `4 MB` response-body cap, and block loopback/`0.0.0.0/8`/RFC1918/CGNAT/link-local/metadata/`198.18.0.0/15`/multicast/`240.0.0.0/4`/ULA targets under wildcard allowlists.
+- `flow serve` executes handlers over startup-verified `FLB2` payloads inside fresh per-request `FlowVM`s with smuggling defenses, bounded chunked decoding, Slowloris header/body deadlines, bounded worker pools (`503`), per-IP rate limiting (`429`), bounded keep-alive, `HEAD`/`204`/`304` rules, `X-Content-Type-Options: nosniff`, `/healthz` & Prometheus `/metrics`, redacted `.req.json` failure sidecars, OS signal graceful drain, and optional native TLS 1.3 (`--features tls`).
 - SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) so SQL cannot escape `:memory:` or `--allow-db` directories.
 - `extern "cmd:..."` enforces a timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()` and a `4 MB` stdout cap.
 - `std/wasm` fuel is configurable via `FlowVM.wasm_fuel` / `set_wasm_fuel()` (default `1,000,000`).
@@ -104,9 +108,9 @@ cmd_timeout_ms = 5000
 | `E001–E004` | `LexError` | Invalid token, unterminated comment/string, bad escape |
 | `P001–P008` | `ParseError` | Missing newline, chained comparison, malformed pattern, max expression nesting depth `32` (`P008`) |
 | `M001–M002` | `ImportError` | Module not found (`M001`), circular import (`M002`) |
-| `T001–T019` | `TypeError` | Type mismatch, undefined ident (`T007`), inference (`T012`), `?` (`T013`), exhaustiveness (`T014`), cycle (`T017`), FFI closure (`T019`) |
-| `C001–C002` | `ContractViolation` | `require` (`C001`) / `ensure` (`C002`) violation (static or runtime) |
-| `R001–R010` | `RuntimeError` / `ReplayError` | Overflow/div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), depth `24` (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`), memory budget (`R008`), wall-clock timeout (`R009`), replay mismatch (`R010`) |
+| `T001–T026` | `TypeError` | Type mismatch, undefined ident (`T007`), inference (`T012`), `?` (`T013`), exhaustiveness (`T014`), cycle (`T017`), FFI closure (`T019`), `let mut` rules (`T020`–`T021`), `loop max` (`T022`), `pure` (`T023`), `memo` (`T024`), taint firewall (`T025`), `sandbox` (`T026`) |
+| `C001–C004` | `ContractViolation` | `require` (`C001`), `ensure` (`C002`), record invariant (`C003`), fuel bound `ensure fuel <= N` (`C004`) |
+| `R001–R011` | `RuntimeError` / `ReplayError` | Overflow/div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), depth `24` (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`), memory budget (`R008`), wall-clock timeout (`R009`), replay mismatch (`R010`), unmocked `dry_run` extern (`R011`) |
 | `I001` | `IOError` | CLI file/path not found |
 
 | Exit Code | Meaning |

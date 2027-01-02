@@ -517,6 +517,65 @@ pub fn encode_flb(module: &CompiledModule, receipt_json: &str, result_type_id: u
     Ok(hw.buf)
 }
 
+/// Verifies an FLB2 bundle header, version, SHA-256 digest, and bytecode once,
+/// returning `(payload_bytes, result_type_id)` for fast per-request decoding in `flow serve`.
+pub fn extract_verified_flb(data: &[u8]) -> Result<(Vec<u8>, u16), String> {
+    if !is_flb_bytes(data) {
+        if data.len() >= 4 && &data[0..4] == b"FLB1" {
+            return Err("Outdated FLB1 bytecode bundle; rebuild with `flow build` to emit FLB2".to_string());
+        }
+        return Err("Invalid FLB file: bad magic header (expected FLB2)".to_string());
+    }
+    let mut r = Reader::new(data);
+    r.take(4)?; // magic
+    let fmt_ver = r.u16()?;
+    if fmt_ver != FLB_FORMAT_VERSION {
+        return Err(format!("Unsupported FLB format version {} (expected {})", fmt_ver, FLB_FORMAT_VERSION));
+    }
+    let compiler_version = r.str()?;
+    if compiler_version != env!("CARGO_PKG_VERSION") {
+        return Err(format!(
+            "FLB compiler version mismatch: bundle built with flow {}, runtime is {}",
+            compiler_version,
+            env!("CARGO_PKG_VERSION")
+        ));
+    }
+    let _receipt_json = r.str()?;
+    let result_type_id = r.u16()?;
+    let expected_digest: [u8; 32] = r.take(32)?.try_into().unwrap();
+    let payload_len = r.u32()? as usize;
+    let payload = r.take(payload_len)?;
+    if r.pos != data.len() {
+        return Err("Trailing bytes detected in FLB file".to_string());
+    }
+    let actual_digest = sha256_bytes(payload);
+    if actual_digest != expected_digest {
+        return Err("FLB SHA-256 integrity check failed: bytecode has been tampered with or corrupted".to_string());
+    }
+    let module = decode_flb_payload(payload)?;
+    verify_bytecode(&module)?;
+    Ok((payload.to_vec(), result_type_id))
+}
+
+/// Deserializes an FLB2 payload whose SHA-256 integrity and bytecode were already verified.
+pub fn decode_flb_payload(payload: &[u8]) -> Result<CompiledModule, String> {
+    let mut pr = Reader::new(payload);
+    let ng = pr.count("globals")?;
+    let mut global_names = Vec::with_capacity(ng);
+    for _ in 0..ng { global_names.push(pr.str()?); }
+    let nb = pr.count("builtins")?;
+    let mut builtin_slots = Vec::with_capacity(nb);
+    for _ in 0..nb { builtin_slots.push((pr.str()?, pr.u32()? as usize)); }
+    let ne = pr.count("externs")?;
+    let mut extern_slots = Vec::with_capacity(ne);
+    for _ in 0..ne { extern_slots.push((pr.str()?, pr.u32()? as usize)); }
+    let main_code = Rc::new(pr.code_object(0)?);
+    if pr.pos != payload.len() {
+        return Err("Trailing bytes inside FLB payload".to_string());
+    }
+    Ok(CompiledModule { main_code, global_names, builtin_slots, extern_slots })
+}
+
 pub fn decode_flb(data: &[u8]) -> Result<FlbBundle, String> {
     if !is_flb_bytes(data) {
         if data.len() >= 4 && &data[0..4] == b"FLB1" {
@@ -550,23 +609,7 @@ pub fn decode_flb(data: &[u8]) -> Result<FlbBundle, String> {
     if actual_digest != expected_digest {
         return Err("FLB SHA-256 integrity check failed: bytecode has been tampered with or corrupted".to_string());
     }
-
-    let mut pr = Reader::new(payload);
-    let ng = pr.count("globals")?;
-    let mut global_names = Vec::with_capacity(ng);
-    for _ in 0..ng { global_names.push(pr.str()?); }
-    let nb = pr.count("builtins")?;
-    let mut builtin_slots = Vec::with_capacity(nb);
-    for _ in 0..nb { builtin_slots.push((pr.str()?, pr.u32()? as usize)); }
-    let ne = pr.count("externs")?;
-    let mut extern_slots = Vec::with_capacity(ne);
-    for _ in 0..ne { extern_slots.push((pr.str()?, pr.u32()? as usize)); }
-    let main_code = Rc::new(pr.code_object(0)?);
-    if pr.pos != payload.len() {
-        return Err("Trailing bytes inside FLB payload".to_string());
-    }
-
-    let module = CompiledModule { main_code, global_names, builtin_slots, extern_slots };
+    let module = decode_flb_payload(payload)?;
     verify_bytecode(&module)?;
 
     Ok(FlbBundle { compiler_version, receipt_json, result_type_id, module })

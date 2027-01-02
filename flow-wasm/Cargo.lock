@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "flow"
-version = "1.4.0"
+version = "1.4.8"
 
 [[package]]
 name = "flow-wasm"
-version = "1.4.0"
+version = "1.4.8"
 dependencies = [
  "flow",
 ]

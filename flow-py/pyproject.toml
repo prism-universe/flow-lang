@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "prism-flow-lang"
-version = "1.4.0"
+version = "1.4.8"
 description = "Sandboxed, contract-verified Flow scripting runtime for Python and AI agents"
 readme = "README.md"
 license = { text = "Apache-2.0" }

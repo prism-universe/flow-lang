@@ -246,3 +246,47 @@ test "config, csv, and webhook signing" {
 ```
 **What it shows:**
 - Pure zero-dependency modules for everyday orchestration: RFC 4180 CSV, TOML/YAML configs, HMAC-SHA256 / SHA-512 signing, and readable assertion helpers (`assert_eq`, `assert_ok`, `assert_err`, `approx_eq`).
+
+---
+
+## 11. Hardened HTTP Handler, Route Matching & Webhook Verification (`flow serve`)
+
+```text
+import "std/http"
+import "std/url"
+import "std/hash"
+import "std/map"
+
+fn handle(req: HttpReq) -> HttpResp {
+  if req.path == "/events" {
+    resp_sse(["ready", "tick"])
+  } else if req.path == "/webhook" {
+    let sig = match map_get(req.headers, "x-signature-256") {
+      Ok(v) => v
+      Err(_) => ""
+    }
+    if !verify_hmac_sha256("whsec_demo", req.body, sig) {
+      resp_text(401, "invalid signature")
+    } else {
+      resp_json(200, "{\"accepted\":true}")
+    }
+  } else {
+    match route_match("/users/:id", req.path) {
+      Ok(params) => {
+        let id = match map_get(params, "id") {
+          Ok(v) => v
+          Err(_) => ""
+        }
+        resp_json(200, "{\"user_id\":\"" + id + "\"}") |> resp_with_cors("https://app.example.com")
+      }
+      Err(_) => resp_text(404, "not found")
+    }
+  }
+}
+```
+Run locally with rate limiting, bounded worker pool, and automatic redacted failure capture:
+```sh
+flow serve server.fl --host=127.0.0.1 --port=8080 --workers=4 --rate-limit=50 --record-failures=./failures
+flow replay-http ./failures/<req_id>.req.json server.fl --body='{"event":"paid"}' --json
+```
+*(Note: add `--features tls` with `--tls-cert=` / `--tls-key=` for native TLS 1.3 serving. `req: HttpReq` is automatically tainted under the `T025` firewall.)*

@@ -240,6 +240,24 @@ impl TypeChecker {
         dr_fields.insert("effects".to_string(), FlowType::List(Box::new(FlowType::Str)));
         dr_fields.insert("fuel".to_string(), FlowType::Int);
         record_fields.insert("DryRunResult".to_string(), dr_fields);
+        // Built-in HTTP request/response records for `flow serve`.
+        record_types.insert("HttpReq".to_string());
+        record_type_params.insert("HttpReq".to_string(), Vec::new());
+        let mut hreq_fields = HashMap::new();
+        hreq_fields.insert("method".to_string(), FlowType::Str);
+        hreq_fields.insert("path".to_string(), FlowType::Str);
+        hreq_fields.insert("query".to_string(), FlowType::Str);
+        hreq_fields.insert("headers".to_string(), FlowType::Map(Box::new(FlowType::Str)));
+        hreq_fields.insert("body".to_string(), FlowType::Str);
+        hreq_fields.insert("request_id".to_string(), FlowType::Str);
+        record_fields.insert("HttpReq".to_string(), hreq_fields);
+        record_types.insert("HttpResp".to_string());
+        record_type_params.insert("HttpResp".to_string(), Vec::new());
+        let mut hresp_fields = HashMap::new();
+        hresp_fields.insert("status".to_string(), FlowType::Int);
+        hresp_fields.insert("headers".to_string(), FlowType::Map(Box::new(FlowType::Str)));
+        hresp_fields.insert("body".to_string(), FlowType::Str);
+        record_fields.insert("HttpResp".to_string(), hresp_fields);
         Self {
             env: TypeEnv::new(),
             fn_sigs: HashMap::new(),
@@ -741,14 +759,18 @@ impl TypeChecker {
     fn check_fn_decl(&mut self, f: &FnDecl) -> Result<(), FlowError> {
         let (ptypes, ret) = self.fn_sigs[&f.name].clone();
         self.env.push();
+        let saved_taint = std::mem::take(&mut self.taint_env);
         for (p, ty) in f.params.iter().zip(ptypes.iter()) {
             self.env.define(&p.name, ty.clone());
+            // Auto-taint `req: HttpReq` parameters so HTTP inputs cannot bypass the T025 firewall!
+            if matches!(ty, FlowType::Record(r) if r == "HttpReq") {
+                self.taint_env.insert(p.name.clone(), true);
+            }
         }
         let saved_ret = self.current_fn_ret.take();
         let saved_tp = std::mem::replace(&mut self.current_type_params, f.type_params.iter().cloned().collect());
         let saved_static = std::mem::take(&mut self.static_env);
         let saved_ranges = std::mem::take(&mut self.range_env);
-        let saved_taint = std::mem::take(&mut self.taint_env);
         let saved_memo = std::mem::replace(&mut self.in_memo_fn, f.is_memo);
         let res = (|| -> Result<(), FlowError> {
             for c in &f.contracts {
@@ -1658,7 +1680,7 @@ impl TypeChecker {
                 "db_exec" | "db_query" => Some((1, "raw SQL query (use db_exec_params/db_query_params or validate via ensure)")),
                 "write_file" | "remove_file" | "mkdir_all" => Some((0, "filesystem path")),
                 "http_get" | "http_post" | "http_post_json" | "http_get_headers" => Some((0, "HTTP URL")),
-                "http_request" | "http_fetch" => Some((1, "HTTP URL")),
+                "http_request" | "http_fetch" | "http_fetch_retry" | "http_batch" => Some((1, "HTTP URL")),
                 _ => None,
             };
             if let Some((idx, desc)) = sink_arg {
@@ -1841,7 +1863,7 @@ impl TypeChecker {
                                 | "http_request"
                                 | "http_get_headers"
                                 | "http_post_json"
-                                | "http_fetch"
+                                | "http_fetch" | "http_fetch_retry" | "http_batch"
                                 | "read_file"
                                 | "env_get"
                         )
@@ -1865,7 +1887,7 @@ impl TypeChecker {
                                     | "http_request"
                                     | "http_get_headers"
                                     | "http_post_json"
-                                    | "http_fetch"
+                                    | "http_fetch" | "http_fetch_retry" | "http_batch"
                                     | "read_file"
                                     | "env_get"
                             )
@@ -1887,7 +1909,7 @@ impl TypeChecker {
                                 | "http_request"
                                 | "http_get_headers"
                                 | "http_post_json"
-                                | "http_fetch"
+                                | "http_fetch" | "http_fetch_retry" | "http_batch"
                                 | "read_file"
                                 | "env_get"
                         )

@@ -46,6 +46,19 @@ pub struct CliArgs {
     pub virtual_env: bool,
     pub update_snapshots: bool,
     pub bench_iters: usize,
+    pub serve_host: String,
+    pub serve_port: u16,
+    pub max_conns: usize,
+    pub serve_workers: usize,
+    pub max_body_bytes: usize,
+    pub header_timeout_ms: u64,
+    pub body_timeout_ms: u64,
+    pub rate_limit_rps: Option<u32>,
+    pub keep_alive: bool,
+    pub tls_cert: Option<String>,
+    pub tls_key: Option<String>,
+    pub record_failures: Option<String>,
+    pub body_override: Option<String>,
     pub extra_target: Option<String>,
     pub watch_mode: Option<String>,
     pub guide_mode: String,
@@ -187,6 +200,19 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
     let mut virtual_env = false;
     let mut update_snapshots = false;
     let mut bench_iters: usize = 50;
+    let mut serve_host = "127.0.0.1".to_string();
+    let mut serve_port: u16 = 8080;
+    let mut max_conns: usize = 32;
+    let mut serve_workers: usize = 0;
+    let mut max_body_bytes: usize = 1024 * 1024;
+    let mut header_timeout_ms: u64 = 5_000;
+    let mut body_timeout_ms: u64 = 15_000;
+    let mut rate_limit_rps: Option<u32> = None;
+    let mut keep_alive = true;
+    let mut tls_cert: Option<String> = None;
+    let mut tls_key: Option<String> = None;
+    let mut record_failures: Option<String> = None;
+    let mut body_override: Option<String> = None;
     let mut extra_target: Option<String> = None;
     let mut watch_mode: Option<String> = None;
     let mut guide_mode = "full".to_string();
@@ -243,6 +269,32 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
             seed = v.parse::<u64>().map_err(|_| format!("Invalid --seed value: {}", v))?;
         } else if let Some(v) = arg.strip_prefix("--iters=") {
             bench_iters = v.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --iters value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--host=") {
+            serve_host = v.to_string();
+        } else if let Some(v) = arg.strip_prefix("--port=") {
+            serve_port = v.parse::<u16>().map_err(|_| format!("Invalid --port value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--max-conns=") {
+            max_conns = v.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --max-conns value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--workers=") {
+            serve_workers = v.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --workers value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--max-body-bytes=") {
+            max_body_bytes = v.parse::<usize>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --max-body-bytes value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--header-timeout-ms=") {
+            header_timeout_ms = v.parse::<u64>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --header-timeout-ms value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--body-timeout-ms=") {
+            body_timeout_ms = v.parse::<u64>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --body-timeout-ms value: {}", v))?;
+        } else if let Some(v) = arg.strip_prefix("--rate-limit=") {
+            rate_limit_rps = Some(v.parse::<u32>().ok().filter(|&n| n > 0).ok_or_else(|| format!("Invalid --rate-limit value: {}", v))?);
+        } else if arg == "--no-keep-alive" {
+            keep_alive = false;
+        } else if let Some(v) = arg.strip_prefix("--tls-cert=") {
+            tls_cert = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--tls-key=") {
+            tls_key = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--record-failures=") {
+            record_failures = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--body=") {
+            body_override = Some(v.to_string());
         } else if arg == "--dry-run" {
             dry_run = true;
         } else if arg == "--slim" {
@@ -314,7 +366,7 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
             return Err(format!("Missing value for flag '{}' (use {}=<value>)", arg, arg));
         } else if file.is_none() {
             file = Some(arg.clone());
-        } else if command == "deps" && extra_target.is_none() {
+        } else if (command == "deps" || command == "trace" || command == "replay-http") && extra_target.is_none() {
             extra_target = Some(arg.clone());
         } else {
             return Err(format!("Unexpected argument: '{}'\nUsage: {}", arg, spec.usage));
@@ -384,6 +436,19 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
         virtual_env,
         update_snapshots,
         bench_iters,
+        serve_host,
+        serve_port,
+        max_conns,
+        serve_workers,
+        max_body_bytes,
+        header_timeout_ms,
+        body_timeout_ms,
+        rate_limit_rps,
+        keep_alive,
+        tls_cert,
+        tls_key,
+        record_failures,
+        body_override,
         extra_target,
         watch_mode,
         guide_mode,

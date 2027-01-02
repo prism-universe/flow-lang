@@ -17,6 +17,8 @@ pub fn enabled_features() -> Vec<String> {
     feats.push("wasm".to_string());
     #[cfg(feature = "ai")]
     feats.push("ai".to_string());
+    #[cfg(feature = "tls")]
+    feats.push("tls".to_string());
     feats
 }
 
@@ -104,6 +106,65 @@ pub fn regex_captures(vm: &FlowVM, _pattern: &str, _text: &str) -> Value {
 // ==================== std/http (--features http) ====================
 
 #[cfg(feature = "http")]
+#[derive(Debug)]
+struct PinnedResolver {
+    addrs: Vec<std::net::SocketAddr>,
+}
+
+#[cfg(feature = "http")]
+impl ureq::unversioned::resolver::Resolver for PinnedResolver {
+    fn resolve(
+        &self,
+        _uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let mut out = self.empty();
+        for sa in self.addrs.iter().take(16) {
+            out.push(*sa);
+        }
+        if out.is_empty() {
+            return Err(ureq::Error::HostNotFound);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(feature = "http")]
+fn url_origin(url: &str) -> Option<(String, String, u16)> {
+    let (scheme_raw, rest) = url.split_once("://")?;
+    let scheme = scheme_raw.to_ascii_lowercase();
+    let default_port: u16 = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let authority = rest.split('/').next()?.split('?').next()?.split('#').next()?;
+    let host_port = authority.rsplit('@').next()?;
+    let (host, port) = if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        let h = &host_port[1..end];
+        let p = host_port[end + 1..]
+            .strip_prefix(':')
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        (h.to_ascii_lowercase(), p)
+    } else if let Some((h, ps)) = host_port.rsplit_once(':') {
+        (h.to_ascii_lowercase(), ps.parse::<u16>().ok().unwrap_or(default_port))
+    } else {
+        (host_port.to_ascii_lowercase(), default_port)
+    };
+    Some((scheme, host, port))
+}
+
+#[cfg(feature = "http")]
+fn is_sensitive_redirect_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+        || name.eq_ignore_ascii_case("cookie")
+}
+
+#[cfg(feature = "http")]
 fn send_http_checked_opts(
     vm: &FlowVM,
     method: &str,
@@ -121,54 +182,70 @@ fn send_http_checked_opts(
     let timeout_ms = std::env::var("FLOW_HTTP_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&v| v > 0)
+        .map(|v| v.clamp(100, 120_000))
         .unwrap_or(DEFAULT_HTTP_TIMEOUT_MS);
-
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .max_redirects(0)
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_millis(timeout_ms)))
-        .build()
-        .into();
 
     let mut cur_url = start_url.to_string();
     let mut cur_method = method.to_ascii_uppercase();
     let mut cur_body = body;
-    let has_ct_header = extra_headers
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("content-type"));
+    let mut cur_auth = extra_auth;
+    let mut cur_headers = extra_headers.clone();
+    let start_origin = url_origin(start_url);
 
     for _hop in 0..=5 {
-        if let Some(msg) = vm.policy.check_net(&cur_url) {
-            return vm.make_err(msg);
+        let (_host, _port, pinned_addrs) = match vm.policy.check_net_resolve_pinned_addrs(&cur_url) {
+            Ok(v) => v,
+            Err(msg) => return vm.make_err(msg),
+        };
+        // Strip sensitive credentials if a redirect crossed origins.
+        if let (Some(ref orig), Some(ref now)) = (&start_origin, &url_origin(&cur_url)) {
+            if now != orig {
+                cur_auth = None;
+                cur_headers.retain(|k, _| !is_sensitive_redirect_header(k));
+            }
         }
+        let has_ct_header = cur_headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("content-type"));
+
+        let cfg = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_millis(timeout_ms)))
+            .build();
+        let agent = ureq::Agent::with_parts(
+            cfg,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            PinnedResolver { addrs: pinned_addrs },
+        );
+
         let resp_res = match cur_method.as_str() {
             "GET" => {
                 let mut req = agent.get(&cur_url);
-                if let Some(auth) = extra_auth {
+                if let Some(auth) = cur_auth {
                     req = req.header("Authorization", auth);
                 }
-                for (k, v) in extra_headers {
+                for (k, v) in &cur_headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
                 req.call()
             }
             "DELETE" => {
                 let mut req = agent.delete(&cur_url);
-                if let Some(auth) = extra_auth {
+                if let Some(auth) = cur_auth {
                     req = req.header("Authorization", auth);
                 }
-                for (k, v) in extra_headers {
+                for (k, v) in &cur_headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
                 req.call()
             }
             "HEAD" => {
                 let mut req = agent.head(&cur_url);
-                if let Some(auth) = extra_auth {
+                if let Some(auth) = cur_auth {
                     req = req.header("Authorization", auth);
                 }
-                for (k, v) in extra_headers {
+                for (k, v) in &cur_headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
                 req.call()
@@ -179,10 +256,10 @@ fn send_http_checked_opts(
                 if !has_ct_header {
                     req = req.header("Content-Type", ct);
                 }
-                if let Some(auth) = extra_auth {
+                if let Some(auth) = cur_auth {
                     req = req.header("Authorization", auth);
                 }
-                for (k, v) in extra_headers {
+                for (k, v) in &cur_headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
                 req.send(b)
@@ -193,10 +270,10 @@ fn send_http_checked_opts(
                 if !has_ct_header {
                     req = req.header("Content-Type", ct);
                 }
-                if let Some(auth) = extra_auth {
+                if let Some(auth) = cur_auth {
                     req = req.header("Authorization", auth);
                 }
-                for (k, v) in extra_headers {
+                for (k, v) in &cur_headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
                 req.send(b)
@@ -207,10 +284,10 @@ fn send_http_checked_opts(
                 if !has_ct_header {
                     req = req.header("Content-Type", ct);
                 }
-                if let Some(auth) = extra_auth {
+                if let Some(auth) = cur_auth {
                     req = req.header("Authorization", auth);
                 }
-                for (k, v) in extra_headers {
+                for (k, v) in &cur_headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
                 req.send(b)
@@ -237,8 +314,13 @@ fn send_http_checked_opts(
                     _ => return vm.make_err(format!("Invalid redirect Location: {:?}", loc)),
                 }
             };
-            if let Some(msg) = vm.policy.check_net(&next_url) {
-                return vm.make_err(format!("Redirect blocked — {}", msg));
+            // Reject HTTPS -> HTTP scheme downgrades on redirect.
+            if cur_url.len() >= 8
+                && cur_url[..8].eq_ignore_ascii_case("https://")
+                && next_url.len() >= 7
+                && next_url[..7].eq_ignore_ascii_case("http://")
+            {
+                return vm.make_err("Redirect blocked — refusing HTTPS to HTTP scheme downgrade");
             }
             if status == 303 || ((status == 301 || status == 302) && cur_method == "POST") {
                 cur_method = "GET".to_string();
@@ -253,6 +335,12 @@ fn send_http_checked_opts(
         let resp_ct = resp
             .headers()
             .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
@@ -280,6 +368,10 @@ fn send_http_checked_opts(
             m.insert("status".to_string(), Value::Str(status.to_string()));
             m.insert("body".to_string(), Value::Str(text));
             m.insert("content_type".to_string(), Value::Str(resp_ct));
+            m.insert("url".to_string(), Value::Str(cur_url));
+            if !retry_after.is_empty() {
+                m.insert("retry_after".to_string(), Value::Str(retry_after));
+            }
             m.insert(
                 "ok".to_string(),
                 Value::Str(if (200..=299).contains(&status) { "true" } else { "false" }.to_string()),
@@ -427,6 +519,200 @@ pub fn http_fetch(
 ) -> Value {
     if let Some(msg) = vm.policy.check_net(url) {
         return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'http' not enabled in this build. Rebuild with: cargo build --release --features http")
+}
+
+/// Bounded, timeout-aware retrying HTTP fetch (`max_attempts` clamped to `1..=5`).
+/// Retries only on `429`, `502`, `503`, `504`, or transient transport errors,
+/// respecting numeric `Retry-After` (seconds, capped at 2s) or exponential backoff.
+#[cfg(feature = "http")]
+pub fn http_fetch_retry(
+    vm: &FlowVM,
+    method: &str,
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    body: &str,
+    max_attempts: i64,
+) -> Value {
+    use std::time::{Duration, Instant};
+
+    let attempts = max_attempts.clamp(1, 5) as usize;
+    let mut last_val = vm.make_err("http_fetch_retry: no attempts executed");
+
+    for attempt in 1..=attempts {
+        let val = http_fetch(vm, method, url, headers, body);
+        let should_retry = match &val {
+            Value::Variant { tag: 0, payload, .. } => {
+                if let Value::Map(m) = payload.as_ref() {
+                    let status = m.get("status").and_then(|v| match v {
+                        Value::Str(s) => s.parse::<u16>().ok(),
+                        _ => None,
+                    });
+                    matches!(status, Some(429 | 502 | 503 | 504))
+                } else {
+                    false
+                }
+            }
+            Value::Variant { tag: 1, payload, .. } => {
+                // Do not retry policy/SSRF/scheme denials.
+                match payload.as_ref() {
+                    Value::Str(msg) => {
+                        !msg.contains("Permission denied")
+                            && !msg.contains("Redirect blocked")
+                            && !msg.contains("Unsupported URL scheme")
+                            && !msg.contains("Invalid URL")
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if !should_retry || attempt == attempts {
+            return val;
+        }
+        let mut backoff_ms: u64 = (100u64 << (attempt - 1)).min(2_000);
+        if let Value::Variant { tag: 0, payload, .. } = &val {
+            if let Value::Map(m) = payload.as_ref() {
+                if let Some(Value::Str(ra)) = m.get("retry_after") {
+                    if let Ok(secs) = ra.trim().parse::<u64>() {
+                        backoff_ms = secs.saturating_mul(1000).min(2_000);
+                    }
+                }
+            }
+        }
+        last_val = val;
+        if let Some(dl) = vm.deadline {
+            if Instant::now() + Duration::from_millis(backoff_ms) >= dl {
+                return last_val;
+            }
+        }
+        if backoff_ms > 0 {
+            std::thread::sleep(Duration::from_millis(backoff_ms));
+        }
+    }
+    last_val
+}
+
+#[cfg(not(feature = "http"))]
+pub fn http_fetch_retry(
+    vm: &FlowVM,
+    _method: &str,
+    url: &str,
+    _headers: &std::collections::BTreeMap<String, String>,
+    _body: &str,
+    _max_attempts: i64,
+) -> Value {
+    if let Some(msg) = vm.policy.check_net(url) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'http' not enabled in this build. Rebuild with: cargo build --release --features http")
+}
+
+/// Bounded concurrent outbound HTTP GET fan-out (`max_concurrency` clamped to `1..=8`, max `32` URLs).
+/// Preserves input ordering and routes every branch through DNS-pinned SSRF checks & redirect stripping.
+#[cfg(feature = "http")]
+pub fn http_batch(vm: &FlowVM, urls: &[String], max_concurrency: i64) -> Value {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    const MAX_BATCH_URLS: usize = 32;
+    if urls.len() > MAX_BATCH_URLS {
+        return vm.make_err(format!("http_batch supports at most {} URLs per call (got {})", MAX_BATCH_URLS, urls.len()));
+    }
+    if urls.is_empty() {
+        return vm.make_ok(Value::List(Vec::new()));
+    }
+    let workers = (max_concurrency.clamp(1, 8) as usize).min(urls.len());
+    let policy = vm.policy.clone();
+    let deadline = vm.deadline;
+    let next_idx = Mutex::new(0usize);
+    let results: Mutex<Vec<Option<BTreeMap<String, String>>>> = Mutex::new(vec![None; urls.len()]);
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            let p = policy.clone();
+            let next_ref = &next_idx;
+            let res_ref = &results;
+            s.spawn(move || {
+                let mut sink = std::io::sink();
+                let mut branch_vm = FlowVM::new(p, &mut sink);
+                branch_vm.deadline = deadline;
+                let empty_hdrs = BTreeMap::new();
+                loop {
+                    let idx = {
+                        let Ok(mut g) = next_ref.lock() else { break };
+                        if *g >= urls.len() {
+                            break;
+                        }
+                        let i = *g;
+                        *g += 1;
+                        i
+                    };
+                    let url = &urls[idx];
+                    let mut entry = BTreeMap::new();
+                    entry.insert("url".to_string(), url.clone());
+                    if let Some(dl) = deadline {
+                        if std::time::Instant::now() >= dl {
+                            entry.insert("ok".to_string(), "false".to_string());
+                            entry.insert("status".to_string(), "0".to_string());
+                            entry.insert("body".to_string(), String::new());
+                            entry.insert("content_type".to_string(), String::new());
+                            entry.insert("error".to_string(), "Timeout exceeded before batch request started".to_string());
+                            if let Ok(mut out) = res_ref.lock() {
+                                out[idx] = Some(entry);
+                            }
+                            continue;
+                        }
+                    }
+                    let val = http_fetch(&branch_vm, "GET", url, &empty_hdrs, "");
+                    match val {
+                        Value::Variant { tag: 0, payload, .. } => {
+                            if let Value::Map(m) = *payload {
+                                for (k, v) in m {
+                                    entry.insert(k, v.format_flow());
+                                }
+                            }
+                        }
+                        Value::Variant { tag: 1, payload, .. } => {
+                            entry.insert("ok".to_string(), "false".to_string());
+                            entry.insert("status".to_string(), "0".to_string());
+                            entry.insert("body".to_string(), String::new());
+                            entry.insert("content_type".to_string(), String::new());
+                            entry.insert("error".to_string(), payload.format_flow());
+                        }
+                        _ => {
+                            entry.insert("ok".to_string(), "false".to_string());
+                            entry.insert("status".to_string(), "0".to_string());
+                            entry.insert("error".to_string(), "Unexpected batch result".to_string());
+                        }
+                    }
+                    if let Ok(mut out) = res_ref.lock() {
+                        out[idx] = Some(entry);
+                    }
+                }
+            });
+        }
+    });
+
+    let list: Vec<Value> = results
+        .into_inner()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|opt| {
+            let m = opt.unwrap_or_default();
+            Value::Map(m.into_iter().map(|(k, v)| (k, Value::Str(v))).collect())
+        })
+        .collect();
+    vm.make_ok(Value::List(list))
+}
+
+#[cfg(not(feature = "http"))]
+pub fn http_batch(vm: &FlowVM, urls: &[String], _max_concurrency: i64) -> Value {
+    for u in urls {
+        if let Some(msg) = vm.policy.check_net(u) {
+            return vm.make_err(msg);
+        }
     }
     vm.make_err("Feature 'http' not enabled in this build. Rebuild with: cargo build --release --features http")
 }

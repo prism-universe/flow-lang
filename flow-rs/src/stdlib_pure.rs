@@ -323,6 +323,9 @@ pub fn url_join(vm: &FlowVM, base: &str, rel: &str) -> Value {
     } else {
         format!("{}://{}:{}", scheme, host, port)
     };
+    if rel.starts_with("//") {
+        return vm.make_ok(Value::Str(format!("{}:{}", scheme, rel)));
+    }
     if rel.starts_with('/') {
         return vm.make_ok(Value::Str(format!("{}{}", origin, rel)));
     }
@@ -370,6 +373,220 @@ pub fn url_query_params(vm: &FlowVM, raw: &str) -> Value {
     vm.make_ok(Value::Map(map))
 }
 
+/// Parses URL query strings preserving duplicate keys as `Map<String, List<String>>`.
+pub fn url_query_params_all(vm: &FlowVM, raw: &str) -> Value {
+    let qs = raw.split_once('#').map(|(a, _)| a).unwrap_or(raw);
+    let query = match qs.split_once('?') {
+        Some((_, q)) => q,
+        None if qs.contains("://") => "",
+        None => qs,
+    };
+    let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (rk, rv) = pair.split_once('=').unwrap_or((pair, ""));
+        let k = match url_decode(rk) {
+            Ok(s) => s,
+            Err(e) => return vm.make_err(e),
+        };
+        let v = match url_decode(rv) {
+            Ok(s) => s,
+            Err(e) => return vm.make_err(e),
+        };
+        grouped.entry(k).or_default().push(Value::Str(v));
+    }
+    let out = grouped.into_iter().map(|(k, vs)| (k, Value::List(vs))).collect();
+    vm.make_ok(Value::Map(out))
+}
+
+/// Encodes `Map<String, String>` as `application/x-www-form-urlencoded`.
+pub fn form_encode(fields: &BTreeMap<String, Value>) -> String {
+    let mut parts = Vec::with_capacity(fields.len());
+    for (k, v) in fields {
+        let vs = match v {
+            Value::Str(s) => s.clone(),
+            other => other.format_flow(),
+        };
+        parts.push(format!("{}={}", url_encode(k), url_encode(&vs)));
+    }
+    parts.join("&")
+}
+
+/// Parses an HTTP `Cookie` header (`a=1; b=2`) into `Map<String, String>`.
+pub fn parse_cookies(header: &str) -> Value {
+    let mut map = BTreeMap::new();
+    for part in header.split(';') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let kt = k.trim();
+            if !kt.is_empty() {
+                map.insert(kt.to_string(), Value::Str(v.trim().to_string()));
+            }
+        }
+    }
+    Value::Map(map)
+}
+
+/// Matches a URL route pattern (e.g. `/users/:id/files/*rest`) against a request path.
+/// Returns `Ok(params)` on match or `Err("no match")` otherwise.
+pub fn route_match(vm: &FlowVM, pattern: &str, path: &str) -> Value {
+    let clean_path = path.split_once('?').map(|(p, _)| p).unwrap_or(path);
+    let pat_segs: Vec<&str> = pattern.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let path_segs: Vec<&str> = clean_path.trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    let mut params: BTreeMap<String, Value> = BTreeMap::new();
+    for (i, pseg) in pat_segs.iter().enumerate() {
+        if let Some(name) = pseg.strip_prefix('*') {
+            let rest = path_segs[i..].join("/");
+            let decoded = match url_decode(&rest) {
+                Ok(s) => s,
+                Err(_) => rest,
+            };
+            if !name.is_empty() {
+                params.insert(name.to_string(), Value::Str(decoded));
+            }
+            return vm.make_ok(Value::Map(params));
+        }
+        let Some(actual) = path_segs.get(i) else {
+            return vm.make_err("no match");
+        };
+        if let Some(name) = pseg.strip_prefix(':') {
+            let decoded = match url_decode(actual) {
+                Ok(s) => s,
+                Err(_) => (*actual).to_string(),
+            };
+            params.insert(name.to_string(), Value::Str(decoded));
+        } else if pseg != actual {
+            return vm.make_err("no match");
+        }
+    }
+    if pat_segs.len() != path_segs.len() {
+        return vm.make_err("no match");
+    }
+    vm.make_ok(Value::Map(params))
+}
+
+/// Constructs a canonical `HttpResp` record (`body`, `headers`, `status`).
+pub fn make_http_resp(status: i64, content_type: &str, body: &str) -> Value {
+    let mut hdrs = BTreeMap::new();
+    if !content_type.is_empty() {
+        hdrs.insert("Content-Type".to_string(), Value::Str(content_type.to_string()));
+    }
+    Value::Record(Box::new(crate::vm::RecordData {
+        type_id: 0,
+        type_name: std::rc::Rc::from("HttpResp"),
+        field_names: std::rc::Rc::from(vec![
+            "body".to_string(),
+            "headers".to_string(),
+            "status".to_string(),
+        ]),
+        fields: vec![Value::Str(body.to_string()), Value::Map(hdrs), Value::Int(status)],
+    }))
+}
+
+/// Constant-time string byte equality check (avoids timing side-channels on tokens/MACs).
+pub fn const_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let max_len = ab.len().max(bb.len());
+    let mut diff: u8 = (ab.len() ^ bb.len()) as u8;
+    for i in 0..max_len {
+        let x = if i < ab.len() { ab[i] } else { 0 };
+        let y = if i < bb.len() { bb[i] } else { 0 };
+        diff |= x ^ y;
+    }
+    diff == 0 && ab.len() == bb.len()
+}
+
+/// Constant-time webhook HMAC-SHA256 verification.
+/// Strips an optional `sha256=` prefix (case-insensitive) from `sig_hex`.
+pub fn verify_hmac_sha256(secret: &str, payload: &str, sig_hex: &str) -> bool {
+    let expected = hmac_sha256_hex(secret.as_bytes(), payload.as_bytes());
+    let cleaned = sig_hex.trim();
+    let stripped = if cleaned.len() >= 7 && cleaned[..7].eq_ignore_ascii_case("sha256=") {
+        &cleaned[7..]
+    } else {
+        cleaned
+    };
+    const_time_eq(&expected, &stripped.to_ascii_lowercase())
+}
+
+/// Builds a Server-Sent Events (`text/event-stream`) `HttpResp` from a list of event payloads.
+pub fn make_sse_resp(events: &[Value]) -> Value {
+    let mut body = String::new();
+    for ev in events {
+        let text = match ev {
+            Value::Str(s) => s.clone(),
+            other => other.format_flow(),
+        };
+        for line in text.split('\n') {
+            let clean = line.trim_end_matches('\r');
+            body.push_str("data: ");
+            body.push_str(clean);
+            body.push('\n');
+        }
+        body.push('\n');
+    }
+    let mut hdrs = BTreeMap::new();
+    hdrs.insert("Content-Type".to_string(), Value::Str("text/event-stream; charset=utf-8".to_string()));
+    hdrs.insert("Cache-Control".to_string(), Value::Str("no-cache".to_string()));
+    hdrs.insert("X-Accel-Buffering".to_string(), Value::Str("no".to_string()));
+    Value::Record(Box::new(crate::vm::RecordData {
+        type_id: 0,
+        type_name: std::rc::Rc::from("HttpResp"),
+        field_names: std::rc::Rc::from(vec![
+            "body".to_string(),
+            "headers".to_string(),
+            "status".to_string(),
+        ]),
+        fields: vec![Value::Str(body), Value::Map(hdrs), Value::Int(200)],
+    }))
+}
+
+/// Returns a copy of an `HttpResp` record with standard CORS headers applied.
+pub fn resp_with_cors(resp: &Value, allow_origin: &str) -> Result<Value, String> {
+    let Value::Record(r) = resp else {
+        return Err("resp_with_cors expects an HttpResp record".to_string());
+    };
+    let mut status = 200i64;
+    let mut body = String::new();
+    let mut hdrs = BTreeMap::new();
+    for (fname, fval) in r.field_names.iter().zip(r.fields.iter()) {
+        match (fname.as_str(), fval) {
+            ("status", Value::Int(i)) => status = *i,
+            ("body", Value::Str(s)) => body = s.clone(),
+            ("headers", Value::Map(m)) => hdrs = m.clone(),
+            _ => {}
+        }
+    }
+    hdrs.insert("Access-Control-Allow-Origin".to_string(), Value::Str(allow_origin.to_string()));
+    hdrs.insert(
+        "Access-Control-Allow-Methods".to_string(),
+        Value::Str("GET, POST, PUT, PATCH, DELETE, OPTIONS".to_string()),
+    );
+    hdrs.insert(
+        "Access-Control-Allow-Headers".to_string(),
+        Value::Str("Content-Type, Authorization, X-Request-Id".to_string()),
+    );
+    if allow_origin != "*" {
+        hdrs.insert("Vary".to_string(), Value::Str("Origin".to_string()));
+    }
+    Ok(Value::Record(Box::new(crate::vm::RecordData {
+        type_id: r.type_id,
+        type_name: r.type_name.clone(),
+        field_names: std::rc::Rc::from(vec![
+            "body".to_string(),
+            "headers".to_string(),
+            "status".to_string(),
+        ]),
+        fields: vec![Value::Str(body), Value::Map(hdrs), Value::Int(status)],
+    })))
+}
+
 // ==================== std/template (HTML-escaped {{key}} interpolation) ====================
 
 pub fn html_escape(s: &str) -> String {
@@ -413,6 +630,53 @@ pub fn render_template(tpl: &str, vars: &BTreeMap<String, Value>) -> String {
 
 // ==================== std/log (structured JSON lines) ====================
 
+/// Returns true if a log/header/trace key is likely a secret credential and must be redacted.
+pub fn is_secret_key(key: &str) -> bool {
+    let kl = key.trim().to_ascii_lowercase();
+    matches!(
+        kl.as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-api-key"
+            | "x_api_key"
+            | "api-key"
+            | "api_key"
+            | "apikey"
+            | "x-auth-token"
+            | "jwt"
+            | "session"
+            | "session_id"
+            | "session-id"
+    ) || kl.contains("token")
+        || kl.contains("secret")
+        || kl.contains("password")
+        || kl.contains("passwd")
+        || kl.contains("credential")
+        || kl.contains("api_key")
+        || kl.contains("api-key")
+        || kl.contains("private_key")
+        || kl.contains("private-key")
+        || kl.contains("access_key")
+        || kl.contains("access-key")
+}
+
+/// Redacts sensitive values inside a string map (returns a cloned redacted copy).
+pub fn redact_secret_map(
+    map: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    map.iter()
+        .map(|(k, v)| {
+            if is_secret_key(k) {
+                (k.clone(), "[REDACTED]".to_string())
+            } else {
+                (k.clone(), v.clone())
+            }
+        })
+        .collect()
+}
+
 pub fn emit_log(vm: &mut FlowVM, level: &str, msg: &str, fields: &BTreeMap<String, Value>) {
     let ts = format_iso8601(vm.now_ms());
     let mut line = format!("{{\"ts\":{},\"level\":{},\"msg\":{}", json_escape(&ts), json_escape(level), json_escape(msg));
@@ -420,7 +684,11 @@ pub fn emit_log(vm: &mut FlowVM, level: &str, msg: &str, fields: &BTreeMap<Strin
         line.push(',');
         line.push_str(&json_escape(k));
         line.push(':');
-        line.push_str(&json_escape(&v.format_flow()));
+        if is_secret_key(k) {
+            line.push_str("\"[REDACTED]\"");
+        } else {
+            line.push_str(&json_escape(&v.format_flow()));
+        }
     }
     line.push('}');
     let _ = writeln!(vm.stdout, "{}", line);

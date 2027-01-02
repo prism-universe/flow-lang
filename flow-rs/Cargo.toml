@@ -1,6 +1,6 @@
 [package]
 name = "flow"
-version = "1.4.0"
+version = "1.4.8"
 edition = "2021"
 license = "Apache-2.0"
 description = "Flow v1.0 — statically typed, contract-verified, capability-sandboxed language & bytecode VM"
@@ -16,6 +16,7 @@ http = ["dep:ureq"]
 sqlite = ["dep:rusqlite"]
 wasm = ["dep:wasmi"]
 ai = ["http"]
+tls = ["dep:rustls", "dep:rustls-pki-types"]
 full = ["regex", "http", "sqlite", "wasm", "ai"]
 
 [dependencies]
@@ -23,3 +24,5 @@ regex = { version = "1", optional = true }
 ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
 rusqlite = { version = "0.44", features = ["bundled", "limits"], optional = true }
 wasmi = { version = "2", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"], optional = true }
+rustls-pki-types = { version = "1", optional = true }

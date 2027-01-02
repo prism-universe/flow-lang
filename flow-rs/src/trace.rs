@@ -241,3 +241,65 @@ impl TraceReplayer {
         self.events.len().saturating_sub(self.cursor)
     }
 }
+
+/// Formats a recorded `.trace.json` file as a human-readable timeline or structured JSON summary.
+/// Redacts secret-named targets (e.g., `env.read` keys matching `*_TOKEN`, `*_SECRET`, etc.).
+pub fn format_trace_inspect(path: &str, as_json: bool) -> Result<String, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|e| format!("Failed reading trace file {}: {}", path, e))?;
+    let jv = parse_json(&text)?;
+    let JsonVal::Obj(obj) = jv else {
+        return Err("Invalid trace JSON: expected object".to_string());
+    };
+    let ver = match obj.get("schema_version") {
+        Some(JsonVal::Int(v)) => *v,
+        _ => return Err("Invalid trace JSON: missing schema_version".to_string()),
+    };
+    let evs = match obj.get("events") {
+        Some(JsonVal::Arr(xs)) => xs,
+        _ => return Err("Invalid trace JSON: missing events array".to_string()),
+    };
+    let mut rows = Vec::with_capacity(evs.len());
+    for item in evs {
+        let JsonVal::Obj(eo) = item else { continue };
+        let seq = match eo.get("seq") { Some(JsonVal::Int(n)) => *n, _ => 0 };
+        let kind = match eo.get("kind") { Some(JsonVal::Str(s)) => s.clone(), _ => String::new() };
+        let target = match eo.get("target") { Some(JsonVal::Str(s)) => s.clone(), _ => String::new() };
+        let hash = match eo.get("args_sha256") { Some(JsonVal::Str(s)) => s.clone(), _ => String::new() };
+        let ok = match eo.get("ok") { Some(JsonVal::Bool(b)) => *b, _ => false };
+        let redacted = kind == "env.read" && crate::stdlib_pure::is_secret_key(&target);
+        let short_hash: String = hash.chars().take(12).collect();
+        rows.push((seq, kind, target, ok, short_hash, redacted));
+    }
+    if as_json {
+        let entries: Vec<String> = rows
+            .iter()
+            .map(|(seq, kind, target, ok, h, red)| {
+                format!(
+                    "{{\"seq\":{},\"kind\":{},\"target\":{},\"ok\":{},\"args_sha256_prefix\":{},\"redacted\":{}}}",
+                    seq,
+                    json_escape(kind),
+                    json_escape(target),
+                    if *ok { "true" } else { "false" },
+                    json_escape(h),
+                    if *red { "true" } else { "false" }
+                )
+            })
+            .collect();
+        Ok(format!(
+            "{{\"ok\":true,\"schema_version\":{},\"event_count\":{},\"events\":[{}]}}\n",
+            ver,
+            rows.len(),
+            entries.join(",")
+        ))
+    } else {
+        let mut out = vec![format!("Trace: {} (schema v{}, {} events)", path, ver, rows.len())];
+        for (seq, kind, target, ok, h, red) in rows {
+            let status = if ok { "OK" } else { "ERR" };
+            let note = if red { " [REDACTED]" } else { "" };
+            out.push(format!("  #{:<3} {:<10} {:<3} {}  sha256:{}…{}", seq, kind, status, target, h, note));
+        }
+        out.push(String::new());
+        Ok(out.join("\n"))
+    }
+}

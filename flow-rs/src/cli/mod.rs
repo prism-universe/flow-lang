@@ -623,6 +623,231 @@ pub fn run() -> ExitCode {
         "map" => return workflow_cmd::run_map(&args),
         "deps" => return workflow_cmd::run_deps(&args),
         "bench" => return workflow_cmd::run_bench(&args),
+        "trace" => {
+            let sub = args.file.as_deref().unwrap_or("");
+            let trace_path = if sub == "inspect" {
+                match args.extra_target.as_deref() {
+                    Some(p) => p,
+                    None => {
+                        eprintln!("Usage: flow trace inspect <trace.json> [--json]");
+                        return ExitCode::from(EXIT_USAGE);
+                    }
+                }
+            } else {
+                sub
+            };
+            return match flow::trace::format_trace_inspect(trace_path, args.json) {
+                Ok(text) => {
+                    print!("{}", text);
+                    ExitCode::from(EXIT_OK)
+                }
+                Err(msg) => {
+                    print_err(&FlowError::new("ReplayError", "R010", msg, None), None, args.json);
+                    ExitCode::from(EXIT_REPLAY)
+                }
+            };
+        }
+        "serve" => {
+            let file_path = args.file.clone().unwrap();
+            let source = match fs::read_to_string(&file_path) {
+                Ok(s) => s,
+                Err(_) => {
+                    print_err(&FlowError::new("IOError", "I001", format!("File not found: {}", file_path), None), None, args.json);
+                    return ExitCode::from(EXIT_USAGE);
+                }
+            };
+            let program = match load_program(&source, &file_path) {
+                Ok(p) => p,
+                Err(e) => {
+                    print_err(&e, Some(&source), args.json);
+                    return exit_code_for_static_error(&e);
+                }
+            };
+            let mut checker = TypeChecker::new();
+            let cfg = load_flow_toml(&file_path);
+            if let Some(ref c) = cfg {
+                if let Some(ref tm) = c.taint_check {
+                    if matches!(tm.as_str(), "error" | "warn" | "off") {
+                        checker.taint_mode = tm.clone();
+                    }
+                }
+            }
+            if let Err(e) = checker.check(&program) {
+                print_err(&e, Some(&source), args.json);
+                return exit_code_for_static_error(&e);
+            }
+            let result_tid = compute_result_tid(&checker);
+            let mut rec_names: Vec<String> = checker.record_fields.keys().cloned().collect();
+            rec_names.sort();
+            let req_type_id = rec_names.iter().position(|n| n == "HttpReq").unwrap_or(0) as u32;
+            let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone())
+                .with_proofs(&checker.contract_proofs)
+                .with_proven_record_invariants(&checker.proven_record_invariants)
+                .compile(&program);
+            let flb_bytes = match flow::flb::encode_flb(&module, "{}", result_tid) {
+                Ok(b) => b,
+                Err(e) => {
+                    print_err(&FlowError::new("BytecodeError", "R006", e, None), None, args.json);
+                    return ExitCode::from(EXIT_RUNTIME);
+                }
+            };
+            let (policy, max_steps) = build_policy_and_steps(&args, &file_path);
+            let scfg = flow::server::ServeConfig {
+                host: args.serve_host.clone(),
+                port: args.serve_port,
+                max_conns: args.max_conns,
+                workers: args.serve_workers,
+                max_body_bytes: args.max_body_bytes,
+                header_timeout_ms: args.header_timeout_ms,
+                body_timeout_ms: args.body_timeout_ms,
+                rate_limit_rps: args.rate_limit_rps,
+                keep_alive: args.keep_alive,
+                tls_cert: args.tls_cert.clone(),
+                tls_key: args.tls_key.clone(),
+                max_steps,
+                max_mem_mb: args.max_mem_mb.or_else(|| cfg.as_ref().and_then(|c| c.max_mem_mb)),
+                timeout_ms: args.timeout_ms.or_else(|| cfg.as_ref().and_then(|c| c.timeout_ms)),
+                policy,
+                record_failures_dir: args.record_failures.clone(),
+                access_logs: true,
+                handler_name: args.fn_name.clone().unwrap_or_else(|| "handle".to_string()),
+            };
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            flow::server::install_shutdown_signal(stop.clone());
+            let res = flow::server::serve_flb(flb_bytes, req_type_id, scfg, stop, |addr| {
+                let scheme = if args.tls_cert.is_some() { "https" } else { "http" };
+                if args.json {
+                    println!("{{\"ok\":true,\"listening\":{},\"tls\":{}}}", json_escape(&addr.to_string()), args.tls_cert.is_some());
+                } else {
+                    println!("Flow {} server listening on {}://{} (GET /healthz, /metrics ready)", scheme.to_uppercase(), scheme, addr);
+                }
+            });
+            return match res {
+                Ok(()) => ExitCode::from(EXIT_OK),
+                Err(e) => {
+                    eprintln!("Server error: {}", e);
+                    ExitCode::from(EXIT_RUNTIME)
+                }
+            };
+        }
+        "replay-http" => {
+            let req_path = args.file.clone().unwrap();
+            let Some(fl_path) = args.extra_target.clone() else {
+                eprintln!("Usage: flow replay-http <req.json> <file.fl> [--body=<str|@path>] [--replay=<trace.json>] [--fn=<name>] [--json]");
+                return ExitCode::from(EXIT_USAGE);
+            };
+            let sidecar = match fs::read_to_string(&req_path) {
+                Ok(s) => s,
+                Err(_) => {
+                    print_err(&FlowError::new("IOError", "I001", format!("File not found: {}", req_path), None), None, args.json);
+                    return ExitCode::from(EXIT_USAGE);
+                }
+            };
+            let source = match fs::read_to_string(&fl_path) {
+                Ok(s) => s,
+                Err(_) => {
+                    print_err(&FlowError::new("IOError", "I001", format!("File not found: {}", fl_path), None), None, args.json);
+                    return ExitCode::from(EXIT_USAGE);
+                }
+            };
+            let program = match load_program(&source, &fl_path) {
+                Ok(p) => p,
+                Err(e) => {
+                    print_err(&e, Some(&source), args.json);
+                    return exit_code_for_static_error(&e);
+                }
+            };
+            let mut checker = TypeChecker::new();
+            if let Err(e) = checker.check(&program) {
+                print_err(&e, Some(&source), args.json);
+                return exit_code_for_static_error(&e);
+            }
+            let mut vnames: Vec<String> = checker.variant_infos.values().map(|v| v.enum_name.clone()).collect();
+            vnames.sort();
+            vnames.dedup();
+            let result_tid = vnames.iter().position(|n| n == "Result").unwrap_or(0) as u16;
+            let mut rnames: Vec<String> = checker.record_fields.keys().cloned().collect();
+            rnames.sort();
+            let req_type_id = rnames.iter().position(|n| n == "HttpReq").unwrap_or(0) as u32;
+            let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
+                .with_proofs(&checker.contract_proofs)
+                .with_proven_record_invariants(&checker.proven_record_invariants)
+                .compile(&program);
+            let flb_bytes = match flow::flb::encode_flb(&module, "{}", result_tid) {
+                Ok(b) => b,
+                Err(msg) => {
+                    eprintln!("FLB encode error: {}", msg);
+                    return ExitCode::from(EXIT_RUNTIME);
+                }
+            };
+            let body_owned = match args.body_override.as_deref() {
+                Some(raw) if raw.starts_with('@') => match fs::read_to_string(&raw[1..]) {
+                    Ok(s) => Some(s),
+                    Err(_) => {
+                        print_err(&FlowError::new("IOError", "I001", format!("Body file not found: {}", &raw[1..]), None), None, args.json);
+                        return ExitCode::from(EXIT_USAGE);
+                    }
+                },
+                Some(raw) => Some(raw.to_string()),
+                None => None,
+            };
+            let handler = args.fn_name.as_deref().unwrap_or("handle");
+            let report = match flow::server::replay_http_sidecar(
+                &sidecar,
+                &flb_bytes,
+                req_type_id,
+                handler,
+                body_owned.as_deref(),
+                args.replay_trace.as_deref(),
+                CapabilityPolicy::deny_all(),
+                args.max_steps,
+            ) {
+                Ok(r) => r,
+                Err(msg) => {
+                    eprintln!("replay-http error: {}", msg);
+                    return ExitCode::from(EXIT_REPLAY);
+                }
+            };
+            if args.json {
+                let hash_json = match report.body_hash_match {
+                    Some(true) => "true",
+                    Some(false) => "false",
+                    None => "null",
+                };
+                let err_json = report.handler_error.as_deref().map(json_escape).unwrap_or_else(|| "null".to_string());
+                println!(
+                    "{{\"request_id\":{},\"status\":{},\"fuel_used\":{},\"body_hash_match\":{},\"body\":{},\"error\":{}}}",
+                    json_escape(&report.request_id),
+                    report.status,
+                    report.fuel_used,
+                    hash_json,
+                    json_escape(&report.body),
+                    err_json,
+                );
+            } else {
+                println!(
+                    "Replay {} -> status={} fuel={}{}",
+                    report.request_id,
+                    report.status,
+                    report.fuel_used,
+                    match report.body_hash_match {
+                        Some(true) => " body_sha256=MATCH",
+                        Some(false) => " body_sha256=MISMATCH",
+                        None => "",
+                    }
+                );
+                if let Some(ref e) = report.handler_error {
+                    println!("Error: {}", e);
+                } else if !report.body.is_empty() {
+                    println!("{}", report.body);
+                }
+            }
+            return if report.handler_error.is_some() {
+                ExitCode::from(EXIT_RUNTIME)
+            } else {
+                ExitCode::from(EXIT_OK)
+            };
+        }
         "bind" if args.from_py.is_some() || args.from_dts.is_some() => {
             let (path, is_py) = if let Some(ref p) = args.from_py {
                 (p.as_str(), true)
