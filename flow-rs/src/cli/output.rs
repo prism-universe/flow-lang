@@ -85,10 +85,31 @@ pub fn json_str_array(items: &[String]) -> String {
     format!("[{}]", inner.join(", "))
 }
 
+pub fn paint(code: &str, text: &str, enabled: bool) -> String {
+    if enabled {
+        format!("\x1b[{}m{}\x1b[0m", code, text)
+    } else {
+        text.to_string()
+    }
+}
+
+pub fn bold(text: &str, enabled: bool) -> String { paint("1", text, enabled) }
+pub fn dim(text: &str, enabled: bool) -> String { paint("2", text, enabled) }
+pub fn cyan(text: &str, enabled: bool) -> String { paint("36", text, enabled) }
+pub fn green(text: &str, enabled: bool) -> String { paint("32", text, enabled) }
+pub fn yellow(text: &str, enabled: bool) -> String { paint("33", text, enabled) }
+pub fn red(text: &str, enabled: bool) -> String { paint("31", text, enabled) }
+
 pub fn print_err(err: &FlowError, source: Option<&str>, as_json: bool) {
     if as_json {
         eprintln!("{{\"ok\":false,\"error\":{}}}", err.to_json());
     } else {
-        eprintln!("{}", err.format_human(source));
+        let raw = err.format_human(source);
+        if ColorMode::Auto.enabled(true) {
+            let tag = format!("[{}]", err.code);
+            eprintln!("{}", raw.replacen(&tag, &red(&bold(&tag, true), true), 1));
+        } else {
+            eprintln!("{}", raw);
+        }
     }
 }

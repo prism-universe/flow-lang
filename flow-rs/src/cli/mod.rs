@@ -250,12 +250,44 @@ fn build_inspect_json(program: &Program, checker: &TypeChecker) -> String {
     )
 }
 
+fn repl_brace_delta(s: &str) -> i32 {
+    let mut delta = 0i32;
+    let mut in_str = false;
+    let mut esc = false;
+    for ch in s.chars() {
+        if in_str {
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '{' | '(' | '[' => delta += 1,
+            '}' | ')' | ']' => delta -= 1,
+            _ => {}
+        }
+    }
+    delta
+}
+
 fn run_repl() -> ExitCode {
-    println!("Flow {} REPL (type 'exit' to quit)", env!("CARGO_PKG_VERSION"));
+    println!("Flow {} REPL (type ':help' for commands, 'exit' to quit)", env!("CARGO_PKG_VERSION"));
     let stdin = io::stdin();
     let mut history: Vec<String> = Vec::new();
+    let mut pending = String::new();
+    let mut depth: i32 = 0;
+
     loop {
-        print!("flow> ");
+        if pending.is_empty() {
+            print!("flow> ");
+        } else {
+            print!("  ... ");
+        }
         let _ = io::stdout().flush();
         let mut line = String::new();
         match stdin.lock().read_line(&mut line) {
@@ -264,17 +296,88 @@ fn run_repl() -> ExitCode {
             Err(_) => break,
         }
         let trimmed = line.trim();
-        if trimmed.is_empty() {
+        if pending.is_empty() {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if matches!(trimmed, "exit" | "quit" | ":q") {
+                break;
+            }
+            if trimmed == ":help" {
+                println!("REPL commands:");
+                println!("  :help            Show this help");
+                println!("  :type <expr>     Print static type without running");
+                println!("  :load <file.fl>  Load definitions from a .fl file into session");
+                println!("  :reset           Clear session definitions");
+                println!("  :clear           Clear terminal screen");
+                println!("  exit / quit      Exit REPL");
+                continue;
+            }
+            if trimmed == ":reset" {
+                history.clear();
+                println!("Session cleared.");
+                continue;
+            }
+            if trimmed == ":clear" {
+                print!("\x1b[2J\x1b[1;1H");
+                let _ = io::stdout().flush();
+                continue;
+            }
+            if let Some(path) = trimmed.strip_prefix(":load ") {
+                let p = path.trim();
+                match fs::read_to_string(p) {
+                    Ok(src) => match load_program(&src, p) {
+                        Ok(prog) => {
+                            let mut checker = TypeChecker::new();
+                            if let Err(e) = checker.check(&prog) {
+                                eprintln!("{}", e.format_human(Some(&src)));
+                            } else {
+                                history.push(src);
+                                println!("Loaded {}", p);
+                            }
+                        }
+                        Err(e) => eprintln!("{}", e.format_human(Some(&src))),
+                    },
+                    Err(e) => eprintln!("Failed reading {}: {}", p, e),
+                }
+                continue;
+            }
+            if let Some(expr) = trimmed.strip_prefix(":type ") {
+                let mut combined = history.join("\n");
+                if !combined.is_empty() { combined.push('\n'); }
+                combined.push_str(expr.trim());
+                match load_program(&combined, "<repl>").and_then(|prog| {
+                    let mut checker = TypeChecker::new();
+                    checker.check(&prog)?;
+                    Ok(checker.last_expr_type.as_ref().map(|t| t.to_string()).unwrap_or_else(|| "Unit".to_string()))
+                }) {
+                    Ok(ty) => println!("{}", ty),
+                    Err(e) => eprintln!("{}", e.format_human(Some(&combined))),
+                }
+                continue;
+            }
+        }
+
+        if !pending.is_empty() {
+            pending.push('\n');
+        }
+        pending.push_str(line.trim_end_matches(&['\r', '\n'][..]));
+        depth += repl_brace_delta(&line);
+        if depth > 0 {
             continue;
         }
-        if matches!(trimmed, "exit" | "quit") {
-            break;
+        let input = std::mem::take(&mut pending);
+        depth = 0;
+        let input_trim = input.trim();
+        if input_trim.is_empty() {
+            continue;
         }
+
         let mut combined = history.join("\n");
         if !combined.is_empty() {
             combined.push('\n');
         }
-        combined.push_str(trimmed);
+        combined.push_str(input_trim);
 
         let res = (|| -> Result<(Value, String), FlowError> {
             let prog = load_program(&combined, "<repl>")?;
@@ -295,13 +398,15 @@ fn run_repl() -> ExitCode {
 
         match res {
             Ok((val, ty_str)) => {
-                if trimmed.starts_with("let ")
-                    || trimmed.starts_with("fn ")
-                    || trimmed.starts_with("type ")
-                    || trimmed.starts_with("enum ")
-                    || trimmed.starts_with("import ")
+                if input_trim.starts_with("let ")
+                    || input_trim.starts_with("fn ")
+                    || input_trim.starts_with("pure ")
+                    || input_trim.starts_with("memo ")
+                    || input_trim.starts_with("type ")
+                    || input_trim.starts_with("enum ")
+                    || input_trim.starts_with("import ")
                 {
-                    history.push(trimmed.to_string());
+                    history.push(input_trim.to_string());
                 } else {
                     println!("=> {} : {}", val.format_flow(), ty_str);
                 }
@@ -814,12 +919,28 @@ pub fn run() -> ExitCode {
             };
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             flow::server::install_shutdown_signal(stop.clone());
+            let banner_tls = args.tls_cert.is_some();
+            let banner_ws = args.ws_fn.clone();
+            let banner_workers = if args.serve_workers == 0 { args.max_conns.clamp(1, 256).min(16) } else { args.serve_workers.clamp(1, args.max_conns.clamp(1, 256)) };
+            let banner_rl = args.rate_limit_rps;
+            let banner_fuel = max_steps;
+            let banner_mem = args.max_mem_mb.or_else(|| cfg.as_ref().and_then(|c| c.max_mem_mb));
+            let banner_quiet = args.quiet;
             let res = flow::server::serve_flb(flb_bytes, req_type_id, scfg, stop, |addr| {
-                let scheme = if args.tls_cert.is_some() { "https" } else { "http" };
+                let scheme = if banner_tls { "https" } else { "http" };
                 if args.json {
-                    println!("{{\"ok\":true,\"listening\":{},\"tls\":{}}}", json_escape(&addr.to_string()), args.tls_cert.is_some());
-                } else {
-                    println!("Flow {} server listening on {}://{} (GET /healthz, /metrics ready)", scheme.to_uppercase(), scheme, addr);
+                    println!("{{\"ok\":true,\"listening\":{},\"tls\":{}}}", json_escape(&addr.to_string()), banner_tls);
+                } else if !banner_quiet {
+                    let ws_part = banner_ws.as_deref().map(|w| format!(" · ws={}", w)).unwrap_or_default();
+                    let rl_part = banner_rl.map(|r| format!(" · rl={}rps", r)).unwrap_or_default();
+                    let fuel_part = banner_fuel.map(|f| format!("{} steps", f)).unwrap_or_else(|| "unbounded".to_string());
+                    let mem_part = banner_mem.map(|m| format!(" · {}MB", m)).unwrap_or_default();
+                    let use_color = args.color.enabled(false);
+                    let badge = output::green(&output::bold("READY", use_color), use_color);
+                    println!(
+                        "{} {}://{} (tls={} · workers={}{}{}, fuel={}{}) · /healthz /metrics",
+                        badge, scheme, addr, if banner_tls { "on" } else { "off" }, banner_workers, ws_part, rl_part, fuel_part, mem_part
+                    );
                 }
             });
             return match res {
@@ -892,15 +1013,34 @@ pub fn run() -> ExitCode {
                 None => None,
             };
             let handler = args.fn_name.as_deref().unwrap_or("handle");
+            let auto_trace: Option<String> = if args.replay_trace.is_none() {
+                req_path.strip_suffix(".req.json").and_then(|stem| {
+                    let candidate = format!("{}.trace.json", stem);
+                    if std::path::Path::new(&candidate).is_file() { Some(candidate) } else { None }
+                })
+            } else {
+                None
+            };
+            let effective_trace = args.replay_trace.as_deref().or(auto_trace.as_deref());
+            if args.verbose && !args.json {
+                if let Some(tp) = effective_trace {
+                    eprintln!("Using trace file: {}", tp);
+                }
+            }
+            let (replay_policy, replay_steps) = if load_flow_toml(&fl_path).is_some() {
+                build_policy_and_steps(&args, &fl_path)
+            } else {
+                (CapabilityPolicy::deny_all(), args.max_steps)
+            };
             let report = match flow::server::replay_http_sidecar(
                 &sidecar,
                 &flb_bytes,
                 req_type_id,
                 handler,
                 body_owned.as_deref(),
-                args.replay_trace.as_deref(),
-                CapabilityPolicy::deny_all(),
-                args.max_steps,
+                effective_trace,
+                replay_policy,
+                replay_steps,
             ) {
                 Ok(r) => r,
                 Err(msg) => {
@@ -1158,10 +1298,20 @@ pub fn run() -> ExitCode {
                         bundle.receipt_json
                     );
                 } else {
-                    println!("Ed25519 signature VERIFIED (signer: {})", sig_info.pubkey_hex);
+                    let use_color = args.color.enabled(false);
+                    let badge = output::green(&output::bold("SIGNED", use_color), use_color);
+                    println!("{} ({}, {}…)", badge, sig_info.algorithm, &sig_info.pubkey_hex[..16.min(sig_info.pubkey_hex.len())]);
                     println!("{}", bundle.receipt_json);
                 }
                 return ExitCode::from(EXIT_OK);
+            }
+            if !args.json && !args.quiet {
+                let use_color = args.color.enabled(false);
+                if flow::flb::has_flb_signature(&raw_bytes) {
+                    println!("Signature: {}", output::yellow("PRESENT (unverified — rebuild with --features crypto)", use_color));
+                } else {
+                    println!("Signature: {}", output::dim("UNSIGNED", use_color));
+                }
             }
             println!("{}", bundle.receipt_json);
             return ExitCode::from(EXIT_OK);
@@ -1345,6 +1495,11 @@ pub fn run() -> ExitCode {
                     }
                     for ow in flow::contracts::collect_overflow_warnings(&program) {
                         println!("Warning (line {}): {}", ow.span.line, ow.message);
+                    }
+                    if args.verbose {
+                        for p in &checker.contract_proofs {
+                            println!("  [{}] {} ({})", p.status.to_uppercase(), p.fn_name, p.kind);
+                        }
                     }
                     let missing_feats = collect_missing_features(&program);
                     if !missing_feats.is_empty() {

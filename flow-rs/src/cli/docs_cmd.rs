@@ -506,6 +506,37 @@ pub fn run_doctor(args: &CliArgs) -> ExitCode {
     };
     let lock_exists = root.join("flow.lock").is_file();
 
+    // Scan top-level and src/ `.fl` files for called feature-gated builtins missing in this binary.
+    let mut missing_feats: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut scan_dirs = vec![root.to_path_buf()];
+    let src_sub = root.join("src");
+    if src_sub.is_dir() {
+        scan_dirs.push(src_sub);
+    }
+    for sd in scan_dirs {
+        if let Ok(entries) = fs::read_dir(&sd) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.extension().and_then(|s| s.to_str()) != Some("fl") {
+                    continue;
+                }
+                if let Ok(src) = fs::read_to_string(&p) {
+                    if let Ok(toks) = flow::lexer::Lexer::new(&src, p.to_string_lossy().into_owned()).tokenize() {
+                        let names: Vec<String> = toks
+                            .into_iter()
+                            .filter(|t| t.kind == flow::token::TokenKind::Ident)
+                            .map(|t| t.lexeme)
+                            .collect();
+                        for mf in stdlib_ext::missing_features_for_builtins(&names) {
+                            missing_feats.insert(mf);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let missing_feat_vec: Vec<String> = missing_feats.into_iter().collect();
+
     let mut extern_checks: Vec<(String, bool)> = Vec::new();
     if let Some(ref cfg) = toml_cfg {
         for (name, ext) in &cfg.externs {
@@ -531,6 +562,9 @@ pub fn run_doctor(args: &CliArgs) -> ExitCode {
             warnings.push(format!("Missing extern executable ({})", desc));
         }
     }
+    if !missing_feat_vec.is_empty() {
+        warnings.push(stdlib_ext::format_feature_install_hint(&missing_feat_vec));
+    }
 
     if args.json {
         let feats: Vec<String> = enabled.clone();
@@ -540,11 +574,12 @@ pub fn run_doctor(args: &CliArgs) -> ExitCode {
             .map(|(d, ok)| format!("{{\"target\":{},\"found\":{}}}", json_escape(d), if *ok { "true" } else { "false" }))
             .collect();
         println!(
-            "{{\"ok\":{},\"version\":{},\"variant\":{},\"enabled_features\":{},\"path_binaries\":{},\"flow_toml_present\":{},\"flow_toml_valid\":{},\"flow_lock_present\":{},\"extern_checks\":[{}],\"warnings\":{}}}",
+            "{{\"ok\":{},\"version\":{},\"variant\":{},\"enabled_features\":{},\"missing_features\":{},\"path_binaries\":{},\"flow_toml_present\":{},\"flow_toml_valid\":{},\"flow_lock_present\":{},\"extern_checks\":[{}],\"warnings\":{}}}",
             if warnings.is_empty() { "true" } else { "false" },
             json_escape(env!("CARGO_PKG_VERSION")),
             json_escape(variant),
             json_str_array(&feats),
+            json_str_array(&missing_feat_vec),
             json_str_array(&hits),
             if toml_exists { "true" } else { "false" },
             if !toml_exists || toml_cfg.is_some() { "true" } else { "false" },
@@ -577,6 +612,9 @@ pub fn run_doctor(args: &CliArgs) -> ExitCode {
             }
         );
         println!("  flow.lock:  {}", if lock_exists { "present" } else { "none" });
+        if !missing_feat_vec.is_empty() {
+            println!("  Missing:    {}", missing_feat_vec.join(", "));
+        }
         for (desc, ok) in &extern_checks {
             println!("  extern:     {} ({})", desc, if *ok { "found" } else { "MISSING" });
         }

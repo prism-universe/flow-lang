@@ -347,58 +347,81 @@ pub fn all_command_names() -> Vec<&'static str> {
 
 pub fn all_known_flags(spec: &CommandSpec) -> Vec<&'static str> {
     let mut flags = spec.allowed_flags.to_vec();
+    flags.push("--quiet");
+    flags.push("-q");
+    flags.push("--verbose");
+    flags.push("-v");
     flags.push("--help");
     flags.push("-h");
     flags
 }
 
 pub fn format_top_help(version_line: &str) -> String {
+    format_top_help_colored(version_line, false)
+}
+
+pub fn format_top_help_colored(version_line: &str, color: bool) -> String {
+    use super::output::{bold, cyan, dim};
     let mut out = String::new();
     out.push_str(&format!(
         "{} — statically typed, contract-verified, sandboxed ADT language\n\n",
-        version_line
+        bold(version_line, color)
     ));
-    out.push_str("Usage: flow <command> [target] [flags]\n\n");
+    out.push_str(&format!("{} flow <command> [target] [flags]\n\n", bold("Usage:", color)));
     let groups: &[(&str, &[&str])] = &[
         ("Core", &["run", "build", "check", "verify", "fix", "inspect", "bind", "dis", "fmt"]),
+        ("Networking & Security", &["serve", "replay-http", "trace", "keygen"]),
         ("Project & CI", &["init", "test", "bench", "gate", "watch", "add", "doctor"]),
         ("Docs & AI", &["guide", "map", "deps", "explain", "doc", "completions"]),
         ("Tooling", &["repl", "lsp", "update", "version"]),
     ];
     for (title, names) in groups {
-        out.push_str(&format!("{}:\n", title));
+        out.push_str(&format!("{}\n", bold(&format!("{}:", title), color)));
         for &n in *names {
             if let Some(spec) = find_command(n) {
-                out.push_str(&format!("  {:<13} {}\n", spec.name, spec.summary));
+                let name_col = format!("{:<13}", spec.name);
+                out.push_str(&format!("  {} {}\n", cyan(&name_col, color), spec.summary));
             }
         }
         out.push('\n');
     }
-    out.push_str("Exit codes:\n");
+    out.push_str(&format!("{}\n", bold("Global flags:", color)));
+    out.push_str(&format!("  {} {}\n", dim("-q, --quiet   ", color), "Suppress non-essential output"));
+    out.push_str(&format!("  {} {}\n", dim("-v, --verbose ", color), "Emit extra diagnostic detail"));
+    out.push_str(&format!("  {} {}\n", dim("--color=<m>   ", color), "Color mode: auto, always, or never"));
+    out.push_str(&format!("  {} {}\n\n", dim("-h, --help    ", color), "Show help for any command"));
+    out.push_str(&format!("{}\n", bold("Exit codes:", color)));
     out.push_str("  0  Success\n");
     out.push_str("  1  Runtime error or test failure\n");
     out.push_str("  2  CLI usage, invalid flag, or missing file\n");
     out.push_str("  3  Static error (lex/parse/import/type/static contract)\n");
-    out.push_str("  4  Sandbox policy or .flb integrity refusal\n");
+    out.push_str("  4  Sandbox policy or .flb integrity/signature refusal\n");
     out.push_str("  5  Deterministic replay trace mismatch (R010)\n\n");
     out.push_str("Run 'flow <command> --help' for details on any command.\n");
     out.push_str("AI agents: run 'flow guide --ai' once to learn exact syntax, gotchas, and enabled builtins.\n");
     out
 }
 
+#[allow(dead_code)]
 pub fn format_command_help(spec: &CommandSpec) -> String {
+    format_command_help_colored(spec, false)
+}
+
+pub fn format_command_help_colored(spec: &CommandSpec, color: bool) -> String {
+    use super::output::{bold, cyan};
     let mut out = String::new();
-    out.push_str(&format!("flow {} — {}\n\n", spec.name, spec.summary));
-    out.push_str(&format!("Usage:\n  {}\n", spec.usage));
+    out.push_str(&format!("{} — {}\n\n", bold(&format!("flow {}", spec.name), color), spec.summary));
+    out.push_str(&format!("{}\n  {}\n", bold("Usage:", color), spec.usage));
     if !spec.allowed_flags.is_empty() {
-        out.push_str("\nFlags:\n");
+        out.push_str(&format!("\n{}\n", bold("Flags:", color)));
         for f in spec.allowed_flags {
             let desc = describe_flag(f);
-            out.push_str(&format!("  {:<18} {}\n", flag_display(f), desc));
+            let label = format!("{:<22}", flag_display(f));
+            out.push_str(&format!("  {} {}\n", cyan(&label, color), desc));
         }
     }
     if !spec.notes.is_empty() {
-        out.push_str(&format!("\nNotes:\n  {}\n", spec.notes));
+        out.push_str(&format!("\n{}\n  {}\n", bold("Notes:", color), spec.notes));
     }
     out
 }
@@ -439,7 +462,7 @@ fn describe_flag(f: &str) -> &'static str {
         "--dts" => "Emit TypeScript declarations (.d.ts)",
         "--json-schema" => "Emit JSON Schema",
         "--out=" => "Output path for built .flb bundle",
-        "--template=" => "Starter template: cli, pipeline, worker, or api",
+        "--template=" => "Starter template: cli, pipeline, worker, api, webhook, or edge-proxy",
         "--agent" => "Generate AGENTS.md with live compiler rules",
         "--filter=" => "Run only tests whose name contains substring",
         "--changed" => "Skip unchanged test files using .flow-cache/ hashes",
@@ -449,6 +472,26 @@ fn describe_flag(f: &str) -> &'static str {
         "--virtual-env" => "Use in-memory FS/env/HTTP mocks during tests",
         "--update-snapshots" => "Update __snapshots__/*.snap golden files",
         "--iters=" => "Number of benchmark iterations (default 50)",
+        "--host=" => "Bind host address for flow serve (default 127.0.0.1)",
+        "--port=" => "Bind TCP port for flow serve (default 8080)",
+        "--max-conns=" => "Max concurrent TCP connections (1..=256, default 32)",
+        "--workers=" => "Worker pool size for flow serve (default min(max_conns, 16))",
+        "--max-body-bytes=" => "Max HTTP/WebSocket request payload size in bytes (default 1 MiB)",
+        "--header-timeout-ms=" => "Wall-clock HTTP header & TLS handshake timeout in ms (default 5000)",
+        "--body-timeout-ms=" => "Wall-clock HTTP request body timeout in ms (default 15000)",
+        "--rate-limit=" => "Per-IP rate limit in requests/sec (429 on excess)",
+        "--no-keep-alive" => "Disable HTTP/1.1 persistent keep-alive connections",
+        "--tls-cert=" => "PEM certificate chain path for TLS 1.3 (--features tls)",
+        "--tls-key=" => "PEM private key path for TLS 1.3 (--features tls)",
+        "--ws-fn=" => "WebSocket message handler function name (RFC 6455 upgrade)",
+        "--record-failures=" => "Directory to save redacted .req.json/.trace.json on 5xx errors",
+        "--sign=" => "Ed25519 PKCS#8 private key file to sign .flb (--features crypto)",
+        "--pubkey=" => "Ed25519 public key file or 64-char hex to verify .flb provenance",
+        "--body=" => "Request body string or @path for flow replay-http SHA-256 check",
+        "--from-py=" => "Generate Flow extern stubs from Python .pyi/.py signatures",
+        "--from-dts=" => "Generate Flow extern stubs from TypeScript .d.ts declarations",
+        "--quiet" | "-q" => "Suppress non-essential output",
+        "--verbose" | "-v" => "Emit extra diagnostic detail",
         "--run" => "Execute target on file change",
         "--test" => "Run tests on file change",
         "--verify" => "Verify Trust Receipt on file change",

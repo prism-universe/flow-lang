@@ -264,3 +264,65 @@ fn test_doctor_and_completions() {
         assert!(text.contains("gate") && text.contains("guide"), "shell {} missing cmds", shell);
     }
 }
+
+#[test]
+fn test_cli_polish_help_colors_space_flags_repl_and_doctor() {
+    // 1. Top-level help lists Networking & Security commands + global flags.
+    let top = Command::new(bin()).args(["--help", "--color=never"]).output().unwrap();
+    assert_eq!(top.status.code(), Some(0));
+    let ts = String::from_utf8_lossy(&top.stdout);
+    for cmd in ["serve", "replay-http", "trace", "keygen", "Global flags:", "-q, --quiet", "-v, --verbose"] {
+        assert!(ts.contains(cmd), "top help missing {:?}:\n{}", cmd, ts);
+    }
+    assert!(!ts.contains("\x1b["), "unexpected ANSI under --color=never");
+
+    // 2. --color=always emits ANSI styling.
+    let colored = Command::new(bin()).args(["--help", "--color=always"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&colored.stdout).contains("\x1b[1m"), "expected ANSI bold");
+
+    // 3. Subcommand help has real flag descriptions (no blank serve/init descriptions).
+    let sh = Command::new(bin()).args(["serve", "--help"]).output().unwrap();
+    let ss = String::from_utf8_lossy(&sh.stdout);
+    assert!(ss.contains("RFC 6455") && ss.contains("TLS 1.3") && ss.contains("requests/sec"), "serve help:\n{}", ss);
+    let ih = Command::new(bin()).args(["init", "--help"]).output().unwrap();
+    assert!(String::from_utf8_lossy(&ih.stdout).contains("webhook") && String::from_utf8_lossy(&ih.stdout).contains("edge-proxy"));
+
+    // 4. Space-separated flags (`--out out.flb`, `-q`) work identically to `=`.
+    let dir = temp_dir("cli_polish");
+    let src = dir.join("ok.fl");
+    let out_flb = dir.join("space_out.flb");
+    fs::write(&src, "print(7)\n").unwrap();
+    let built = Command::new(bin())
+        .args(["build", src.to_str().unwrap(), "--out", out_flb.to_str().unwrap(), "-q"])
+        .output()
+        .unwrap();
+    assert_eq!(built.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&built.stderr));
+    assert!(out_flb.exists(), "space-separated --out did not write .flb");
+
+    // 5. `flow doctor` scans .fl files for missing slim-vs-full features.
+    #[cfg(not(feature = "http"))]
+    {
+        let net_fl = dir.join("net.fl");
+        fs::write(&net_fl, "import \"std/http\"\nlet _ = http_get(\"https://example.com\")\n").unwrap();
+        let doc = Command::new(bin()).args(["doctor", dir.to_str().unwrap(), "--json"]).output().unwrap();
+        let ds = String::from_utf8_lossy(&doc.stdout);
+        assert!(ds.contains("\"missing_features\":[\"http\"]"), "doctor JSON:\n{}", ds);
+    }
+
+    // 6. Interactive REPL supports :help, :type, multi-line fn definition, :reset, and exit.
+    let mut child = Command::new(bin())
+        .arg("repl")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin.write_all(b":help\n:type 1 + 2\nfn dbl(x: Int) -> Int {\n  x * 2\n}\ndbl(21)\n:reset\nexit\n").unwrap();
+    }
+    let rout = child.wait_with_output().unwrap();
+    let rs = String::from_utf8_lossy(&rout.stdout);
+    assert!(rs.contains(":type <expr>") && rs.contains("Int") && rs.contains("=> 42 : Int") && rs.contains("Session cleared."), "REPL got:\n{}", rs);
+}

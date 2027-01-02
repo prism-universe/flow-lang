@@ -67,6 +67,8 @@ pub struct CliArgs {
     pub guide_mode: String,
     pub update_variant: Option<String>,
     pub dry_run: bool,
+    pub quiet: bool,
+    pub verbose: bool,
     pub color: ColorMode,
 }
 
@@ -114,6 +116,9 @@ pub fn did_you_mean<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> 
 }
 
 fn flag_allowed(spec: &CommandSpec, flag_raw: &str) -> bool {
+    if matches!(flag_raw, "--help" | "-h" | "--quiet" | "-q" | "--verbose" | "-v") {
+        return true;
+    }
     let key = flag_raw.split('=').next().unwrap_or(flag_raw);
     for &allowed in spec.allowed_flags {
         if allowed.ends_with('=') {
@@ -127,15 +132,24 @@ fn flag_allowed(spec: &CommandSpec, flag_raw: &str) -> bool {
     false
 }
 
+fn detect_help_color(raw: &[String]) -> bool {
+    for a in raw {
+        if a == "--color=always" { return true; }
+        if a == "--color=never" { return false; }
+    }
+    ColorMode::Auto.enabled(false)
+}
+
 pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, String> {
     if raw.is_empty() {
         return Err(format_top_help(version_line));
     }
     let first = raw[0].as_str();
+    let help_color = detect_help_color(raw);
     if matches!(first, "--help" | "-h" | "help") {
-        if let Some(sub) = raw.get(1) {
+        if let Some(sub) = raw.get(1).filter(|s| !s.starts_with('-')) {
             if let Some(spec) = find_command(sub) {
-                return Ok(ParseOutcome::ExitOk(format_command_help(spec)));
+                return Ok(ParseOutcome::ExitOk(super::help::format_command_help_colored(spec, help_color)));
             }
             let names = all_command_names();
             let mut msg = format!("Unknown command: '{}'", sub);
@@ -144,7 +158,7 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
             }
             return Err(msg);
         }
-        return Ok(ParseOutcome::ExitOk(format_top_help(version_line)));
+        return Ok(ParseOutcome::ExitOk(super::help::format_top_help_colored(version_line, help_color)));
     }
     if matches!(first, "--version" | "-V" | "version") {
         return Ok(ParseOutcome::ExitOk(format!("{}\n", version_line)));
@@ -224,9 +238,28 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
     let mut guide_mode = "full".to_string();
     let mut update_variant: Option<String> = None;
     let mut dry_run = false;
+    let mut quiet = false;
+    let mut verbose = false;
     let mut color = ColorMode::Auto;
 
-    for arg in &raw[1..] {
+    let mut idx = 1usize;
+    while idx < raw.len() {
+        let owned_combined: String;
+        let arg: &String = if raw[idx].starts_with("--")
+            && !raw[idx].contains('=')
+            && spec.allowed_flags.iter().any(|f| f.ends_with('=') && f.trim_end_matches('=') == raw[idx].as_str())
+        {
+            if idx + 1 >= raw.len() || raw[idx + 1].is_empty() {
+                return Err(format!("Missing value for flag '{}' (use {}=<value> or {} <value>)", raw[idx], raw[idx], raw[idx]));
+            }
+            owned_combined = format!("{}={}", raw[idx], raw[idx + 1]);
+            idx += 1;
+            &owned_combined
+        } else {
+            &raw[idx]
+        };
+        idx += 1;
+
         if arg.starts_with('-') && arg != "-" {
             if !flag_allowed(spec, arg) {
                 let candidates = all_known_flags(spec);
@@ -241,6 +274,10 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
 
         if arg == "--json" {
             json = true;
+        } else if arg == "--quiet" || arg == "-q" {
+            quiet = true;
+        } else if arg == "--verbose" || arg == "-v" {
+            verbose = true;
         } else if arg == "--write" {
             write = true;
         } else if arg == "--check" {
@@ -469,6 +506,8 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
         guide_mode,
         update_variant,
         dry_run,
+        quiet,
+        verbose,
         color,
     }))
 }
