@@ -15,6 +15,11 @@ fn ty_to_py(ty: &FlowType) -> String {
         FlowType::List(el) => format!("list[{}]", ty_to_py(el)),
         FlowType::Map(v) => format!("dict[str, {}]", ty_to_py(v)),
         FlowType::Record(name) => name.clone(),
+        FlowType::RecordInst { name, type_args } => format!(
+            "{}[{}]",
+            name,
+            type_args.iter().map(ty_to_py).collect::<Vec<_>>().join(", ")
+        ),
         FlowType::Enum { name, type_args } if name == "Result" && type_args.len() == 2 => {
             format!("ResultDict[{}, {}]", ty_to_py(&type_args[0]), ty_to_py(&type_args[1]))
         }
@@ -41,6 +46,11 @@ fn ty_to_ts(ty: &FlowType) -> String {
         FlowType::List(el) => format!("{}[]", ty_to_ts(el)),
         FlowType::Map(v) => format!("Record<string, {}>", ty_to_ts(v)),
         FlowType::Record(name) => name.clone(),
+        FlowType::RecordInst { name, type_args } => format!(
+            "{}<{}>",
+            name,
+            type_args.iter().map(ty_to_ts).collect::<Vec<_>>().join(", ")
+        ),
         FlowType::Enum { name, type_args } if name == "Result" && type_args.len() == 2 => {
             format!("{{ tag: \"Ok\"; payload: {} }} | {{ tag: \"Err\"; payload: {} }}", ty_to_ts(&type_args[0]), ty_to_ts(&type_args[1]))
         }
@@ -68,7 +78,7 @@ fn ty_to_json_schema(ty: &FlowType) -> String {
         FlowType::Str => "{\"type\":\"string\"}".to_string(),
         FlowType::List(el) => format!("{{\"type\":\"array\",\"items\":{}}}", ty_to_json_schema(el)),
         FlowType::Map(v) => format!("{{\"type\":\"object\",\"additionalProperties\":{}}}", ty_to_json_schema(v)),
-        FlowType::Record(name) => format!("{{\"$ref\":\"#/$defs/{}\"}}", name),
+        FlowType::Record(name) | FlowType::RecordInst { name, .. } => format!("{{\"$ref\":\"#/$defs/{}\"}}", name),
         FlowType::Enum { name, type_args } if name == "Result" && type_args.len() == 2 => {
             format!(
                 "{{\"oneOf\":[{{\"type\":\"object\",\"required\":[\"tag\",\"payload\"],\"properties\":{{\"tag\":{{\"const\":\"Ok\"}},\"payload\":{}}}}},{{\"type\":\"object\",\"required\":[\"tag\",\"payload\"],\"properties\":{{\"tag\":{{\"const\":\"Err\"}},\"payload\":{}}}}}]}}",
@@ -244,4 +254,357 @@ pub fn emit_json_schema(program: &Program, checker: &TypeChecker) -> String {
         defs.join(",\n"),
         fns.join(",\n")
     )
+}
+
+fn split_top_level_commas(s: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    for ch in s.chars() {
+        match ch {
+            '[' | '<' | '(' | '{' => {
+                depth += 1;
+                cur.push(ch);
+            }
+            ']' | '>' | ')' | '}' => {
+                depth = (depth - 1).max(0);
+                cur.push(ch);
+            }
+            ',' if depth == 0 => {
+                let t = cur.trim().to_string();
+                if !t.is_empty() {
+                    parts.push(t);
+                }
+                cur.clear();
+            }
+            _ => cur.push(ch),
+        }
+    }
+    let tail = cur.trim().to_string();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn wrap_result(ty: &str) -> String {
+    if ty.starts_with("Result<") {
+        ty.to_string()
+    } else {
+        format!("Result<{}, String>", ty)
+    }
+}
+
+fn py_type_to_flow(raw: &str) -> (String, bool) {
+    let t = raw.trim();
+    if t.is_empty() || t == "Any" || t == "object" {
+        return ("String".to_string(), true);
+    }
+    if let Some(inner) = t.strip_prefix("Optional[").and_then(|s| s.strip_suffix(']')) {
+        let (it, approx) = py_type_to_flow(inner);
+        return (format!("Result<{}, String>", it), approx);
+    }
+    if t.contains('|') {
+        let alts: Vec<&str> = t.split('|').map(|s| s.trim()).collect();
+        if alts.len() == 2 && (alts[0] == "None" || alts[1] == "None") {
+            let other = if alts[0] == "None" { alts[1] } else { alts[0] };
+            let (it, approx) = py_type_to_flow(other);
+            return (format!("Result<{}, String>", it), approx);
+        }
+    }
+    match t {
+        "int" => ("Int".to_string(), false),
+        "float" => ("Float".to_string(), false),
+        "str" => ("String".to_string(), false),
+        "bool" => ("Bool".to_string(), false),
+        "None" => ("Unit".to_string(), false),
+        _ => {
+            if let Some(inner) = t
+                .strip_prefix("list[")
+                .or_else(|| t.strip_prefix("List["))
+                .or_else(|| t.strip_prefix("Sequence["))
+                .and_then(|s| s.strip_suffix(']'))
+            {
+                let (it, approx) = py_type_to_flow(inner);
+                return (format!("List<{}>", it), approx);
+            }
+            if let Some(inner) = t
+                .strip_prefix("dict[")
+                .or_else(|| t.strip_prefix("Dict["))
+                .or_else(|| t.strip_prefix("Mapping["))
+                .and_then(|s| s.strip_suffix(']'))
+            {
+                let kv = split_top_level_commas(inner);
+                if kv.len() == 2 {
+                    let (vt, approx) = py_type_to_flow(&kv[1]);
+                    return (format!("Map<String, {}>", vt), approx);
+                }
+            }
+            if t.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+                && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                (t.to_string(), false)
+            } else {
+                ("String".to_string(), true)
+            }
+        }
+    }
+}
+
+/// Generates Flow `type` records and `extern "cmd:python ..."` bindings from Python type-annotated source.
+pub fn import_py_signatures(py_src: &str, worker_file: &str) -> String {
+    let worker_norm = worker_file.replace('\\', "/");
+    let mut out = vec![
+        format!("// Auto-generated by `flow bind --from-py={}` — review types & add contracts.", worker_norm),
+        "".to_string(),
+    ];
+    let lines: Vec<&str> = py_src.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let raw = lines[i];
+        let trimmed = raw.trim();
+        // Parse top-level TypedDict classes
+        if !raw.starts_with(' ') && !raw.starts_with('\t') && trimmed.starts_with("class ") && trimmed.contains("TypedDict") {
+            let after_cls = trimmed.strip_prefix("class ").unwrap_or("");
+            let cname = after_cls.split(|c: char| c == '(' || c == ':').next().unwrap_or("").trim();
+            if !cname.is_empty() {
+                let mut fields = Vec::new();
+                i += 1;
+                while i < lines.len() {
+                    let fl = lines[i];
+                    let ft = fl.trim();
+                    if ft.is_empty() || ft.starts_with('#') {
+                        i += 1;
+                        continue;
+                    }
+                    if !fl.starts_with(' ') && !fl.starts_with('\t') {
+                        break;
+                    }
+                    if let Some((fname, fty)) = ft.split_once(':') {
+                        let fn_clean = fname.trim();
+                        if !fn_clean.is_empty() && fn_clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                            let ty_clean = fty.split('#').next().unwrap_or("").trim();
+                            let (flow_ty, _) = py_type_to_flow(ty_clean);
+                            fields.push(format!("  {}: {}", fn_clean, flow_ty));
+                        }
+                    }
+                    i += 1;
+                }
+                if !fields.is_empty() {
+                    out.push(format!("type {} {{", cname));
+                    out.extend(fields);
+                    out.push("}".to_string());
+                    out.push("".to_string());
+                }
+                continue;
+            }
+        }
+        // Parse top-level def name(...) -> Ret:
+        if !raw.starts_with(' ') && !raw.starts_with('\t') && trimmed.starts_with("def ") {
+            let mut sig = trimmed.to_string();
+            while !sig.contains(':') && i + 1 < lines.len() {
+                i += 1;
+                sig.push(' ');
+                sig.push_str(lines[i].trim());
+            }
+            if let Some(after_def) = sig.strip_prefix("def ") {
+                if let Some((name_part, rest)) = after_def.split_once('(') {
+                    let fname = name_part.trim();
+                    if !fname.is_empty() && !fname.starts_with('_') {
+                        if let Some((params_part, tail)) = rest.rsplit_once(')') {
+                            let ret_raw = tail
+                                .split('#')
+                                .next()
+                                .unwrap_or("")
+                                .split_once("->")
+                                .map(|(_, r)| r.trim().trim_end_matches(':').trim())
+                                .unwrap_or("String");
+                            let (ret_flow, mut approx) = py_type_to_flow(ret_raw);
+                            let mut fparams = Vec::new();
+                            for p in split_top_level_commas(params_part) {
+                                let p = p.trim();
+                                if p.is_empty() || p == "self" || p == "cls" || p == "/" || p == "*" || p.starts_with('*') {
+                                    continue;
+                                }
+                                let p_no_default = p.split('=').next().unwrap_or(p).trim();
+                                let (pname, pty) = if let Some((n, t)) = p_no_default.split_once(':') {
+                                    let (ft, ap) = py_type_to_flow(t);
+                                    if ap {
+                                        approx = true;
+                                    }
+                                    (n.trim(), ft)
+                                } else {
+                                    approx = true;
+                                    (p_no_default, "String".to_string())
+                                };
+                                fparams.push(format!("{}: {}", pname, pty));
+                            }
+                            if approx {
+                                out.push(format!("// TODO: refine approximated type(s) for '{}'", fname));
+                            }
+                            out.push(format!(
+                                "extern \"cmd:python {}\" fn {}({}) -> {}",
+                                worker_norm,
+                                fname,
+                                fparams.join(", "),
+                                wrap_result(&ret_flow)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push("".to_string());
+    out.join("\n")
+}
+
+fn ts_type_to_flow(raw: &str) -> (String, bool) {
+    let mut t = raw.trim().trim_end_matches(';').trim();
+    if let Some(inner) = t.strip_prefix("Promise<").and_then(|s| s.strip_suffix('>')) {
+        t = inner.trim();
+    }
+    if t.is_empty() || t == "any" || t == "unknown" {
+        return ("String".to_string(), true);
+    }
+    if t.contains('|') {
+        let alts: Vec<&str> = t.split('|').map(|s| s.trim()).collect();
+        if alts.len() == 2 && (matches!(alts[0], "null" | "undefined") || matches!(alts[1], "null" | "undefined")) {
+            let other = if matches!(alts[0], "null" | "undefined") { alts[1] } else { alts[0] };
+            let (it, approx) = ts_type_to_flow(other);
+            return (format!("Result<{}, String>", it), approx);
+        }
+    }
+    if let Some(inner) = t.strip_suffix("[]") {
+        let (it, approx) = ts_type_to_flow(inner);
+        return (format!("List<{}>", it), approx);
+    }
+    if let Some(inner) = t.strip_prefix("Array<").and_then(|s| s.strip_suffix('>')) {
+        let (it, approx) = ts_type_to_flow(inner);
+        return (format!("List<{}>", it), approx);
+    }
+    if let Some(inner) = t.strip_prefix("Record<").and_then(|s| s.strip_suffix('>')) {
+        let kv = split_top_level_commas(inner);
+        if kv.len() == 2 {
+            let (vt, approx) = ts_type_to_flow(&kv[1]);
+            return (format!("Map<String, {}>", vt), approx);
+        }
+    }
+    match t {
+        "string" => ("String".to_string(), false),
+        "number" => ("Float".to_string(), false),
+        "boolean" => ("Bool".to_string(), false),
+        "void" | "null" | "undefined" => ("Unit".to_string(), false),
+        _ => {
+            if t.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false)
+                && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                (t.to_string(), false)
+            } else {
+                ("String".to_string(), true)
+            }
+        }
+    }
+}
+
+/// Generates Flow `type` records and `extern "cmd:node ..."` bindings from TypeScript `.d.ts` declarations.
+pub fn import_dts_signatures(dts_src: &str, worker_file: &str) -> String {
+    let worker_norm = worker_file.replace('\\', "/");
+    let mut out = vec![
+        format!("// Auto-generated by `flow bind --from-dts={}` — review types & add contracts.", worker_norm),
+        "".to_string(),
+    ];
+    let lines: Vec<&str> = dts_src.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        let iface_rest = trimmed
+            .strip_prefix("export interface ")
+            .or_else(|| trimmed.strip_prefix("interface "));
+        if let Some(after) = iface_rest {
+            let iname = after.split(|c: char| c == '{' || c == '<' || c.is_whitespace()).next().unwrap_or("").trim();
+            if !iname.is_empty() && trimmed.contains('{') {
+                let mut fields = Vec::new();
+                if !trimmed.contains('}') {
+                    i += 1;
+                    while i < lines.len() {
+                        let ft = lines[i].trim();
+                        if ft.starts_with('}') {
+                            break;
+                        }
+                        if ft.is_empty() || ft.starts_with("//") || ft.starts_with('*') || ft.starts_with("/*") {
+                            i += 1;
+                            continue;
+                        }
+                        if let Some((fname, fty)) = ft.split_once(':') {
+                            let fn_clean = fname.trim().trim_start_matches("readonly ").trim_end_matches('?').trim();
+                            if !fn_clean.is_empty() && fn_clean.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                                let (flow_ty, _) = ts_type_to_flow(fty);
+                                fields.push(format!("  {}: {}", fn_clean, flow_ty));
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+                if !fields.is_empty() {
+                    out.push(format!("type {} {{", iname));
+                    out.extend(fields);
+                    out.push("}".to_string());
+                    out.push("".to_string());
+                }
+                i += 1;
+                continue;
+            }
+        }
+        let fn_rest = trimmed
+            .strip_prefix("export declare function ")
+            .or_else(|| trimmed.strip_prefix("export function "))
+            .or_else(|| trimmed.strip_prefix("declare function "));
+        if let Some(after) = fn_rest {
+            if let Some((name_part, rest)) = after.split_once('(') {
+                let fname = name_part.split('<').next().unwrap_or(name_part).trim();
+                if !fname.is_empty() {
+                    if let Some((params_part, tail)) = rest.rsplit_once(')') {
+                        let ret_raw = tail
+                            .split_once(':')
+                            .map(|(_, r)| r.trim().trim_end_matches(';').trim())
+                            .unwrap_or("void");
+                        let (ret_flow, mut approx) = ts_type_to_flow(ret_raw);
+                        let mut fparams = Vec::new();
+                        for p in split_top_level_commas(params_part) {
+                            let p = p.trim();
+                            if p.is_empty() {
+                                continue;
+                            }
+                            if let Some((n, t)) = p.split_once(':') {
+                                let pname = n.trim().trim_end_matches('?').trim();
+                                let (ft, ap) = ts_type_to_flow(t);
+                                if ap {
+                                    approx = true;
+                                }
+                                fparams.push(format!("{}: {}", pname, ft));
+                            } else {
+                                approx = true;
+                                fparams.push(format!("{}: String", p));
+                            }
+                        }
+                        if approx {
+                            out.push(format!("// TODO: refine approximated type(s) for '{}'", fname));
+                        }
+                        out.push(format!(
+                            "extern \"cmd:node {}\" fn {}({}) -> {}",
+                            worker_norm,
+                            fname,
+                            fparams.join(", "),
+                            wrap_result(&ret_flow)
+                        ));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out.push("".to_string());
+    out.join("\n")
 }

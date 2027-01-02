@@ -996,3 +996,203 @@ pub fn verify_static_ensure_contracts(fn_decl: &FnDecl) -> Result<Vec<ContractPr
     }
     Ok(proofs)
 }
+
+#[derive(Debug, Clone)]
+pub struct ContractWarning {
+    pub fn_name: String,
+    pub op: String,
+    pub message: String,
+    pub span: SourceSpan,
+}
+
+fn may_overflow_add(a: IntRange, b: IntRange) -> bool {
+    let lo_wrap = match (a.min, b.min) {
+        (Some(x), Some(y)) => x.checked_add(y).is_none(),
+        (None, Some(y)) => y < 0,
+        (Some(x), None) => x < 0,
+        (None, None) => true,
+    };
+    let hi_wrap = match (a.max, b.max) {
+        (Some(x), Some(y)) => x.checked_add(y).is_none(),
+        (None, Some(y)) => y > 0,
+        (Some(x), None) => x > 0,
+        (None, None) => true,
+    };
+    lo_wrap || hi_wrap
+}
+
+fn may_overflow_sub(a: IntRange, b: IntRange) -> bool {
+    let lo_wrap = match (a.min, b.max) {
+        (Some(x), Some(y)) => x.checked_sub(y).is_none(),
+        (None, Some(y)) => y > 0,
+        (Some(x), None) => x < 0,
+        (None, None) => true,
+    };
+    let hi_wrap = match (a.max, b.min) {
+        (Some(x), Some(y)) => x.checked_sub(y).is_none(),
+        (None, Some(y)) => y < 0,
+        (Some(x), None) => x > 0,
+        (None, None) => true,
+    };
+    lo_wrap || hi_wrap
+}
+
+fn may_overflow_mul(a: IntRange, b: IntRange) -> bool {
+    match (a.min, a.max, b.min, b.max) {
+        (Some(a0), Some(a1), Some(b0), Some(b1)) => {
+            a0.checked_mul(b0).is_none()
+                || a0.checked_mul(b1).is_none()
+                || a1.checked_mul(b0).is_none()
+                || a1.checked_mul(b1).is_none()
+        }
+        _ => true,
+    }
+}
+
+fn is_int_typed(expr: &Expr, env: &HashMap<String, IntRange>) -> bool {
+    match expr {
+        Expr::Int { .. } => true,
+        Expr::Ident { name, .. } => env.contains_key(name),
+        Expr::Unary { op, operand, .. } if op == "-" => is_int_typed(operand, env),
+        Expr::Binary { op, left, right, .. } if matches!(op.as_str(), "+" | "-" | "*" | "/" | "%") => {
+            is_int_typed(left, env) && is_int_typed(right, env)
+        }
+        _ => false,
+    }
+}
+
+fn scan_overflow_expr(
+    fn_name: &str,
+    expr: &Expr,
+    env: &HashMap<String, IntRange>,
+    out: &mut Vec<ContractWarning>,
+) {
+    match expr {
+        Expr::Binary { op, left, right, span } => {
+            scan_overflow_expr(fn_name, left, env, out);
+            scan_overflow_expr(fn_name, right, env, out);
+            if matches!(op.as_str(), "+" | "-" | "*") && is_int_typed(left, env) && is_int_typed(right, env) {
+                let lr = eval_range_expr(left, env);
+                let rr = eval_range_expr(right, env);
+                let overflows = match op.as_str() {
+                    "+" => may_overflow_add(lr, rr),
+                    "-" => may_overflow_sub(lr, rr),
+                    "*" => may_overflow_mul(lr, rr),
+                    _ => false,
+                };
+                if overflows {
+                    out.push(ContractWarning {
+                        fn_name: fn_name.to_string(),
+                        op: op.clone(),
+                        message: format!(
+                            "Unguarded i64 '{}' in '{}' may overflow and raise R001 (add tighter 'require' bounds)",
+                            op, fn_name
+                        ),
+                        span: span.clone(),
+                    });
+                }
+            }
+        }
+        Expr::Unary { op, operand, span } => {
+            scan_overflow_expr(fn_name, operand, env, out);
+            if op == "-" && is_int_typed(operand, env) {
+                let r = eval_range_expr(operand, env);
+                if r.min.is_none() || r.min == Some(i64::MIN) {
+                    out.push(ContractWarning {
+                        fn_name: fn_name.to_string(),
+                        op: "neg".to_string(),
+                        message: format!(
+                            "Unguarded negation in '{}' may overflow on i64::MIN (R001); add 'require' bound > i64::MIN",
+                            fn_name
+                        ),
+                        span: span.clone(),
+                    });
+                }
+            }
+        }
+        Expr::If { cond, then_block, else_branch, .. } => {
+            scan_overflow_expr(fn_name, cond, env, out);
+            let mut tenv = env.clone();
+            narrow_env(cond, true, &mut tenv);
+            scan_overflow_block(fn_name, then_block, &tenv, out);
+            if let Some(eb) = else_branch {
+                let mut fenv = env.clone();
+                narrow_env(cond, false, &mut fenv);
+                match eb {
+                    ElseBranch::Block(b) => scan_overflow_block(fn_name, b, &fenv, out),
+                    ElseBranch::If(e) => scan_overflow_expr(fn_name, e, &fenv, out),
+                }
+            }
+        }
+        Expr::Block(b) => scan_overflow_block(fn_name, b, env, out),
+        Expr::Call { callee, args, .. } => {
+            scan_overflow_expr(fn_name, callee, env, out);
+            for a in args {
+                scan_overflow_expr(fn_name, a, env, out);
+            }
+        }
+        Expr::Pipe { left, target, .. } => {
+            scan_overflow_expr(fn_name, left, env, out);
+            scan_overflow_expr(fn_name, target, env, out);
+        }
+        Expr::List { elements, .. } => {
+            for el in elements {
+                scan_overflow_expr(fn_name, el, env, out);
+            }
+        }
+        Expr::Match { subject, arms, .. } => {
+            scan_overflow_expr(fn_name, subject, env, out);
+            for arm in arms {
+                match &arm.body {
+                    ArmBody::Block(b) => scan_overflow_block(fn_name, b, env, out),
+                    ArmBody::Expr(e) => scan_overflow_expr(fn_name, e, env, out),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scan_overflow_block(
+    fn_name: &str,
+    block: &Block,
+    env: &HashMap<String, IntRange>,
+    out: &mut Vec<ContractWarning>,
+) {
+    let mut cur = env.clone();
+    for item in &block.items {
+        match item {
+            BlockItem::Let(l) => {
+                scan_overflow_expr(fn_name, &l.value, &cur, out);
+                let r = eval_range_expr(&l.value, &cur);
+                cur.insert(l.name.clone(), r);
+            }
+            BlockItem::Expr(e) => scan_overflow_expr(fn_name, e, &cur, out),
+        }
+    }
+}
+
+/// Emits non-fatal warnings for unguarded `i64` arithmetic inside functions with `ensure` contracts.
+pub fn collect_overflow_warnings(program: &Program) -> Vec<ContractWarning> {
+    let mut warnings = Vec::new();
+    for item in &program.items {
+        if let TopItem::Fn(f) = item {
+            if !f.contracts.iter().any(|c| c.kind == "ensure") {
+                continue;
+            }
+            let mut env = HashMap::new();
+            for p in &f.params {
+                if matches!(&p.type_ann, TypeNode::Named { name, args, .. } if name == "Int" && args.is_empty()) {
+                    env.insert(p.name.clone(), IntRange::top());
+                }
+            }
+            for c in &f.contracts {
+                if c.kind == "require" {
+                    narrow_env(&c.expr, true, &mut env);
+                }
+            }
+            scan_overflow_block(&f.name, &f.body, &env, &mut warnings);
+        }
+    }
+    warnings
+}

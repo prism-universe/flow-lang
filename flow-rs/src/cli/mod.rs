@@ -11,7 +11,7 @@ use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 
 use flow::ast::{Program, TopItem};
-use flow::bind::{emit_dts, emit_json_schema, emit_pyi};
+use flow::bind::{emit_dts, emit_json_schema, emit_pyi, import_dts_signatures, import_py_signatures};
 use flow::bytecode::disassemble;
 use flow::capabilities::{collect_capability_details, CapabilityPolicy};
 use flow::checker::TypeChecker;
@@ -20,7 +20,7 @@ use flow::config::{init_project_with_options, load_flow_toml};
 use flow::effects::infer_effects;
 use flow::error::{json_escape, FlowError, SourceSpan};
 use flow::flb::{read_flb, write_flb};
-use flow::fmt::format_program;
+use flow::fmt::format_source_preserving_comments;
 use flow::interop::{json_to_value, value_to_json_strict, ExternAdapterSpec};
 use flow::lexer::Lexer;
 use flow::loader::load_program;
@@ -532,8 +532,21 @@ fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeCh
             )
         })
         .collect();
+    let overflow_warns = flow::contracts::collect_overflow_warnings(program);
+    let warn_json: Vec<String> = overflow_warns
+        .iter()
+        .map(|w| {
+            format!(
+                "{{\"fn\":{},\"op\":{},\"line\":{},\"message\":{}}}",
+                json_escape(&w.fn_name),
+                json_escape(&w.op),
+                w.span.line,
+                json_escape(&w.message),
+            )
+        })
+        .collect();
     format!(
-        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"counterexamples\":[{}],\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
+        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"counterexamples\":[{}],\"warnings\":[{}],\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
         json_escape(&receipt.source_sha256),
         if receipt.policy_ok { "true" } else { "false" },
         if receipt.max_steps.is_some() { "true" } else { "false" },
@@ -546,6 +559,7 @@ fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeCh
         json_str_array(&receipt.required_ffi),
         fn_eff_entries.join(","),
         witness_json.join(","),
+        warn_json.join(","),
         receipt.proven_count,
         receipt.runtime_count,
         proofs_json.join(",")
@@ -594,6 +608,28 @@ pub fn run() -> ExitCode {
         "map" => return workflow_cmd::run_map(&args),
         "deps" => return workflow_cmd::run_deps(&args),
         "bench" => return workflow_cmd::run_bench(&args),
+        "bind" if args.from_py.is_some() || args.from_dts.is_some() => {
+            let (path, is_py) = if let Some(ref p) = args.from_py {
+                (p.as_str(), true)
+            } else {
+                (args.from_dts.as_deref().unwrap(), false)
+            };
+            let src = match fs::read_to_string(path) {
+                Ok(s) => s,
+                Err(_) => {
+                    let err = FlowError::new("IOError", "I001", format!("File not found: {}", path), None);
+                    print_err(&err, None, args.json);
+                    return ExitCode::from(EXIT_USAGE);
+                }
+            };
+            let out = if is_py {
+                import_py_signatures(&src, path)
+            } else {
+                import_dts_signatures(&src, path)
+            };
+            print!("{}", out);
+            return ExitCode::from(EXIT_OK);
+        }
         "add" => {
             let pkg_path = args.file.as_deref().unwrap();
             return match add_package(pkg_path, args.trust) {
@@ -730,7 +766,8 @@ pub fn run() -> ExitCode {
         let res = (|| -> Result<String, FlowError> {
             let toks = Lexer::new(&source, &file_path).tokenize()?;
             let prog = Parser::new(toks).parse()?;
-            Ok(format_program(&prog))
+            format_source_preserving_comments(&source, &prog)
+                .map_err(|msg| FlowError::new("CliError", "R006", msg, None))
         })();
         return match res {
             Ok(formatted) => {
@@ -838,6 +875,9 @@ pub fn run() -> ExitCode {
                             w.error_code,
                             w.error_message
                         );
+                    }
+                    for ow in flow::contracts::collect_overflow_warnings(&program) {
+                        println!("Warning (line {}): {}", ow.span.line, ow.message);
                     }
                 }
                 if args.strict_policy && !receipt.policy_ok {

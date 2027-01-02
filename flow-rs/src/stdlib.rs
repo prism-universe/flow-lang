@@ -1,6 +1,6 @@
 //! Zero-dependency standard library (`std/*`) and builtin signatures for Flow v0.5 (Rust).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -43,7 +43,7 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "render_template",
     "log_info", "log_warn", "log_error",
     "uuid_v4", "uuid_v7",
-    "http_get", "http_post", "http_request",
+    "http_get", "http_post", "http_request", "http_get_headers", "http_post_json", "http_fetch",
     "regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures",
     "db_exec", "db_query", "db_exec_params", "db_query_params",
     "wasm_call_i64", "wasm_call_str",
@@ -73,7 +73,7 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/yaml" => Some(&["yaml_parse", "yaml_stringify"]),
         "std/test" => Some(&["assert_eq", "assert_ok", "assert_err", "approx_eq", "assert_snapshot"]),
         "std/env" => Some(&["env_get"]),
-        "std/http" => Some(&["http_get", "http_post", "http_request"]),
+        "std/http" => Some(&["http_get", "http_post", "http_request", "http_get_headers", "http_post_json", "http_fetch"]),
         "std/regex" => Some(&["regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures"]),
         "std/sqlite" => Some(&["db_exec", "db_query", "db_exec_params", "db_query_params"]),
         "std/wasm" => Some(&["wasm_call_i64", "wasm_call_str"]),
@@ -247,6 +247,9 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         "http_get" => s(vec![Str], res(Str, Str), vec![]),
         "http_post" => s(vec![Str, Str, Str], res(Str, Str), vec![]),
         "http_request" => s(vec![Str, Str, Str, Str], res(Str, Str), vec![]),
+        "http_get_headers" => s(vec![Str, Map(Box::new(Str))], res(Str, Str), vec![]),
+        "http_post_json" => s(vec![Str, Str, Map(Box::new(Str))], res(Str, Str), vec![]),
+        "http_fetch" => s(vec![Str, Str, Map(Box::new(Str)), Str], res(Map(Box::new(Str)), Str), vec![]),
         // std/regex (--features regex)
         "regex_match" => s(vec![Str, Str], res(Bool, Str), vec![]),
         "regex_find" => s(vec![Str, Str], res(Str, Str), vec![]),
@@ -471,42 +474,13 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "list_dir" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
-            if let Some(ref mut rep) = vm.replayer {
-                let ev = rep.next_event("fs.list_dir", p, p.as_bytes(), span)?;
-                return crate::trace::TraceReplayer::decode_value(
-                    &ev,
-                    &FlowType::result(FlowType::List(Box::new(FlowType::Str)), FlowType::Str),
-                    &vm.record_fields,
-                    vm.result_type_id,
-                    span,
-                );
-            }
-            let (is_ok, val) = if let Some(msg) = vm.policy.check_read(p) {
-                (false, vm.make_err(msg))
-            } else {
-                match fs::read_dir(p) {
-                    Ok(entries) => {
-                        let mut names = Vec::new();
-                        for ent in entries {
-                            if let Ok(e) = ent {
-                                if let Some(n) = e.file_name().to_str() {
-                                    names.push(n.to_string());
-                                }
-                            }
-                        }
-                        names.sort();
-                        (true, vm.make_ok(Value::List(names.into_iter().map(Value::Str).collect())))
-                    }
-                    Err(e) => (false, vm.make_err(e.to_string())),
-                }
-            };
-            if let Some(ref mut rec) = vm.recorder {
-                rec.record_value("fs.list_dir", p, p.as_bytes(), is_ok, &val);
-            }
-            Ok(val)
+            std_list_dir_impl(vm, p, span)
         }
         "mkdir_all" => {
             let Value::Str(p) = &args[0] else { unreachable!() };
+            if vm.virtual_env.is_some() {
+                return Ok(vm.make_ok(Value::Unit));
+            }
             if let Some(msg) = vm.policy.check_write(p) {
                 return Ok(vm.make_err(msg));
             }
@@ -1135,33 +1109,27 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         }
         "http_get" => {
             let Value::Str(url) = &args[0] else { unreachable!() };
-            if let Some(ref venv) = vm.virtual_env {
-                return Ok(match venv.http.get(url) {
-                    Some(body) => vm.make_ok(Value::Str(body.clone())),
-                    None => vm.make_err(format!("VirtualEnv: unmocked HTTP GET {:?}", url)),
-                });
-            }
-            Ok(crate::stdlib_ext::http_get(vm, url))
+            std_http_get_impl(vm, url, span)
         }
         "http_post" => {
             let (Value::Str(url), Value::Str(body), Value::Str(ct)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
-            if let Some(ref venv) = vm.virtual_env {
-                return Ok(match venv.http.get(url) {
-                    Some(resp) => vm.make_ok(Value::Str(resp.clone())),
-                    None => vm.make_err(format!("VirtualEnv: unmocked HTTP POST {:?}", url)),
-                });
-            }
-            Ok(crate::stdlib_ext::http_post(vm, url, body, ct))
+            std_http_post_impl(vm, url, body, ct, span)
         }
         "http_request" => {
             let (Value::Str(method), Value::Str(url), Value::Str(body), Value::Str(ct)) = (&args[0], &args[1], &args[2], &args[3]) else { unreachable!() };
-            if let Some(ref venv) = vm.virtual_env {
-                return Ok(match venv.http.get(url) {
-                    Some(resp) => vm.make_ok(Value::Str(resp.clone())),
-                    None => vm.make_err(format!("VirtualEnv: unmocked HTTP {} {:?}", method, url)),
-                });
-            }
-            Ok(crate::stdlib_ext::http_request(vm, method, url, body, ct))
+            std_http_request_impl(vm, method, url, body, ct, span)
+        }
+        "http_get_headers" => {
+            let (Value::Str(url), Value::Map(hdrs)) = (&args[0], &args[1]) else { unreachable!() };
+            std_http_get_headers_impl(vm, url, hdrs, span)
+        }
+        "http_post_json" => {
+            let (Value::Str(url), Value::Str(body), Value::Map(hdrs)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            std_http_post_json_impl(vm, url, body, hdrs, span)
+        }
+        "http_fetch" => {
+            let (Value::Str(method), Value::Str(url), Value::Map(hdrs), Value::Str(body)) = (&args[0], &args[1], &args[2], &args[3]) else { unreachable!() };
+            std_http_fetch_impl(vm, method, url, hdrs, body, span)
         }
         "regex_match" => {
             let (Value::Str(pat), Value::Str(text)) = (&args[0], &args[1]) else { unreachable!() };
@@ -1593,4 +1561,281 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 
 pub fn sha256_hex(data: &[u8]) -> String {
     crate::stdlib_pure::hex_encode(&sha256_bytes(data))
+}
+
+#[inline(never)]
+fn std_list_dir_impl(vm: &mut FlowVM, p: &str, span: &SourceSpan) -> Result<Value, FlowError> {
+    if let Some(ref venv) = vm.virtual_env {
+        let prefix = p.replace('\\', "/");
+        let prefix_slash = if prefix.is_empty() || prefix == "." || prefix == "./" {
+            String::new()
+        } else if prefix.ends_with('/') {
+            prefix
+        } else {
+            format!("{}/", prefix)
+        };
+        let mut names: Vec<Value> = venv
+            .fs
+            .keys()
+            .filter_map(|k| {
+                if prefix_slash.is_empty() {
+                    Some(Value::Str(k.clone()))
+                } else {
+                    k.strip_prefix(&prefix_slash).map(|rest| Value::Str(rest.to_string()))
+                }
+            })
+            .collect();
+        names.sort_by(|a, b| a.format_flow().cmp(&b.format_flow()));
+        return Ok(vm.make_ok(Value::List(names)));
+    }
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("fs.list_dir", p, p.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::List(Box::new(FlowType::Str)), FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    let (is_ok, val) = if let Some(msg) = vm.policy.check_read(p) {
+        (false, vm.make_err(msg))
+    } else {
+        match fs::read_dir(p) {
+            Ok(entries) => {
+                let mut names = Vec::new();
+                for ent in entries {
+                    if let Ok(e) = ent {
+                        if let Some(n) = e.file_name().to_str() {
+                            names.push(n.to_string());
+                        }
+                    }
+                }
+                names.sort();
+                (true, vm.make_ok(Value::List(names.into_iter().map(Value::Str).collect())))
+            }
+            Err(e) => (false, vm.make_err(e.to_string())),
+        }
+    };
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("fs.list_dir", p, p.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
+}
+
+#[inline(never)]
+fn std_http_get_impl(vm: &mut FlowVM, url: &str, span: &SourceSpan) -> Result<Value, FlowError> {
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("net.http", url, url.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::Str, FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    if let Some(ref venv) = vm.virtual_env {
+        return Ok(match venv.http.get(url) {
+            Some(body) => vm.make_ok(Value::Str(body.clone())),
+            None => vm.make_err(format!("VirtualEnv: unmocked HTTP GET {:?}", url)),
+        });
+    }
+    let val = crate::stdlib_ext::http_get(vm, url);
+    let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("net.http", url, url.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
+}
+
+#[inline(never)]
+fn std_http_post_impl(vm: &mut FlowVM, url: &str, body: &str, ct: &str, span: &SourceSpan) -> Result<Value, FlowError> {
+    let req_key = format!("POST\0{}\0{}\0{}", url, ct, body);
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("net.http", url, req_key.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::Str, FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    if let Some(ref venv) = vm.virtual_env {
+        return Ok(match venv.http.get(url) {
+            Some(resp) => vm.make_ok(Value::Str(resp.clone())),
+            None => vm.make_err(format!("VirtualEnv: unmocked HTTP POST {:?}", url)),
+        });
+    }
+    let val = crate::stdlib_ext::http_post(vm, url, body, ct);
+    let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("net.http", url, req_key.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
+}
+
+#[inline(never)]
+fn std_http_request_impl(vm: &mut FlowVM, method: &str, url: &str, body: &str, ct: &str, span: &SourceSpan) -> Result<Value, FlowError> {
+    let req_key = format!("{}\0{}\0{}\0{}", method, url, ct, body);
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("net.http", url, req_key.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::Str, FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    if let Some(ref venv) = vm.virtual_env {
+        return Ok(match venv.http.get(url) {
+            Some(resp) => vm.make_ok(Value::Str(resp.clone())),
+            None => vm.make_err(format!("VirtualEnv: unmocked HTTP {} {:?}", method, url)),
+        });
+    }
+    let val = crate::stdlib_ext::http_request(vm, method, url, body, ct);
+    let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("net.http", url, req_key.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
+}
+
+fn collect_str_headers(hdrs: &BTreeMap<String, Value>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (k, v) in hdrs {
+        if let Value::Str(s) = v {
+            out.insert(k.clone(), s.clone());
+        }
+    }
+    out
+}
+
+fn canonical_http_key(method: &str, url: &str, hdrs: &BTreeMap<String, String>, body: &str) -> String {
+    let mut key = format!("{}\0{}\0", method.to_ascii_uppercase(), url);
+    for (k, v) in hdrs {
+        key.push_str(k);
+        key.push('=');
+        key.push_str(v);
+        key.push('\n');
+    }
+    key.push('\0');
+    key.push_str(body);
+    key
+}
+
+#[inline(never)]
+fn std_http_get_headers_impl(
+    vm: &mut FlowVM,
+    url: &str,
+    raw_hdrs: &BTreeMap<String, Value>,
+    span: &SourceSpan,
+) -> Result<Value, FlowError> {
+    let hdrs = collect_str_headers(raw_hdrs);
+    let req_key = canonical_http_key("GET", url, &hdrs, "");
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("net.http", url, req_key.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::Str, FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    if let Some(ref venv) = vm.virtual_env {
+        return Ok(match venv.http.get(url) {
+            Some(resp) => vm.make_ok(Value::Str(resp.clone())),
+            None => vm.make_err(format!("VirtualEnv: unmocked HTTP GET {:?}", url)),
+        });
+    }
+    let val = crate::stdlib_ext::http_get_headers(vm, url, &hdrs);
+    let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("net.http", url, req_key.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
+}
+
+#[inline(never)]
+fn std_http_post_json_impl(
+    vm: &mut FlowVM,
+    url: &str,
+    body: &str,
+    raw_hdrs: &BTreeMap<String, Value>,
+    span: &SourceSpan,
+) -> Result<Value, FlowError> {
+    let hdrs = collect_str_headers(raw_hdrs);
+    let req_key = canonical_http_key("POST", url, &hdrs, body);
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("net.http", url, req_key.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::Str, FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    if let Some(ref venv) = vm.virtual_env {
+        return Ok(match venv.http.get(url) {
+            Some(resp) => vm.make_ok(Value::Str(resp.clone())),
+            None => vm.make_err(format!("VirtualEnv: unmocked HTTP POST {:?}", url)),
+        });
+    }
+    let val = crate::stdlib_ext::http_post_json(vm, url, body, &hdrs);
+    let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("net.http", url, req_key.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
+}
+
+#[inline(never)]
+fn std_http_fetch_impl(
+    vm: &mut FlowVM,
+    method: &str,
+    url: &str,
+    raw_hdrs: &BTreeMap<String, Value>,
+    body: &str,
+    span: &SourceSpan,
+) -> Result<Value, FlowError> {
+    let hdrs = collect_str_headers(raw_hdrs);
+    let req_key = canonical_http_key(method, url, &hdrs, body);
+    if let Some(ref mut rep) = vm.replayer {
+        let ev = rep.next_event("net.http", url, req_key.as_bytes(), span)?;
+        return crate::trace::TraceReplayer::decode_value(
+            &ev,
+            &FlowType::result(FlowType::Map(Box::new(FlowType::Str)), FlowType::Str),
+            &vm.record_fields,
+            vm.result_type_id,
+            span,
+        );
+    }
+    if let Some(ref venv) = vm.virtual_env {
+        return Ok(match venv.http.get(url) {
+            Some(resp) => {
+                let ct = if resp.trim_start().starts_with('{') || resp.trim_start().starts_with('[') {
+                    "application/json"
+                } else {
+                    "text/plain"
+                };
+                let mut m = BTreeMap::new();
+                m.insert("status".to_string(), Value::Str("200".to_string()));
+                m.insert("body".to_string(), Value::Str(resp.clone()));
+                m.insert("content_type".to_string(), Value::Str(ct.to_string()));
+                m.insert("ok".to_string(), Value::Str("true".to_string()));
+                vm.make_ok(Value::Map(m))
+            }
+            None => vm.make_err(format!("VirtualEnv: unmocked HTTP {} {:?}", method, url)),
+        });
+    }
+    let val = crate::stdlib_ext::http_fetch(vm, method, url, &hdrs, body);
+    let is_ok = matches!(&val, Value::Variant { tag: 0, .. });
+    if let Some(ref mut rec) = vm.recorder {
+        rec.record_value("net.http", url, req_key.as_bytes(), is_ok, &val);
+    }
+    Ok(val)
 }

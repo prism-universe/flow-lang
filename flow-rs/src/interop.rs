@@ -293,6 +293,9 @@ pub fn json_to_value(
                 fields,
             })))
         }
+        FlowType::RecordInst { name, .. } => {
+            Err(format!("Generic record '{}' cannot be decoded across the JSON boundary yet", name))
+        }
         FlowType::Enum { name, type_args } if name == "Result" && type_args.len() == 2 && type_args[1] == FlowType::Str => {
             if let JsonVal::Obj(obj) = jv {
                 if obj.len() == 1 {

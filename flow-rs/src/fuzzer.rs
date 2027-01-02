@@ -361,9 +361,53 @@ fn shrink_failure(
     mut best_err: (String, String),
     span: &SourceSpan,
 ) -> (Vec<Value>, String, String) {
+    // Phase 1: Exact binary search on Int parameters toward 0 (finds exact boundaries like i64::MAX / 2 + 1!).
+    for i in 0..best_args.len() {
+        if let Value::Int(bad) = best_args[i] {
+            if bad == 0 {
+                continue;
+            }
+            let mut trial_zero = best_args.clone();
+            trial_zero[i] = Value::Int(0);
+            if let Err(err) = eval_fn_candidate(module, result_tid, rec_fields, fn_slot, trial_zero.clone(), span) {
+                if err.0 == best_err.0 {
+                    best_args = trial_zero;
+                    best_err = err;
+                    continue;
+                }
+            }
+            let mut good: i128 = 0;
+            let mut cur_bad: i128 = bad as i128;
+            // Invariant: `good` does NOT reproduce `best_err.0`, `cur_bad` DOES.
+            for _ in 0..66 {
+                let diff = if cur_bad > good { cur_bad - good } else { good - cur_bad };
+                if diff <= 1 {
+                    break;
+                }
+                let mid = good + (cur_bad - good) / 2;
+                let mut trial = best_args.clone();
+                trial[i] = Value::Int(mid as i64);
+                match eval_fn_candidate(module, result_tid, rec_fields, fn_slot, trial.clone(), span) {
+                    Err(err) if err.0 == best_err.0 => {
+                        cur_bad = mid;
+                        best_args = trial;
+                        best_err = err;
+                    }
+                    _ => {
+                        good = mid;
+                    }
+                }
+            }
+        }
+    }
+
+    // Phase 2: Generic structural shrinking for Float, String, List, and remaining interactions.
     for _ in 0..32 {
         let mut improved = false;
         for i in 0..best_args.len() {
+            if matches!(best_args[i], Value::Int(_)) {
+                continue;
+            }
             for cand in shrink_value(&best_args[i]) {
                 let mut trial = best_args.clone();
                 trial[i] = cand;

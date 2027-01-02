@@ -227,7 +227,7 @@ allow_read = []
 allow_write = []
 allow_net = []
 allow_env = []
-allow_ffi = ["cmd:python*"]
+allow_ffi = ["cmd-worker:python*"]
 allow_db = []
 allow_wasm = []
 max_steps = 500000
@@ -246,6 +246,38 @@ allow_ffi = []
 allow_db = []
 allow_wasm = []
 max_steps = 500000
+cmd_timeout_ms = 5000
+"#,
+            "webhook" => r#"[project]
+name = "my-flow-webhook"
+version = "0.1.0"
+
+[sandbox]
+# Grant only the webhook secret env key and outbound endpoint you need:
+allow_read = []
+allow_write = []
+allow_net = []
+allow_env = ["WEBHOOK_SECRET"]
+allow_ffi = []
+allow_db = []
+allow_wasm = []
+max_steps = 250000
+cmd_timeout_ms = 5000
+"#,
+            "edge-proxy" => r#"[project]
+name = "my-flow-edge-proxy"
+version = "0.1.0"
+
+[sandbox]
+# Allow-list only the upstream host(s) this proxy may contact:
+allow_read = []
+allow_write = []
+allow_net = ["upstream.example.com"]
+allow_env = []
+allow_ffi = []
+allow_db = []
+allow_wasm = []
+max_steps = 250000
 cmd_timeout_ms = 5000
 "#,
             _ => r#"[project]
@@ -285,7 +317,7 @@ let total = range(1, 10)
 
 print(str(total))
 "#,
-            "worker" => r#"extern "cmd:python worker.py" fn analyze(payload: String) -> Result<String, String>
+            "worker" => r#"extern "cmd-worker:python worker.py" fn analyze(payload: String) -> Result<String, String>
 
 fn run_job(text: String) -> Result<String, String>
   require len_str(text) > 0
@@ -311,6 +343,45 @@ match fetch_status("https://api.example.com/health") {
   Err(err) => print("request blocked or failed: " + err)
 }
 "#,
+            "webhook" => r#"import "std/hash"
+import "std/env"
+import "std/json"
+
+fn verify_signature(payload: String, sig_hex: String, secret: String) -> Bool
+  require len_str(secret) > 0
+{
+  hmac_sha256(secret, payload) == sig_hex
+}
+
+fn handle_webhook(payload: String, sig_hex: String) -> Result<String, String> {
+  let secret = env_get("WEBHOOK_SECRET")?
+  if !verify_signature(payload, sig_hex, secret) {
+    Err("invalid webhook signature")
+  } else {
+    json_get_str(payload, "event")
+  }
+}
+
+print("webhook handler ready")
+"#,
+            "edge-proxy" => r#"import "std/http"
+import "std/map"
+
+fn proxy_json(url: String, token: String) -> Result<Map<String, String>, String>
+  require len_str(url) > 0
+{
+  let headers: Map<String, String> = map_new() |> map_set("Authorization", "Bearer " + token)
+  http_fetch("GET", url, headers, "")
+}
+
+match proxy_json("https://upstream.example.com/v1/status", "demo-token") {
+  Ok(resp) => match map_get(resp, "body") {
+    Ok(b) => print(b)
+    Err(e) => print("missing body: " + e)
+  }
+  Err(err) => print("proxy blocked or failed: " + err)
+}
+"#,
             _ => r#"fn greet(name: String) -> String
   require len_str(name) > 0
 {
@@ -329,9 +400,28 @@ print(msg)
         if !worker_path.exists() {
             let py = r#"import json, sys
 
-args = json.loads(sys.stdin.read() or "[]")
-text = args[0] if args else ""
-print(json.dumps({"ok": True, "length": len(text), "echo": text}))
+# Persistent NDJSON worker for `extern "cmd-worker:python worker.py"`
+# Protocol: request  {"id": N, "args": [...]}
+#           response {"id": N, "ok": true, "value": ...} | {"id": N, "ok": false, "error": "..."}
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req_id = None
+    try:
+        req = json.loads(line)
+        req_id = req.get("id")
+        args = req.get("args", [])
+        text = args[0] if isinstance(args, list) and args else ""
+        reply = {
+            "id": req_id,
+            "ok": True,
+            "value": json.dumps({"length": len(text), "echo": text}),
+        }
+    except Exception as exc:
+        reply = {"id": req_id, "ok": False, "error": str(exc)}
+    sys.stdout.write(json.dumps(reply) + "\n")
+    sys.stdout.flush()
 "#;
             fs::write(&worker_path, py).map_err(|e| format!("Failed writing worker.py: {}", e))?;
         }

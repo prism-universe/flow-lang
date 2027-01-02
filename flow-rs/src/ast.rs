@@ -55,6 +55,7 @@ pub struct FieldDef {
 #[derive(Debug, Clone)]
 pub struct TypeDecl {
     pub name: String,
+    pub type_params: Vec<String>,
     pub fields: Vec<FieldDef>,
     pub span: SourceSpan,
 }
@@ -87,6 +88,7 @@ pub struct ExternFnDecl {
 #[derive(Debug, Clone)]
 pub struct FnDecl {
     pub name: String,
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret_type: Option<TypeNode>,
     pub contracts: Vec<Contract>,

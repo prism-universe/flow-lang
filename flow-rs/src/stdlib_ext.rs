@@ -104,12 +104,14 @@ pub fn regex_captures(vm: &FlowVM, _pattern: &str, _text: &str) -> Value {
 // ==================== std/http (--features http) ====================
 
 #[cfg(feature = "http")]
-fn send_http_checked(
+fn send_http_checked_opts(
     vm: &FlowVM,
     method: &str,
     start_url: &str,
     body: Option<(&str, &str)>,
     extra_auth: Option<&str>,
+    extra_headers: &std::collections::BTreeMap<String, String>,
+    return_meta: bool,
 ) -> Value {
     use std::io::Read;
     use std::time::Duration;
@@ -132,6 +134,9 @@ fn send_http_checked(
     let mut cur_url = start_url.to_string();
     let mut cur_method = method.to_ascii_uppercase();
     let mut cur_body = body;
+    let has_ct_header = extra_headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("content-type"));
 
     for _hop in 0..=5 {
         if let Some(msg) = vm.policy.check_net(&cur_url) {
@@ -143,12 +148,18 @@ fn send_http_checked(
                 if let Some(auth) = extra_auth {
                     req = req.header("Authorization", auth);
                 }
+                for (k, v) in extra_headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
                 req.call()
             }
             "DELETE" => {
                 let mut req = agent.delete(&cur_url);
                 if let Some(auth) = extra_auth {
                     req = req.header("Authorization", auth);
+                }
+                for (k, v) in extra_headers {
+                    req = req.header(k.as_str(), v.as_str());
                 }
                 req.call()
             }
@@ -157,29 +168,50 @@ fn send_http_checked(
                 if let Some(auth) = extra_auth {
                     req = req.header("Authorization", auth);
                 }
+                for (k, v) in extra_headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
                 req.call()
             }
             "POST" => {
                 let (b, ct) = cur_body.unwrap_or(("", "application/octet-stream"));
-                let mut req = agent.post(&cur_url).header("Content-Type", ct);
+                let mut req = agent.post(&cur_url);
+                if !has_ct_header {
+                    req = req.header("Content-Type", ct);
+                }
                 if let Some(auth) = extra_auth {
                     req = req.header("Authorization", auth);
+                }
+                for (k, v) in extra_headers {
+                    req = req.header(k.as_str(), v.as_str());
                 }
                 req.send(b)
             }
             "PUT" => {
                 let (b, ct) = cur_body.unwrap_or(("", "application/octet-stream"));
-                let mut req = agent.put(&cur_url).header("Content-Type", ct);
+                let mut req = agent.put(&cur_url);
+                if !has_ct_header {
+                    req = req.header("Content-Type", ct);
+                }
                 if let Some(auth) = extra_auth {
                     req = req.header("Authorization", auth);
+                }
+                for (k, v) in extra_headers {
+                    req = req.header(k.as_str(), v.as_str());
                 }
                 req.send(b)
             }
             "PATCH" => {
                 let (b, ct) = cur_body.unwrap_or(("", "application/octet-stream"));
-                let mut req = agent.patch(&cur_url).header("Content-Type", ct);
+                let mut req = agent.patch(&cur_url);
+                if !has_ct_header {
+                    req = req.header("Content-Type", ct);
+                }
                 if let Some(auth) = extra_auth {
                     req = req.header("Authorization", auth);
+                }
+                for (k, v) in extra_headers {
+                    req = req.header(k.as_str(), v.as_str());
                 }
                 req.send(b)
             }
@@ -215,9 +247,15 @@ fn send_http_checked(
             cur_url = next_url;
             continue;
         }
-        if status >= 400 {
+        if !return_meta && status >= 400 {
             return vm.make_err(format!("HTTP status {}", status));
         }
+        let resp_ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         let mut raw = Vec::new();
         if let Err(e) = resp
             .body_mut()
@@ -233,12 +271,36 @@ fn send_http_checked(
                 MAX_HTTP_BODY_BYTES
             ));
         }
-        return match String::from_utf8(raw) {
-            Ok(text) => vm.make_ok(Value::Str(text)),
-            Err(e) => vm.make_err(format!("HTTP response is not valid UTF-8: {}", e)),
+        let text = match String::from_utf8(raw) {
+            Ok(t) => t,
+            Err(e) => return vm.make_err(format!("HTTP response is not valid UTF-8: {}", e)),
         };
+        if return_meta {
+            let mut m = std::collections::BTreeMap::new();
+            m.insert("status".to_string(), Value::Str(status.to_string()));
+            m.insert("body".to_string(), Value::Str(text));
+            m.insert("content_type".to_string(), Value::Str(resp_ct));
+            m.insert(
+                "ok".to_string(),
+                Value::Str(if (200..=299).contains(&status) { "true" } else { "false" }.to_string()),
+            );
+            return vm.make_ok(Value::Map(m));
+        }
+        return vm.make_ok(Value::Str(text));
     }
     vm.make_err("Too many HTTP redirects (max 5)")
+}
+
+#[cfg(feature = "http")]
+fn send_http_checked(
+    vm: &FlowVM,
+    method: &str,
+    start_url: &str,
+    body: Option<(&str, &str)>,
+    extra_auth: Option<&str>,
+) -> Value {
+    let empty = std::collections::BTreeMap::new();
+    send_http_checked_opts(vm, method, start_url, body, extra_auth, &empty, false)
 }
 
 #[cfg(feature = "http")]
@@ -284,6 +346,85 @@ pub fn http_request(vm: &FlowVM, method: &str, url: &str, body: &str, content_ty
 
 #[cfg(not(feature = "http"))]
 pub fn http_request(vm: &FlowVM, _method: &str, url: &str, _body: &str, _content_type: &str) -> Value {
+    if let Some(msg) = vm.policy.check_net(url) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'http' not enabled in this build. Rebuild with: cargo build --release --features http")
+}
+
+#[cfg(feature = "http")]
+pub fn http_get_headers(
+    vm: &FlowVM,
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Value {
+    send_http_checked_opts(vm, "GET", url, None, None, headers, false)
+}
+
+#[cfg(not(feature = "http"))]
+pub fn http_get_headers(
+    vm: &FlowVM,
+    url: &str,
+    _headers: &std::collections::BTreeMap<String, String>,
+) -> Value {
+    if let Some(msg) = vm.policy.check_net(url) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'http' not enabled in this build. Rebuild with: cargo build --release --features http")
+}
+
+#[cfg(feature = "http")]
+pub fn http_post_json(
+    vm: &FlowVM,
+    url: &str,
+    body: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Value {
+    send_http_checked_opts(vm, "POST", url, Some((body, "application/json")), None, headers, false)
+}
+
+#[cfg(not(feature = "http"))]
+pub fn http_post_json(
+    vm: &FlowVM,
+    url: &str,
+    _body: &str,
+    _headers: &std::collections::BTreeMap<String, String>,
+) -> Value {
+    if let Some(msg) = vm.policy.check_net(url) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'http' not enabled in this build. Rebuild with: cargo build --release --features http")
+}
+
+#[cfg(feature = "http")]
+pub fn http_fetch(
+    vm: &FlowVM,
+    method: &str,
+    url: &str,
+    headers: &std::collections::BTreeMap<String, String>,
+    body: &str,
+) -> Value {
+    let payload = if body.is_empty() && matches!(method.to_ascii_uppercase().as_str(), "GET" | "HEAD" | "DELETE") {
+        None
+    } else {
+        let default_ct = if body.trim_start().starts_with('{') || body.trim_start().starts_with('[') {
+            "application/json"
+        } else {
+            "application/octet-stream"
+        };
+        Some((body, default_ct))
+    };
+    send_http_checked_opts(vm, method, url, payload, None, headers, true)
+}
+
+#[cfg(not(feature = "http"))]
+pub fn http_fetch(
+    vm: &FlowVM,
+    _method: &str,
+    url: &str,
+    _headers: &std::collections::BTreeMap<String, String>,
+    _body: &str,
+) -> Value {
     if let Some(msg) = vm.policy.check_net(url) {
         return vm.make_err(msg);
     }

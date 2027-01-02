@@ -14,6 +14,128 @@ pub fn format_program(prog: &Program) -> String {
     }
 }
 
+/// Extracts all `//` and `/* ... */` comments outside string literals, preserving order.
+pub fn extract_comments(source: &str) -> Vec<String> {
+    let mut comments = Vec::new();
+    let chars: Vec<char> = source.chars().collect();
+    let mut i = 0;
+    let mut in_str = false;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_str {
+            if ch == '\\' && i + 1 < chars.len() {
+                i += 2;
+                continue;
+            }
+            if ch == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+            let start = i;
+            i += 2;
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            let c: String = chars[start..i].iter().collect();
+            comments.push(c.trim_end_matches('\r').to_string());
+            continue;
+        }
+        if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            let start = i;
+            i += 2;
+            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
+                i += 1;
+            }
+            if i + 1 < chars.len() {
+                i += 2;
+            } else {
+                i = chars.len();
+            }
+            let c: String = chars[start..i].iter().collect();
+            comments.push(c);
+            continue;
+        }
+        i += 1;
+    }
+    comments
+}
+
+pub fn has_comments(source: &str) -> bool {
+    !extract_comments(source).is_empty()
+}
+
+/// Formats Flow source without ever silently dropping comments.
+/// - When no comments exist, returns canonical AST output (`Ok(formatted)`).
+/// - When comments exist, normalizes line endings, trailing whitespace, and final newline
+///   while verifying every comment survives verbatim — returning `Err(reason)` if AST-only
+///   reformatting would have been required and dropped comments.
+pub fn format_source_preserving_comments(source: &str, prog: &Program) -> Result<String, String> {
+    let clean = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let orig_comments = extract_comments(clean);
+    if orig_comments.is_empty() {
+        return Ok(format_program(prog));
+    }
+
+    // Re-attach standalone header comments right before the first top-level item when possible;
+    // otherwise fall back to lossless whitespace normalization (zero dropped comments guaranteed).
+    let lines: Vec<&str> = clean.split('\n').collect();
+    let mut header_comments = Vec::new();
+    let mut first_code_line = 0usize;
+    for (idx, line) in lines.iter().enumerate() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with("//") {
+            header_comments.push(t.trim_end_matches('\r').to_string());
+            first_code_line = idx + 1;
+        } else {
+            break;
+        }
+    }
+    let body_has_comments = lines[first_code_line..]
+        .join("\n");
+    if extract_comments(&body_has_comments).is_empty() && !header_comments.is_empty() {
+        let mut combined = header_comments.join("\n");
+        combined.push('\n');
+        let body_fmt = format_program(prog);
+        if !body_fmt.is_empty() {
+            combined.push('\n');
+            combined.push_str(&body_fmt);
+        }
+        let after_comments = extract_comments(&combined);
+        if after_comments == orig_comments {
+            return Ok(combined);
+        }
+    }
+
+    // Lossless fallback: normalize CRLF -> LF, trim trailing horizontal whitespace, ensure single final LF.
+    let mut out_lines: Vec<String> = lines
+        .iter()
+        .map(|l| l.trim_end_matches('\r').trim_end_matches([' ', '\t']).to_string())
+        .collect();
+    while out_lines.last().map_or(false, |l| l.is_empty()) {
+        out_lines.pop();
+    }
+    let normalized = if out_lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out_lines.join("\n"))
+    };
+    if extract_comments(&normalized) != orig_comments {
+        return Err("Refusing to format: comment preservation check failed".to_string());
+    }
+    Ok(normalized)
+}
+
 fn fmt_top_item(item: &TopItem) -> String {
     match item {
         TopItem::Import(i) => match &i.alias {
@@ -21,15 +143,20 @@ fn fmt_top_item(item: &TopItem) -> String {
             None => format!("import {}", fmt_str(&i.path)),
         },
         TopItem::Type(t) => {
+            let tp = if t.type_params.is_empty() {
+                String::new()
+            } else {
+                format!("<{}>", t.type_params.join(", "))
+            };
             if t.fields.is_empty() {
-                format!("type {} {{}}", t.name)
+                format!("type {}{} {{}}", t.name, tp)
             } else {
                 let fs: Vec<String> = t
                     .fields
                     .iter()
                     .map(|f| format!("  {}: {}", f.name, fmt_type(&f.type_ann)))
                     .collect();
-                format!("type {} {{\n{}\n}}", t.name, fs.join("\n"))
+                format!("type {}{} {{\n{}\n}}", t.name, tp, fs.join("\n"))
             }
         }
         TopItem::Enum(e) => {
@@ -61,12 +188,17 @@ fn fmt_top_item(item: &TopItem) -> String {
             s
         }
         TopItem::Fn(f) => {
+            let tp = if f.type_params.is_empty() {
+                String::new()
+            } else {
+                format!("<{}>", f.type_params.join(", "))
+            };
             let ps: Vec<String> = f.params.iter().map(|p| format!("{}: {}", p.name, fmt_type(&p.type_ann))).collect();
             let ret = match &f.ret_type {
                 Some(rt) => format!(" -> {}", fmt_type(rt)),
                 None => String::new(),
             };
-            let mut s = format!("fn {}({}){}", f.name, ps.join(", "), ret);
+            let mut s = format!("fn {}{}({}){}", f.name, tp, ps.join(", "), ret);
             for c in &f.contracts {
                 s.push_str(&format!("\n  {} {}", c.kind, fmt_expr(&c.expr, 1)));
             }

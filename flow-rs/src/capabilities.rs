@@ -355,7 +355,7 @@ pub fn builtin_capability(name: &str) -> Option<&'static str> {
     match name {
         "read_file" | "exists" | "list_dir" => Some("fs.read"),
         "write_file" | "mkdir_all" | "remove_file" => Some("fs.write"),
-        "http_get" | "http_post" | "http_request" | "ai_complete" | "ai_json" => Some("net.http"),
+        "http_get" | "http_post" | "http_request" | "http_get_headers" | "http_post_json" | "http_fetch" | "ai_complete" | "ai_json" => Some("net.http"),
         "env_get" => Some("env.read"),
         "db_exec" | "db_query" | "db_exec_params" | "db_query_params" => Some("db.sqlite"),
         "wasm_call_i64" | "wasm_call_str" => Some("wasm.exec"),

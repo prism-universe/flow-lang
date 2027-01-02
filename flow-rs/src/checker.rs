@@ -108,7 +108,8 @@ fn match_type_vars(pattern: &FlowType, actual: &FlowType, mapping: &mut HashMap<
         }
         (FlowType::List(pe), FlowType::List(ae)) => match_type_vars(pe, ae, mapping, span),
         (FlowType::Map(pv), FlowType::Map(av)) => match_type_vars(pv, av, mapping, span),
-        (FlowType::Enum { name: pn, type_args: pa }, FlowType::Enum { name: an, type_args: aa }) => {
+        (FlowType::Enum { name: pn, type_args: pa }, FlowType::Enum { name: an, type_args: aa })
+        | (FlowType::RecordInst { name: pn, type_args: pa }, FlowType::RecordInst { name: an, type_args: aa }) => {
             if pn != an || pa.len() != aa.len() {
                 return Err(FlowError::new(
                     "TypeError",
@@ -157,13 +158,16 @@ pub struct TypeChecker {
     fn_decls: HashMap<String, FnDecl>,
     pub extern_specs: HashMap<String, ExternSpec>,
     pub record_types: HashSet<String>,
+    pub record_type_params: HashMap<String, Vec<String>>,
     pub record_fields: HashMap<String, HashMap<String, FlowType>>,
+    pub fn_type_params: HashMap<String, Vec<String>>,
     pub enum_defs: HashMap<String, EnumInfo>,
     pub variant_infos: HashMap<String, VariantInfo>,
     enabled_builtins: HashSet<String>,
     pub imported_std_modules: Vec<String>,
     pub last_expr_type: Option<FlowType>,
     current_fn_ret: Option<FlowType>,
+    current_type_params: HashSet<String>,
     static_env: HashMap<String, StaticVal>,
     range_env: HashMap<String, IntRange>,
     pub fn_ret_ranges: HashMap<String, IntRange>,
@@ -190,13 +194,16 @@ impl TypeChecker {
             fn_decls: HashMap::new(),
             extern_specs: HashMap::new(),
             record_types: HashSet::new(),
+            record_type_params: HashMap::new(),
             record_fields: HashMap::new(),
+            fn_type_params: HashMap::new(),
             enum_defs,
             variant_infos,
             enabled_builtins,
             imported_std_modules: Vec::new(),
             last_expr_type: None,
             current_fn_ret: None,
+            current_type_params: HashSet::new(),
             static_env: HashMap::new(),
             range_env: HashMap::new(),
             fn_ret_ranges: HashMap::new(),
@@ -228,7 +235,12 @@ impl TypeChecker {
                     if self.record_types.contains(&td.name) || self.enum_defs.contains_key(&td.name) || reserved.contains(&td.name.as_str()) {
                         return Err(FlowError::new("TypeError", "T004", format!("Duplicate or reserved type name {:?}", td.name), Some(td.span.clone())));
                     }
+                    let tp_set: HashSet<&String> = td.type_params.iter().collect();
+                    if tp_set.len() != td.type_params.len() {
+                        return Err(FlowError::new("TypeError", "T004", format!("Duplicate type parameter in type {:?}", td.name), Some(td.span.clone())));
+                    }
                     self.record_types.insert(td.name.clone());
+                    self.record_type_params.insert(td.name.clone(), td.type_params.clone());
                     type_decls.push(td.clone());
                 }
                 TopItem::Enum(ed) => {
@@ -253,12 +265,13 @@ impl TypeChecker {
 
         // Pass 1b: resolve record fields
         for td in &type_decls {
+            let tp_scope: HashSet<String> = td.type_params.iter().cloned().collect();
             let mut fields = HashMap::new();
             for f in &td.fields {
                 if fields.contains_key(&f.name) {
                     return Err(FlowError::new("TypeError", "T004", format!("Duplicate field {:?} in type {:?}", f.name, td.name), Some(f.span.clone())));
                 }
-                fields.insert(f.name.clone(), self.resolve_type(&f.type_ann, &HashSet::new())?);
+                fields.insert(f.name.clone(), self.resolve_type(&f.type_ann, &tp_scope)?);
             }
             self.record_fields.insert(td.name.clone(), fields);
         }
@@ -309,16 +322,22 @@ impl TypeChecker {
                     if self.fn_sigs.contains_key(&f.name) || self.enabled_builtins.contains(&f.name) || self.variant_infos.contains_key(&f.name) {
                         return Err(FlowError::new("TypeError", "T004", format!("Duplicate function definition {:?}", f.name), Some(f.span.clone())));
                     }
+                    let tp_set: HashSet<&String> = f.type_params.iter().collect();
+                    if tp_set.len() != f.type_params.len() {
+                        return Err(FlowError::new("TypeError", "T004", format!("Duplicate type parameter in function {:?}", f.name), Some(f.span.clone())));
+                    }
+                    let tp_scope: HashSet<String> = f.type_params.iter().cloned().collect();
                     let mut ptypes = Vec::new();
                     for p in &f.params {
-                        ptypes.push(self.resolve_type(&p.type_ann, &HashSet::new())?);
+                        ptypes.push(self.resolve_type(&p.type_ann, &tp_scope)?);
                     }
                     let ret = match &f.ret_type {
-                        Some(n) => self.resolve_type(n, &HashSet::new())?,
+                        Some(n) => self.resolve_type(n, &tp_scope)?,
                         None => FlowType::Unit,
                     };
                     self.env.define(&f.name, FlowType::Fn { params: ptypes.clone(), ret: Box::new(ret.clone()) });
                     self.fn_sigs.insert(f.name.clone(), (ptypes, ret));
+                    self.fn_type_params.insert(f.name.clone(), f.type_params.clone());
                     self.fn_decls.insert(f.name.clone(), f.clone());
                 }
                 TopItem::ExternFn(ext) => {
@@ -383,6 +402,20 @@ impl TypeChecker {
                 .get(name)
                 .map(|m| m.values().any(|ft| self.contains_fn_type(ft)))
                 .unwrap_or(false),
+            FlowType::RecordInst { name, type_args } => {
+                if type_args.iter().any(|a| self.contains_fn_type(a)) {
+                    return true;
+                }
+                let mapping: HashMap<String, FlowType> = self
+                    .record_type_params
+                    .get(name)
+                    .map(|tps| tps.iter().cloned().zip(type_args.iter().cloned()).collect())
+                    .unwrap_or_default();
+                self.record_fields
+                    .get(name)
+                    .map(|m| m.values().any(|ft| self.contains_fn_type(&ft.substitute(&mapping))))
+                    .unwrap_or(false)
+            }
             _ => false,
         }
     }
@@ -400,13 +433,36 @@ impl TypeChecker {
         visiting.insert(name.to_string());
         if let Some(fields) = self.record_fields.get(name) {
             for fty in fields.values() {
-                if let FlowType::Record(rname) = fty {
-                    self.check_direct_record_cycle(rname, visiting, span)?;
+                match fty {
+                    FlowType::Record(rname) => {
+                        self.check_direct_record_cycle(rname, visiting, span)?;
+                    }
+                    FlowType::RecordInst { name: rname, type_args } => {
+                        self.check_direct_record_cycle(rname, visiting, span)?;
+                        for ta in type_args {
+                            self.check_direct_record_cycle_ty(ta, visiting, span)?;
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         visiting.remove(name);
         Ok(())
+    }
+
+    fn check_direct_record_cycle_ty(&self, ty: &FlowType, visiting: &mut HashSet<String>, span: &SourceSpan) -> Result<(), FlowError> {
+        match ty {
+            FlowType::Record(rname) => self.check_direct_record_cycle(rname, visiting, span),
+            FlowType::RecordInst { name: rname, type_args } => {
+                self.check_direct_record_cycle(rname, visiting, span)?;
+                for ta in type_args {
+                    self.check_direct_record_cycle_ty(ta, visiting, span)?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 
     pub fn resolve_type(&self, node: &TypeNode, tp_scope: &HashSet<String>) -> Result<FlowType, FlowError> {
@@ -459,10 +515,28 @@ impl TypeChecker {
                         Ok(FlowType::Enum { name: name.clone(), type_args: rargs })
                     }
                     _ if self.record_types.contains(name) => {
-                        if !args.is_empty() {
-                            return Err(FlowError::new("TypeError", "T003", format!("Record type '{}' takes no type arguments", name), Some(span.clone())));
+                        let expected_arity = self
+                            .record_type_params
+                            .get(name)
+                            .map(|v| v.len())
+                            .unwrap_or(0);
+                        if args.len() != expected_arity {
+                            return Err(FlowError::new(
+                                "TypeError",
+                                "T003",
+                                format!("Record type '{}' expects {} type argument(s), got {}", name, expected_arity, args.len()),
+                                Some(span.clone()),
+                            ));
                         }
-                        Ok(FlowType::Record(name.clone()))
+                        if args.is_empty() {
+                            Ok(FlowType::Record(name.clone()))
+                        } else {
+                            let mut rargs = Vec::new();
+                            for a in args {
+                                rargs.push(self.resolve_type(a, tp_scope)?);
+                            }
+                            Ok(FlowType::RecordInst { name: name.clone(), type_args: rargs })
+                        }
                     }
                     _ => Err(FlowError::new("TypeError", "T001", format!("Unknown type {:?}", name), Some(span.clone()))),
                 }
@@ -503,6 +577,7 @@ impl TypeChecker {
             self.env.define(&p.name, ty.clone());
         }
         let saved_ret = self.current_fn_ret.take();
+        let saved_tp = std::mem::replace(&mut self.current_type_params, f.type_params.iter().cloned().collect());
         let saved_static = std::mem::take(&mut self.static_env);
         let saved_ranges = std::mem::take(&mut self.range_env);
         let res = (|| -> Result<(), FlowError> {
@@ -541,6 +616,7 @@ impl TypeChecker {
         })();
         self.env.pop();
         self.current_fn_ret = saved_ret;
+        self.current_type_params = saved_tp;
         self.static_env = saved_static;
         self.range_env = saved_ranges;
         res
@@ -548,7 +624,7 @@ impl TypeChecker {
 
     fn check_let_decl(&mut self, decl: &LetDecl) -> Result<(), FlowError> {
         let expected = match &decl.type_ann {
-            Some(n) => Some(self.resolve_type(n, &HashSet::new())?),
+            Some(n) => Some(self.resolve_type(n, &self.current_type_params)?),
             None => None,
         };
         let val_ty = self.check_expr(&decl.value, expected.as_ref())?;
@@ -619,6 +695,14 @@ impl TypeChecker {
             Expr::Unit { .. } => Ok(FlowType::Unit),
             Expr::Ident { name, span } => {
                 if let Some(t) = self.env.lookup(name) {
+                    if self.fn_type_params.get(name).map(|v| !v.is_empty()).unwrap_or(false) {
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T006",
+                            format!("Generic function '{}' must be called directly", name),
+                            Some(span.clone()),
+                        ));
+                    }
                     return Ok(t.clone());
                 }
                 if self.variant_infos.contains_key(name) {
@@ -741,17 +825,32 @@ impl TypeChecker {
                 }
                 other => self.check_call(other, &[left.as_ref()], span, expected),
             },
-            Expr::RecordLit { type_name, fields, span } => self.check_record_lit(type_name, fields, span),
+            Expr::RecordLit { type_name, fields, span } => self.check_record_lit(type_name, fields, expected, span),
             Expr::Field { target, field, span } => {
                 let tt = self.check_expr(target, None)?;
-                let FlowType::Record(rname) = tt else {
-                    return Err(FlowError::new("TypeError", "T002", format!("Cannot access field '.{}' on non-record type {}", field, tt), Some(span.clone())));
-                };
-                self.record_fields
-                    .get(&rname)
-                    .and_then(|m| m.get(field))
-                    .cloned()
-                    .ok_or_else(|| FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", rname, field), Some(span.clone())))
+                match tt {
+                    FlowType::Record(rname) => self
+                        .record_fields
+                        .get(&rname)
+                        .and_then(|m| m.get(field))
+                        .cloned()
+                        .ok_or_else(|| FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", rname, field), Some(span.clone()))),
+                    FlowType::RecordInst { name: rname, type_args } => {
+                        let raw = self
+                            .record_fields
+                            .get(&rname)
+                            .and_then(|m| m.get(field))
+                            .cloned()
+                            .ok_or_else(|| FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", rname, field), Some(span.clone())))?;
+                        let mapping: HashMap<String, FlowType> = self
+                            .record_type_params
+                            .get(&rname)
+                            .map(|tps| tps.iter().cloned().zip(type_args.iter().cloned()).collect())
+                            .unwrap_or_default();
+                        Ok(raw.substitute(&mapping))
+                    }
+                    other => Err(FlowError::new("TypeError", "T002", format!("Cannot access field '.{}' on non-record type {}", field, other), Some(span.clone()))),
+                }
             }
             Expr::Try { expr: inner, span } => {
                 let Some(FlowType::Enum { name: rname, type_args: rargs }) = &self.current_fn_ret else {
@@ -847,7 +946,7 @@ impl TypeChecker {
         let mut ptypes = Vec::new();
         for (idx, p) in params.iter().enumerate() {
             let pty = if let Some(ann) = &p.type_ann {
-                let t = self.resolve_type(ann, &HashSet::new())?;
+                let t = self.resolve_type(ann, &self.current_type_params)?;
                 if let Some((ep, _)) = exp_fn {
                     if t != ep[idx] {
                         self.env.pop();
@@ -872,7 +971,7 @@ impl TypeChecker {
             ptypes.push(pty);
         }
         let exp_ret = if let Some(rn) = ret_type {
-            Some(self.resolve_type(rn, &HashSet::new())?)
+            Some(self.resolve_type(rn, &self.current_type_params)?)
         } else {
             exp_fn.and_then(|(_, er)| if er.has_unresolved_var() { None } else { Some(er.clone()) })
         };
@@ -886,7 +985,7 @@ impl TypeChecker {
         self.env.pop();
         let body_ty = body_res?;
         if let Some(rn) = ret_type {
-            let declared = self.resolve_type(rn, &HashSet::new())?;
+            let declared = self.resolve_type(rn, &self.current_type_params)?;
             if body_ty != declared {
                 return Err(FlowError::new("TypeError", "T002", format!("Lambda body returns {}, declared {}", body_ty, declared), Some(body.span().clone())));
             }
@@ -976,6 +1075,41 @@ impl TypeChecker {
                 return Ok(*ret);
             }
         }
+        if let Expr::Ident { name, .. } = callee {
+            if let Some(tparams) = self.fn_type_params.get(name).cloned() {
+                if !tparams.is_empty() {
+                    let (ptypes, ret) = self.fn_sigs[name].clone();
+                    if ptypes.len() != args.len() {
+                        return Err(FlowError::new("TypeError", "T003", format!("Expected {} argument(s), got {}", ptypes.len(), args.len()), Some(span.clone())));
+                    }
+                    let mut mapping = HashMap::new();
+                    if let Some(exp) = expected {
+                        if !exp.has_unresolved_var() {
+                            let _ = match_type_vars(&ret, exp, &mut mapping, span);
+                        }
+                    }
+                    for (a, pat) in args.iter().zip(ptypes.iter()) {
+                        let exp_arg = pat.substitute(&mapping);
+                        let at = self.check_expr(a, Some(&exp_arg))?;
+                        match_type_vars(pat, &at, &mut mapping, a.span())?;
+                    }
+                    for tp in &tparams {
+                        if !mapping.contains_key(tp) {
+                            return Err(FlowError::new(
+                                "TypeError",
+                                "T012",
+                                format!("Cannot infer type parameter '{}' for generic function '{}'", tp, name),
+                                Some(span.clone()),
+                            ));
+                        }
+                    }
+                    if let Some(fdecl) = self.fn_decls.get(name) {
+                        verify_static_call_contracts(fdecl, args, &self.static_env, &self.range_env, span)?;
+                    }
+                    return Ok(ret.substitute(&mapping));
+                }
+            }
+        }
         let callee_ty = self.check_expr(callee, None)?;
         let FlowType::Fn { params: ptypes, ret } = callee_ty else {
             return Err(FlowError::new("TypeError", "T011", format!("Cannot call non-function value of type {}", callee_ty), Some(callee.span().clone())));
@@ -1026,30 +1160,75 @@ impl TypeChecker {
         Ok(out)
     }
 
-    fn check_record_lit(&mut self, type_name: &str, fields: &[RecordFieldInit], span: &SourceSpan) -> Result<FlowType, FlowError> {
+    fn check_record_lit(&mut self, type_name: &str, fields: &[RecordFieldInit], expected: Option<&FlowType>, span: &SourceSpan) -> Result<FlowType, FlowError> {
         if !self.record_types.contains(type_name) {
             return Err(FlowError::new("TypeError", "T001", format!("Unknown record type {:?}", type_name), Some(span.clone())));
         }
         let fmap = self.record_fields[type_name].clone();
+        let tparams = self.record_type_params.get(type_name).cloned().unwrap_or_default();
+        if tparams.is_empty() {
+            let mut seen = HashSet::new();
+            for f in fields {
+                if !seen.insert(f.name.clone()) {
+                    return Err(FlowError::new("TypeError", "T004", format!("Duplicate field {:?} in '{}' literal", f.name, type_name), Some(f.span.clone())));
+                }
+                let Some(expected_ty) = fmap.get(&f.name) else {
+                    return Err(FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", type_name, f.name), Some(f.span.clone())));
+                };
+                let vt = self.check_expr(&f.value, Some(expected_ty))?;
+                if &vt != expected_ty {
+                    return Err(FlowError::new("TypeError", "T002", format!("Field '{}' expects {}, got {}", f.name, expected_ty, vt), Some(f.value.span().clone())));
+                }
+            }
+            let missing: Vec<&String> = fmap.keys().filter(|k| !seen.contains(*k)).collect();
+            if !missing.is_empty() {
+                let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+                return Err(FlowError::new("TypeError", "T016", format!("Missing field(s) {} in '{}' literal", names.join(", "), type_name), Some(span.clone())));
+            }
+            return Ok(FlowType::Record(type_name.to_string()));
+        }
+
+        let mut mapping = HashMap::new();
+        if let Some(FlowType::RecordInst { name: ename, type_args }) = expected {
+            if ename == type_name {
+                for (tp, ta) in tparams.iter().zip(type_args.iter()) {
+                    if !ta.has_unresolved_var() {
+                        mapping.insert(tp.clone(), ta.clone());
+                    }
+                }
+            }
+        }
         let mut seen = HashSet::new();
         for f in fields {
             if !seen.insert(f.name.clone()) {
                 return Err(FlowError::new("TypeError", "T004", format!("Duplicate field {:?} in '{}' literal", f.name, type_name), Some(f.span.clone())));
             }
-            let Some(expected_ty) = fmap.get(&f.name) else {
+            let Some(field_pat) = fmap.get(&f.name) else {
                 return Err(FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", type_name, f.name), Some(f.span.clone())));
             };
-            let vt = self.check_expr(&f.value, Some(expected_ty))?;
-            if &vt != expected_ty {
-                return Err(FlowError::new("TypeError", "T002", format!("Field '{}' expects {}, got {}", f.name, expected_ty, vt), Some(f.value.span().clone())));
-            }
+            let exp_ft = field_pat.substitute(&mapping);
+            let vt = self.check_expr(&f.value, Some(&exp_ft))?;
+            match_type_vars(field_pat, &vt, &mut mapping, f.value.span())?;
         }
         let missing: Vec<&String> = fmap.keys().filter(|k| !seen.contains(*k)).collect();
         if !missing.is_empty() {
             let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
             return Err(FlowError::new("TypeError", "T016", format!("Missing field(s) {} in '{}' literal", names.join(", "), type_name), Some(span.clone())));
         }
-        Ok(FlowType::Record(type_name.to_string()))
+        let mut resolved = Vec::with_capacity(tparams.len());
+        for tp in &tparams {
+            let Some(t) = mapping.get(tp) else {
+                return Err(FlowError::new(
+                    "TypeError",
+                    "T012",
+                    format!("Cannot infer type parameter '{}' for record '{}<{}>'", tp, type_name, tparams.join(", ")),
+                    Some(span.clone()),
+                )
+                .with_hint(format!("Add a {}<...> type annotation.", type_name)));
+            };
+            resolved.push(t.clone());
+        }
+        Ok(FlowType::RecordInst { name: type_name.to_string(), type_args: resolved })
     }
 
     fn is_unconditional_pat(&self, pat: &Pattern, subj_ty: &FlowType) -> bool {

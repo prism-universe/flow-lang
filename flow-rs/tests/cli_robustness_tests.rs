@@ -167,7 +167,7 @@ fn test_init_templates_and_agent_md() {
     assert!(dir.join("AGENTS.md").is_file());
 
     let toml = fs::read_to_string(dir.join("flow.toml")).unwrap();
-    assert!(toml.contains("cmd:python*"));
+    assert!(toml.contains("cmd-worker:python*"));
     let agents = fs::read_to_string(dir.join("AGENTS.md")).unwrap();
     assert!(agents.contains("flow gate"));
 }

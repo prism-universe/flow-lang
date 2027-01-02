@@ -218,7 +218,7 @@ impl BytecodeCompiler {
             Expr::Field { target, field, .. } => {
                 let parent = self.infer_record_name(target)?;
                 match self.record_field_types.get(&parent)?.get(field)? {
-                    FlowType::Record(r) => Some(r.clone()),
+                    FlowType::Record(r) | FlowType::RecordInst { name: r, .. } => Some(r.clone()),
                     _ => None,
                 }
             }
@@ -252,14 +252,14 @@ impl BytecodeCompiler {
         let mut fn_ret_hints: HashMap<String, String> = HashMap::new();
         for item in &program.items {
             if let TopItem::Fn(f) = item {
-                if let Some(TypeNode::Named { name, args, .. }) = &f.ret_type {
-                    if args.is_empty() && self.record_ids.contains_key(name) {
+                if let Some(TypeNode::Named { name, .. }) = &f.ret_type {
+                    if self.record_ids.contains_key(name) {
                         fn_ret_hints.insert(f.name.clone(), name.clone());
                     }
                 }
             } else if let TopItem::Let(l) = item {
-                if let Some(TypeNode::Named { name, args, .. }) = &l.type_ann {
-                    if args.is_empty() && self.record_ids.contains_key(name) {
+                if let Some(TypeNode::Named { name, .. }) = &l.type_ann {
+                    if self.record_ids.contains_key(name) {
                         global_rec_hints.insert(l.name.clone(), name.clone());
                     }
                 } else if let Expr::RecordLit { type_name, .. } = &l.value {
@@ -297,8 +297,8 @@ impl BytecodeCompiler {
                 TopItem::Fn(f) => {
                     let mut fn_vars = var_types.clone();
                     for p in &f.params {
-                        if let TypeNode::Named { name, args, .. } = &p.type_ann {
-                            if args.is_empty() && self.record_ids.contains_key(name) {
+                        if let TypeNode::Named { name, .. } = &p.type_ann {
+                            if self.record_ids.contains_key(name) {
                                 fn_vars.insert(p.name.clone(), name.clone());
                             }
                         }
@@ -415,7 +415,7 @@ impl BytecodeCompiler {
             Expr::Field { target, field, .. } => {
                 let parent = self.expr_rec_type(target, var_types, fn_rets)?;
                 match self.record_field_types.get(&parent)?.get(field)? {
-                    FlowType::Record(r) => Some(r.clone()),
+                    FlowType::Record(r) | FlowType::RecordInst { name: r, .. } => Some(r.clone()),
                     _ => None,
                 }
             }

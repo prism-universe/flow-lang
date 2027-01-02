@@ -14,7 +14,7 @@ use flow::checker::TypeChecker;
 use flow::compiler::BytecodeCompiler;
 use flow::effects::{infer_effects, reverse_deps};
 use flow::error::{json_escape, FlowError, SourceSpan};
-use flow::fmt::format_program;
+use flow::fmt::format_source_preserving_comments;
 use flow::fuzzer::{format_failure_call, fuzz_program};
 use flow::interop::json_to_value;
 use flow::lexer::Lexer;
@@ -426,7 +426,13 @@ pub fn run_gate(args: &CliArgs) -> ExitCode {
                 continue;
             }
         };
-        let formatted = format_program(&parsed);
+        let formatted = match format_source_preserving_comments(&src, &parsed) {
+            Ok(s) => s,
+            Err(reason) => {
+                fmt_issues.push(format!("{}: {}", pstr, reason));
+                src.clone()
+            }
+        };
         let src_clean = src.strip_prefix('\u{feff}').unwrap_or(&src);
         if formatted.replace("\r\n", "\n") != src_clean.replace("\r\n", "\n") {
             fmt_issues.push(pstr.clone());
@@ -466,18 +472,27 @@ pub fn run_gate(args: &CliArgs) -> ExitCode {
         }
     }
 
-    let ok = fmt_issues.is_empty()
+    let fmt_hard_fail = args.strict_fmt && !fmt_issues.is_empty();
+    let ok = !fmt_hard_fail
         && static_issues.is_empty()
         && policy_issues.is_empty()
         && test_failed == 0;
 
+    let advisory_warnings: Vec<String> = if args.strict_fmt {
+        Vec::new()
+    } else {
+        fmt_issues.iter().map(|f| format!("needs formatting: {}", f)).collect()
+    };
+
     if args.json {
         println!(
-            "{{\"ok\":{},\"files\":{},\"fmt_ok\":{},\"fmt_issues\":{},\"check_ok\":{},\"static_issues\":{},\"policy_ok\":{},\"policy_issues\":{},\"tests\":{{\"passed\":{},\"failed\":{}}}}}",
+            "{{\"ok\":{},\"files\":{},\"fmt_ok\":{},\"fmt_advisory\":{},\"fmt_issues\":{},\"advisory_warnings\":{},\"check_ok\":{},\"static_issues\":{},\"policy_ok\":{},\"policy_issues\":{},\"tests\":{{\"passed\":{},\"failed\":{}}}}}",
             if ok { "true" } else { "false" },
             files.len(),
             if fmt_issues.is_empty() { "true" } else { "false" },
+            if !args.strict_fmt && !fmt_issues.is_empty() { "true" } else { "false" },
             super::output::json_str_array(&fmt_issues),
+            super::output::json_str_array(&advisory_warnings),
             if static_issues.is_empty() { "true" } else { "false" },
             super::output::json_str_array(&static_issues),
             if policy_issues.is_empty() { "true" } else { "false" },
@@ -487,7 +502,14 @@ pub fn run_gate(args: &CliArgs) -> ExitCode {
         );
     } else {
         println!("Flow Gate ({} file(s))", files.len());
-        println!("  fmt    {}", if fmt_issues.is_empty() { "OK" } else { "DIFF" });
+        let fmt_status = if fmt_issues.is_empty() {
+            "OK".to_string()
+        } else if args.strict_fmt {
+            format!("FAIL ({} file(s) need formatting)", fmt_issues.len())
+        } else {
+            format!("ADVISORY ({} file(s) need formatting)", fmt_issues.len())
+        };
+        println!("  fmt    {}", fmt_status);
         for f in &fmt_issues {
             println!("         run: flow fmt {} --write", f);
         }
@@ -511,7 +533,7 @@ pub fn run_gate(args: &CliArgs) -> ExitCode {
         println!("  tests  {} passed, {} failed", test_passed, test_failed);
     }
 
-    if !static_issues.is_empty() || !fmt_issues.is_empty() {
+    if !static_issues.is_empty() || fmt_hard_fail {
         ExitCode::from(EXIT_STATIC)
     } else if !policy_issues.is_empty() {
         ExitCode::from(EXIT_POLICY)

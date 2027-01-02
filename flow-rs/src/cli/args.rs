@@ -15,6 +15,7 @@ pub struct CliArgs {
     pub check: bool,
     pub trust: bool,
     pub strict_policy: bool,
+    pub strict_fmt: bool,
     pub allow_all: bool,
     pub no_fs: bool,
     pub max_steps: Option<u64>,
@@ -32,6 +33,8 @@ pub struct CliArgs {
     pub fn_name: Option<String>,
     pub fn_arg_json: Option<String>,
     pub bind_format: Option<String>,
+    pub from_py: Option<String>,
+    pub from_dts: Option<String>,
     pub out_path: Option<String>,
     pub template: Option<String>,
     pub agent: bool,
@@ -153,6 +156,7 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
     let mut check = false;
     let mut trust = false;
     let mut strict_policy = false;
+    let mut strict_fmt = false;
     let mut allow_all = false;
     let mut no_fs = false;
     let mut max_steps: Option<u64> = None;
@@ -170,6 +174,8 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
     let mut fn_name: Option<String> = None;
     let mut fn_arg_json: Option<String> = None;
     let mut bind_format: Option<String> = None;
+    let mut from_py: Option<String> = None;
+    let mut from_dts: Option<String> = None;
     let mut out_path: Option<String> = None;
     let mut template: Option<String> = None;
     let mut agent = false;
@@ -215,6 +221,8 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
             trust = true;
         } else if arg == "--strict-policy" {
             strict_policy = true;
+        } else if arg == "--strict-fmt" {
+            strict_fmt = true;
         } else if arg == "--allow-all" {
             allow_all = true;
         } else if arg == "--no-fs" {
@@ -285,11 +293,15 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
             bind_format = Some("dts".to_string());
         } else if arg == "--json-schema" {
             bind_format = Some("json-schema".to_string());
+        } else if let Some(v) = arg.strip_prefix("--from-py=") {
+            from_py = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--from-dts=") {
+            from_dts = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--out=") {
             out_path = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--template=") {
-            if !matches!(v, "cli" | "pipeline" | "worker" | "api") {
-                return Err(format!("Unknown --template '{}' (use cli, pipeline, worker, or api)", v));
+            if !matches!(v, "cli" | "pipeline" | "worker" | "api" | "webhook" | "edge-proxy") {
+                return Err(format!("Unknown --template '{}' (use cli, pipeline, worker, api, webhook, or edge-proxy)", v));
             }
             template = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--filter=") {
@@ -323,6 +335,12 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
     if write && check && command == "fmt" {
         return Err("Cannot pass both --write and --check to 'flow fmt'".to_string());
     }
+    if from_py.is_some() && from_dts.is_some() {
+        return Err("Cannot pass both --from-py and --from-dts simultaneously".to_string());
+    }
+    if command == "bind" && file.is_none() && from_py.is_none() && from_dts.is_none() {
+        return Err(format!("Command 'flow bind' requires <file.fl>, --from-py=<file.py>, or --from-dts=<file.d.ts>.\nUsage: {}", spec.usage));
+    }
     if spec.requires_target && file.is_none() {
         return Err(format!("Command 'flow {}' requires an argument.\nUsage: {}", command, spec.usage));
     }
@@ -335,6 +353,7 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
         check,
         trust,
         strict_policy,
+        strict_fmt,
         allow_all,
         no_fs,
         max_steps,
@@ -352,6 +371,8 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
         fn_name,
         fn_arg_json,
         bind_format,
+        from_py,
+        from_dts,
         out_path,
         template,
         agent,

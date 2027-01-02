@@ -17,6 +17,10 @@ pub enum FlowType {
         type_args: Vec<FlowType>,
     },
     Record(String),
+    RecordInst {
+        name: String,
+        type_args: Vec<FlowType>,
+    },
     Fn {
         params: Vec<FlowType>,
         ret: Box<FlowType>,
@@ -37,7 +41,9 @@ impl FlowType {
             FlowType::Var(_) => true,
             FlowType::List(el) => el.has_unresolved_var(),
             FlowType::Map(v) => v.has_unresolved_var(),
-            FlowType::Enum { type_args, .. } => type_args.iter().any(|a| a.has_unresolved_var()),
+            FlowType::Enum { type_args, .. } | FlowType::RecordInst { type_args, .. } => {
+                type_args.iter().any(|a| a.has_unresolved_var())
+            }
             FlowType::Fn { params, ret } => {
                 params.iter().any(|p| p.has_unresolved_var()) || ret.has_unresolved_var()
             }
@@ -51,6 +57,10 @@ impl FlowType {
             FlowType::List(el) => FlowType::List(Box::new(el.substitute(mapping))),
             FlowType::Map(v) => FlowType::Map(Box::new(v.substitute(mapping))),
             FlowType::Enum { name, type_args } => FlowType::Enum {
+                name: name.clone(),
+                type_args: type_args.iter().map(|a| a.substitute(mapping)).collect(),
+            },
+            FlowType::RecordInst { name, type_args } => FlowType::RecordInst {
                 name: name.clone(),
                 type_args: type_args.iter().map(|a| a.substitute(mapping)).collect(),
             },
@@ -82,6 +92,10 @@ impl fmt::Display for FlowType {
                 }
             }
             FlowType::Record(name) => write!(f, "{}", name),
+            FlowType::RecordInst { name, type_args } => {
+                let args: Vec<String> = type_args.iter().map(|a| a.to_string()).collect();
+                write!(f, "{}<{}>", name, args.join(", "))
+            }
             FlowType::Fn { params, ret } => {
                 let ps: Vec<String> = params.iter().map(|p| p.to_string()).collect();
                 write!(f, "({}) -> {}", ps.join(", "), ret)

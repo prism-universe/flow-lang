@@ -153,9 +153,25 @@ impl Parser {
         })
     }
 
+    fn parse_optional_type_params(&mut self, ctx: &str) -> Result<Vec<String>, FlowError> {
+        let mut type_params = Vec::new();
+        if self.match_tok(TokenKind::Lt).is_some() {
+            loop {
+                let tp = self.expect(TokenKind::Ident, "Expected type parameter name", None)?;
+                type_params.push(tp.lexeme);
+                if self.match_tok(TokenKind::Comma).is_none() || self.check(TokenKind::Gt) {
+                    break;
+                }
+            }
+            self.expect(TokenKind::Gt, &format!("Expected '>' after {} type parameters", ctx), None)?;
+        }
+        Ok(type_params)
+    }
+
     fn parse_type_decl(&mut self) -> Result<TypeDecl, FlowError> {
         let kw = self.expect(TokenKind::Type, "Expected 'type'", None)?;
         let name = self.expect(TokenKind::Ident, "Expected type name after 'type'", None)?;
+        let type_params = self.parse_optional_type_params("type")?;
         self.expect(TokenKind::LBrace, "Expected '{' after type name", None)?;
         let mut fields = Vec::new();
         while !self.check(TokenKind::RBrace) && !self.check(TokenKind::Eof) {
@@ -180,6 +196,7 @@ impl Parser {
         let rbrace = self.expect(TokenKind::RBrace, "Expected '}' to close type declaration", None)?;
         Ok(TypeDecl {
             name: name.lexeme,
+            type_params,
             fields,
             span: kw.span.merge(&rbrace.span),
         })
@@ -188,17 +205,7 @@ impl Parser {
     fn parse_enum_decl(&mut self) -> Result<EnumDecl, FlowError> {
         let kw = self.expect(TokenKind::Enum, "Expected 'enum'", None)?;
         let name = self.expect(TokenKind::Ident, "Expected enum name after 'enum'", None)?;
-        let mut type_params = Vec::new();
-        if self.match_tok(TokenKind::Lt).is_some() {
-            loop {
-                let tp = self.expect(TokenKind::Ident, "Expected type parameter name", None)?;
-                type_params.push(tp.lexeme);
-                if self.match_tok(TokenKind::Comma).is_none() || self.check(TokenKind::Gt) {
-                    break;
-                }
-            }
-            self.expect(TokenKind::Gt, "Expected '>' after enum type parameters", None)?;
-        }
+        let type_params = self.parse_optional_type_params("enum")?;
         self.expect(TokenKind::LBrace, "Expected '{' after enum header", None)?;
         let mut variants = Vec::new();
         while !self.check(TokenKind::RBrace) && !self.check(TokenKind::Eof) {
@@ -282,6 +289,7 @@ impl Parser {
     fn parse_fn_decl(&mut self) -> Result<FnDecl, FlowError> {
         let fn_tok = self.expect(TokenKind::Fn, "Expected 'fn'", None)?;
         let name = self.expect(TokenKind::Ident, "Expected function name after 'fn'", None)?;
+        let type_params = self.parse_optional_type_params("fn")?;
         let params = self.parse_params()?;
         let ret_type = if self.match_tok(TokenKind::Arrow).is_some() {
             Some(self.parse_type()?)
@@ -298,6 +306,7 @@ impl Parser {
         let body = self.parse_block()?;
         Ok(FnDecl {
             name: name.lexeme,
+            type_params,
             params,
             ret_type,
             contracts,
