@@ -228,7 +228,7 @@ impl BytecodeCompiler {
             }
         }
         // Fallback: prefer user-defined record types over built-in DryRunResult / HttpReq / HttpResp
-        const BUILTINS: &[&str] = &["DryRunResult", "HttpReq", "HttpResp"];
+        const BUILTINS: &[&str] = &["DryRunResult", "HttpReq", "HttpResp", "WsMsg"];
         for (rname, m) in &self.record_field_indices {
             if BUILTINS.contains(&rname.as_str()) {
                 continue;

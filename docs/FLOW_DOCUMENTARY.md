@@ -60,16 +60,16 @@ To ship a single native binary with zero external Cargo dependencies in the core
 
 ---
 
-## Key Numbers (`v1.4.8`)
+## Key Numbers (`v1.5.0`)
 
 | Metric | Value |
 | :--- | :--- |
 | External Cargo crates in default build | **0** (`std` + OS entropy APIs only) |
-| Standard library surface | **25 modules (20 zero-dep), 150 builtins** |
+| Standard library surface | **25 modules (20 zero-dep), 153 builtins** |
 | Error codes (`playground/docs/errors.json`) | **56** (incl. `C003`–`C004`, `R008`–`R011`, `T020`–`T026`) |
-| Bytecode format | **`FLB2`** (opcodes `0..=44`, SHA-256 + startup verification) |
+| Bytecode format | **`FLB2` + optional Ed25519 `FSIG`** (opcodes `0..=44`, SHA-256 + ABI diagnostics) |
 | Browser playground WASM | **~592 KB** (zero external deps, GitHub Pages) |
-| Native Rust tests (`flow-rs/tests/`) | **117 default / 120 incl. live `--features http`** (0 warnings) |
+| Native Rust tests (`flow-rs/tests/`) | **126 default / 131 incl. live `http`+`crypto`+`wasm`** (0 warnings) |
 | Python v0.5 oracle test suite | **55/55 passing** |
 | Differential oracle parity (`diff_oracle.py`) | **11/11 matched** |
 | `fib(22)` vs Python v0.5 oracle VM | **`31.3x` faster** (`29.34 ms` vs `918.13 ms`, incl. spawn) |

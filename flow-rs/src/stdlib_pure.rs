@@ -563,7 +563,11 @@ pub fn resp_with_cors(resp: &Value, allow_origin: &str) -> Result<Value, String>
             _ => {}
         }
     }
-    hdrs.insert("Access-Control-Allow-Origin".to_string(), Value::Str(allow_origin.to_string()));
+    let clean_origin: String = allow_origin
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect();
+    hdrs.insert("Access-Control-Allow-Origin".to_string(), Value::Str(clean_origin.clone()));
     hdrs.insert(
         "Access-Control-Allow-Methods".to_string(),
         Value::Str("GET, POST, PUT, PATCH, DELETE, OPTIONS".to_string()),
@@ -572,7 +576,7 @@ pub fn resp_with_cors(resp: &Value, allow_origin: &str) -> Result<Value, String>
         "Access-Control-Allow-Headers".to_string(),
         Value::Str("Content-Type, Authorization, X-Request-Id".to_string()),
     );
-    if allow_origin != "*" {
+    if clean_origin != "*" {
         hdrs.insert("Vary".to_string(), Value::Str("Origin".to_string()));
     }
     Ok(Value::Record(Box::new(crate::vm::RecordData {

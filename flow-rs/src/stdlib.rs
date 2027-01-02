@@ -47,7 +47,7 @@ pub const ALL_BUILTIN_NAMES: &[&str] = &[
     "resp_json", "resp_text", "resp_with_cors", "resp_sse",
     "regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures",
     "db_exec", "db_query", "db_exec_params", "db_query_params",
-    "wasm_call_i64", "wasm_call_str",
+    "wasm_call_i64", "wasm_call_str", "wasm_call_f64", "wasm_call_f64_list", "wasm_call_bytes",
     "cosine_similarity", "ai_complete", "ai_json",
     "map_new", "map_set", "map_get", "map_has", "map_remove", "map_keys", "map_len", "map_merge",
 ];
@@ -77,7 +77,7 @@ pub fn std_module_names(module: &str) -> Option<&'static [&'static str]> {
         "std/http" => Some(&["http_get", "http_post", "http_request", "http_get_headers", "http_post_json", "http_fetch", "http_fetch_retry", "http_batch", "resp_json", "resp_text", "resp_with_cors", "resp_sse"]),
         "std/regex" => Some(&["regex_match", "regex_find", "regex_find_all", "regex_replace", "regex_captures"]),
         "std/sqlite" => Some(&["db_exec", "db_query", "db_exec_params", "db_query_params"]),
-        "std/wasm" => Some(&["wasm_call_i64", "wasm_call_str"]),
+        "std/wasm" => Some(&["wasm_call_i64", "wasm_call_str", "wasm_call_f64", "wasm_call_f64_list", "wasm_call_bytes"]),
         "std/ai" => Some(&["cosine_similarity", "ai_complete", "ai_json"]),
         _ => None,
     }
@@ -278,6 +278,9 @@ pub fn builtin_sig(name: &str) -> Option<BuiltinSig> {
         // std/wasm (--features wasm)
         "wasm_call_i64" => s(vec![Str, Str, lst(Int)], res(Int, Str), vec![]),
         "wasm_call_str" => s(vec![Str, Str, Str], res(Str, Str), vec![]),
+        "wasm_call_f64" => s(vec![Str, Str, lst(Float)], res(Float, Str), vec![]),
+        "wasm_call_f64_list" => s(vec![Str, Str, lst(Float)], res(lst(Float), Str), vec![]),
+        "wasm_call_bytes" => s(vec![Str, Str, lst(Int)], res(lst(Int), Str), vec![]),
         // std/ai (cosine_similarity pure; LLM calls via --features ai)
         "cosine_similarity" => s(vec![lst(Float), lst(Float)], res(Float, Str), vec![]),
         "ai_complete" => s(vec![Str, Str, Str, Str], res(Str, Str), vec![]),
@@ -1184,6 +1187,18 @@ pub fn call_builtin(vm: &mut FlowVM, name: &str, args: Vec<Value>, span: &Source
         "wasm_call_str" => {
             let (Value::Str(path), Value::Str(func), Value::Str(input)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
             Ok(crate::stdlib_ext::wasm_call_str(vm, path, func, input))
+        }
+        "wasm_call_f64" => {
+            let (Value::Str(path), Value::Str(func), Value::List(wargs)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::wasm_call_f64(vm, path, func, wargs))
+        }
+        "wasm_call_f64_list" => {
+            let (Value::Str(path), Value::Str(func), Value::List(input)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::wasm_call_f64_list(vm, path, func, input))
+        }
+        "wasm_call_bytes" => {
+            let (Value::Str(path), Value::Str(func), Value::List(input)) = (&args[0], &args[1], &args[2]) else { unreachable!() };
+            Ok(crate::stdlib_ext::wasm_call_bytes(vm, path, func, input))
         }
         "cosine_similarity" => {
             let (Value::List(a), Value::List(b)) = (&args[0], &args[1]) else { unreachable!() };
@@ -2118,6 +2133,20 @@ fn std_http_batch_impl(
     span: &SourceSpan,
 ) -> Result<Value, FlowError> {
     let urls: Vec<String> = raw_urls.iter().map(|v| v.format_flow()).collect();
+    // Charge fuel proportional to batch size so loops cannot bypass R007.
+    let fuel_cost = (urls.len() as u64).saturating_mul(100);
+    if vm.remaining_steps < fuel_cost {
+        return Err(FlowError::new(
+            "RuntimeError",
+            "R007",
+            "Execution step limit exceeded during http_batch (--max-steps)",
+            Some(span.clone()),
+        ));
+    }
+    if vm.remaining_steps != u64::MAX {
+        vm.remaining_steps -= fuel_cost;
+        vm.steps_executed = vm.steps_executed.saturating_add(fuel_cost);
+    }
     let req_key = format!("BATCH:{}:{}", max_concurrency, urls.join("|"));
     if let Some(ref mut rep) = vm.replayer {
         let ev = rep.next_event("net.http", "batch", req_key.as_bytes(), span)?;
@@ -2128,6 +2157,41 @@ fn std_http_batch_impl(
             vm.result_type_id,
             span,
         );
+    }
+    if let Some(ref mut venv) = vm.virtual_env {
+        let mut out = Vec::with_capacity(urls.len());
+        for u in &urls {
+            let mut m = BTreeMap::new();
+            m.insert("url".to_string(), Value::Str(u.clone()));
+            if let Some(resp) = venv.http.get(u) {
+                let ct = if resp.trim_start().starts_with('{') || resp.trim_start().starts_with('[') {
+                    "application/json"
+                } else {
+                    "text/plain"
+                };
+                m.insert("ok".to_string(), Value::Str("true".to_string()));
+                m.insert("status".to_string(), Value::Str("200".to_string()));
+                m.insert("body".to_string(), Value::Str(resp.clone()));
+                m.insert("content_type".to_string(), Value::Str(ct.to_string()));
+            } else if venv.dry_run_mode {
+                venv.record_journal(format!(
+                    "{{\"kind\":\"net.http\",\"method\":\"GET\",\"url\":{}}}",
+                    crate::error::json_escape(u)
+                ));
+                m.insert("ok".to_string(), Value::Str("true".to_string()));
+                m.insert("status".to_string(), Value::Str("200".to_string()));
+                m.insert("body".to_string(), Value::Str(String::new()));
+                m.insert("content_type".to_string(), Value::Str("text/plain".to_string()));
+            } else {
+                m.insert("ok".to_string(), Value::Str("false".to_string()));
+                m.insert("status".to_string(), Value::Str("0".to_string()));
+                m.insert("body".to_string(), Value::Str(String::new()));
+                m.insert("content_type".to_string(), Value::Str(String::new()));
+                m.insert("error".to_string(), Value::Str(format!("VirtualEnv: unmocked HTTP GET {:?}", u)));
+            }
+            out.push(Value::Map(m));
+        }
+        return Ok(vm.make_ok(Value::List(out)));
     }
     let val = crate::stdlib_ext::http_batch(vm, &urls, max_concurrency);
     let is_ok = matches!(&val, Value::Variant { tag: 0, .. });

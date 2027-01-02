@@ -14,6 +14,7 @@ use crate::stdlib::{parse_json, sha256_hex, JsonVal};
 use crate::types::FlowType;
 use crate::vm::Value;
 
+pub const TRACE_SCHEMA_VERSION: i64 = 1;
 pub const MAX_TRACE_EVENTS: usize = 100_000;
 pub const MAX_TRACE_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 
@@ -104,7 +105,8 @@ impl TraceRecorder {
             ));
         }
         Ok(format!(
-            "{{\n  \"schema_version\": 1,\n  \"events\": [\n{}\n  ]\n}}\n",
+            "{{\n  \"schema_version\": {},\n  \"events\": [\n{}\n  ]\n}}\n",
+            TRACE_SCHEMA_VERSION,
             lines.join(",\n")
         ))
     }
@@ -138,8 +140,34 @@ impl TraceReplayer {
             return Err("Trace file root must be a JSON object".to_string());
         };
         match root.get("schema_version") {
-            Some(JsonVal::Int(1)) => {}
-            _ => return Err("Unsupported trace schema_version (expected 1)".to_string()),
+            Some(JsonVal::Int(v)) if *v == TRACE_SCHEMA_VERSION => {}
+            Some(JsonVal::Int(0)) => {
+                return Err(format!(
+                    "Outdated trace schema_version 0 (expected {}). Migration: re-record with `flow run --record=<trace.json>` using flow {}.",
+                    TRACE_SCHEMA_VERSION,
+                    env!("CARGO_PKG_VERSION")
+                ));
+            }
+            Some(JsonVal::Int(v)) if *v > TRACE_SCHEMA_VERSION => {
+                return Err(format!(
+                    "Newer trace schema_version {} is unsupported by flow {} (max supported: {}). Upgrade `flow` to replay this trace.",
+                    v,
+                    env!("CARGO_PKG_VERSION"),
+                    TRACE_SCHEMA_VERSION
+                ));
+            }
+            Some(other) => {
+                return Err(format!(
+                    "Unsupported trace schema_version {:?} (expected integer {}).",
+                    other, TRACE_SCHEMA_VERSION
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "Trace file missing 'schema_version' field (expected {}). Migration: re-record with `flow run --record=<trace.json>`.",
+                    TRACE_SCHEMA_VERSION
+                ));
+            }
         }
         let Some(JsonVal::Arr(raw_events)) = root.remove("events") else {
             return Err("Trace file missing 'events' array".to_string());

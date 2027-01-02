@@ -614,7 +614,7 @@ pub fn builtin_capability(name: &str) -> Option<&'static str> {
         "http_get" | "http_post" | "http_request" | "http_get_headers" | "http_post_json" | "http_fetch" | "http_fetch_retry" | "http_batch" | "ai_complete" | "ai_json" => Some("net.http"),
         "env_get" => Some("env.read"),
         "db_exec" | "db_query" | "db_exec_params" | "db_query_params" => Some("db.sqlite"),
-        "wasm_call_i64" | "wasm_call_str" => Some("wasm.exec"),
+        "wasm_call_i64" | "wasm_call_str" | "wasm_call_f64" | "wasm_call_f64_list" | "wasm_call_bytes" => Some("wasm.exec"),
         _ => None,
     }
 }

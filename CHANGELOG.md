@@ -4,6 +4,29 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 
 ## [Unreleased]
 
+## [1.5.0] — 2027-01-03
+### Added
+- **Zero-dependency RFC 6455 WebSocket upgrade & framing (`flow-rs/src/ws.rs`, `flow serve --ws-fn=<name>`):**
+  - Self-contained FIPS 180-4 SHA-1 for `Sec-WebSocket-Accept` (verified against RFC 6455 §1.3 test vector), strict RFC 4648 base64 padding-bit validation, `101 Switching Protocols`, 7/16/64-bit frame encode/decode, strict client masking enforcement, fragmented `Text`/`Continuation` reassembly, RFC 6455 close codes (`1002`, `1007`, `1008`, `1009`), `Ping`→`Pong`, dedicated `active_ws` cap (`(max_conns / 2).clamp(1, 8)` preventing HTTP worker starvation), `MAX_WS_MSGS = 10_000`, and per-message rate limiting.
+  - Built-in `WsMsg { text, path, request_id }` record auto-tainted in the `T025` firewall.
+- **Ed25519 signed `.flb` bundles (`--features crypto`, included in `full`):**
+  - Reuses cached `aws-lc-rs` (`features = ["prebuilt-nasm"]`, zero NASM install required on Windows).
+  - Backward-compatible 101-byte `FSIG` trailer (`magic + alg + 32B pubkey + 64B Ed25519 sig`) over the full `FLB2` core; double-signing refused.
+  - New CLI workflow: `flow keygen [--out=<prefix>] [--json]` (no-clobber `create_new(true)`, Unix `0600` key perms), `flow build <file.fl> --sign=<key_file>`, `flow verify <file.flb> [--pubkey=<file_or_hex>] [--strict-policy]` (auto-verifies present `FSIG` even without `--pubkey`; rejects missing/unreadable pubkey paths explicitly), and `flow run <file.flb> --pubkey=<file_or_hex>`.
+- **Richer `std/wasm` ABI & memory-bomb protection (`--features wasm`, `153` total builtins):**
+  - Added `wasm_call_f64`, `wasm_call_f64_list` (little-endian `f64` linear memory `(out_ptr << 32) | out_count`), and `wasm_call_bytes` (`List<Int>` validated `0..=255`, `4 MiB` cap), all under `wasm.exec`.
+  - Shared `instantiate_wasm_sandbox` attaches `wasmi::StoreLimitsBuilder` (default `64 MiB` configurable via `FlowVM::set_wasm_max_mem_bytes`, table/instance caps) across all 5 `wasm_call_*` functions.
+- **Explicit `.flb` & trace ABI migration diagnostics:** Clear version/rebuild/upgrade diagnostics for `FLB1`, older/newer `FLB` format versions, compiler mismatches, and missing/legacy/`>1` trace `schema_version`.
+- **Slim vs. full auto-detection hints:** `missing_features_for_builtins` + `format_feature_install_hint` surfaced in `flow verify --json` (`"missing_features"`) and human `flow verify` output (zero false positives on pure `std/ai` and `std/http` helpers).
+- **Tests:** Added `ws_and_provenance_tests.rs` (9), `crypto_flb_tests.rs` (1, `--features crypto`), and `wasm_abi_live_tests.rs` (1, `--features wasm` hand-assembled binary module testing `f64`, `f64_list`, `bytes`, and `ResourceLimiter` `memory.grow` refusal) — **126 default / 131 across feature suites passing, 0 warnings**; `flow-wasm`, `flow-py`, and `--features tls` build cleanly with 0 warnings.
+
+### Fixed
+- `flow serve` now validates `handler_name` and `ws_handler_name` at startup and sets pre-handshake read/write timeouts on raw `TcpStream` before `rustls::StreamOwned::new`.
+- `http_fetch_retry` now retries `502`/`503`/`504`/transport errors only for idempotent methods (`GET`, `HEAD`, `PUT`, `DELETE`, `OPTIONS`); `POST`/`PATCH` retry only explicit `429`.
+- `http_batch` now charges VM fuel (`100 * urls.len()`, `R007`) and respects `VirtualEnv` / `dry_run` mocks.
+- `resp_with_cors` strips `\r`/`\n`/`\0` from `allow_origin` directly.
+- Included `tls` and `crypto` in `full` feature profile (`flow-rs/Cargo.toml`) so `flow-full` release binaries support signing, verification, and TLS 1.3 out of the box.
+
 ## [1.4.8] — 2027-01-02
 ### Added
 - **Hardened zero-dependency HTTP/1.1 server (`flow serve`, `flow-rs/src/server.rs`):** Pure `std::net::TcpListener` runtime executing compiled handlers (`fn handle(req: HttpReq) -> HttpResp`) with startup-verified `FLB2` payload caching (`extract_verified_flb`) and a fresh isolated `FlowVM` per request (zero cross-request leaks, zero `Rc` sharing).

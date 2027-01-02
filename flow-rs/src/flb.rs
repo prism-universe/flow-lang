@@ -1,14 +1,20 @@
-//! Proof-Carrying Bytecode (`.flb`) binary format with SHA-256 integrity & strict bytecode verification.
+//! Proof-Carrying Bytecode (`.flb`) binary format with SHA-256 integrity,
+//! explicit ABI version negotiation, optional Ed25519 provenance (`FSIG`), and strict verification.
 //!
-//! Layout (`FLB1`):
-//!   - 4 bytes:  magic `b"FLB1"`
-//!   - 2 bytes:  format version (little-endian `u16`, currently `1`)
+//! Layout (`FLB2`):
+//!   - 4 bytes:  magic `b"FLB2"`
+//!   - 2 bytes:  format version (little-endian `u16`, currently `2`)
 //!   - string:   compiler version (`env!("CARGO_PKG_VERSION")`)
 //!   - string:   embedded Trust Receipt JSON
 //!   - u16:      `result_type_id`
 //!   - 32 bytes: SHA-256 digest of `payload`
 //!   - u32:      `payload.len()`
 //!   - payload:  compact binary encoding of `CompiledModule` (zero external dependencies)
+//! Optional signature trailer (`FSIG`, appended after `payload`):
+//!   - 4 bytes:  magic `b"FSIG"`
+//!   - 1 byte:   algorithm tag (`1` = Ed25519)
+//!   - 32 bytes: raw Ed25519 public key
+//!   - 64 bytes: Ed25519 signature over all preceding `FLB2` core bytes
 
 use std::collections::HashSet;
 use std::fs;
@@ -21,16 +27,29 @@ use crate::error::SourceSpan;
 use crate::stdlib::sha256_bytes;
 
 pub const FLB_MAGIC: &[u8; 4] = b"FLB2";
+pub const FLB_SIG_MAGIC: &[u8; 4] = b"FSIG";
+pub const FLB_SIG_ALG_ED25519: u8 = 1;
 pub const FLB_FORMAT_VERSION: u16 = 2;
+pub const MIN_SUPPORTED_FLB_VERSION: u16 = 2;
+const FSIG_TOTAL_LEN: usize = 4 + 1 + 32 + 64; // 101 bytes
 const MAX_FLB_COLLECTION: usize = 1_000_000;
 const MAX_FLB_DEPTH: usize = 32;
 
 #[derive(Debug, Clone)]
+pub struct FlbSignatureInfo {
+    pub algorithm: String,
+    pub pubkey_hex: String,
+    pub signature_hex: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct FlbBundle {
     pub compiler_version: String,
+    pub format_version: u16,
     pub receipt_json: String,
     pub result_type_id: u16,
     pub module: CompiledModule,
+    pub signature: Option<FlbSignatureInfo>,
 }
 
 // ==================== Binary Writer ====================
@@ -517,25 +536,201 @@ pub fn encode_flb(module: &CompiledModule, receipt_json: &str, result_type_id: u
     Ok(hw.buf)
 }
 
+#[cfg(feature = "crypto")]
+fn hex_to_bytes_raw(input: &str) -> Result<Vec<u8>, String> {
+    let cleaned: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if cleaned.len() % 2 != 0 {
+        return Err("Invalid hex length (must be even)".to_string());
+    }
+    let bytes = cleaned.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        let nibble = |b: u8| -> Result<u8, String> {
+            match b {
+                b'0'..=b'9' => Ok(b - b'0'),
+                b'a'..=b'f' => Ok(b - b'a' + 10),
+                b'A'..=b'F' => Ok(b - b'A' + 10),
+                _ => Err(format!("Invalid hex character: {:?}", b as char)),
+            }
+        };
+        out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    Ok(out)
+}
+
+fn check_flb_abi_header(data: &[u8]) -> Result<(), String> {
+    if !is_flb_bytes(data) {
+        if data.len() >= 4 && &data[0..4] == b"FLB1" {
+            return Err(format!(
+                "Outdated FLB1 bytecode bundle (format v1; runtime flow {} expects FLB2 format v{}). Migration: rebuild from source with `flow build <file.fl>`.",
+                env!("CARGO_PKG_VERSION"),
+                FLB_FORMAT_VERSION
+            ));
+        }
+        return Err("Invalid FLB file: bad magic header (expected FLB2). Rebuild with `flow build <file.fl>`.".to_string());
+    }
+    Ok(())
+}
+
+fn check_flb_format_version(fmt_ver: u16) -> Result<(), String> {
+    if fmt_ver < MIN_SUPPORTED_FLB_VERSION {
+        return Err(format!(
+            "Outdated FLB format version {} (minimum supported: {}, current: {}). Migration: rebuild from source with `flow build <file.fl>`.",
+            fmt_ver, MIN_SUPPORTED_FLB_VERSION, FLB_FORMAT_VERSION
+        ));
+    }
+    if fmt_ver > FLB_FORMAT_VERSION {
+        return Err(format!(
+            "Newer FLB format version {} is unsupported by flow {} (max supported: {}). Upgrade `flow` to run this bundle.",
+            fmt_ver, env!("CARGO_PKG_VERSION"), FLB_FORMAT_VERSION
+        ));
+    }
+    Ok(())
+}
+
+fn parse_optional_sig<'a>(
+    tail: &'a [u8],
+) -> Result<Option<(FlbSignatureInfo, &'a [u8], &'a [u8])>, String> {
+    if tail.is_empty() {
+        return Ok(None);
+    }
+    if tail.len() != FSIG_TOTAL_LEN || &tail[0..4] != FLB_SIG_MAGIC {
+        return Err("Trailing or malformed bytes detected after FLB2 payload (expected end-of-file or 101-byte FSIG trailer)".to_string());
+    }
+    let alg = tail[4];
+    if alg != FLB_SIG_ALG_ED25519 {
+        return Err(format!("Unsupported FSIG signature algorithm tag {} (expected 1 = Ed25519)", alg));
+    }
+    let pubkey = &tail[5..37];
+    let sig = &tail[37..101];
+    Ok(Some((
+        FlbSignatureInfo {
+            algorithm: "ed25519".to_string(),
+            pubkey_hex: crate::stdlib_pure::hex_encode(pubkey),
+            signature_hex: crate::stdlib_pure::hex_encode(sig),
+        },
+        pubkey,
+        sig,
+    )))
+}
+
+/// Generates an Ed25519 keypair returning `(pkcs8_private_hex, raw_public_hex)`.
+#[cfg(feature = "crypto")]
+pub fn ed25519_keygen() -> Result<(String, String), String> {
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    let doc = Ed25519KeyPair::generate_pkcs8(&aws_lc_rs::rand::SystemRandom::new())
+        .map_err(|_| "Failed generating Ed25519 keypair".to_string())?;
+    let kp = Ed25519KeyPair::from_pkcs8(doc.as_ref())
+        .map_err(|_| "Failed parsing generated Ed25519 PKCS#8 key".to_string())?;
+    Ok((
+        crate::stdlib_pure::hex_encode(doc.as_ref()),
+        crate::stdlib_pure::hex_encode(kp.public_key().as_ref()),
+    ))
+}
+
+#[cfg(not(feature = "crypto"))]
+pub fn ed25519_keygen() -> Result<(String, String), String> {
+    Err("Feature 'crypto' not enabled in this build. Rebuild with: cargo build --release --features crypto".to_string())
+}
+
+/// Returns true if `data` ends with an `FSIG` signature trailer.
+pub fn has_flb_signature(data: &[u8]) -> bool {
+    data.len() >= FSIG_TOTAL_LEN
+        && &data[data.len() - FSIG_TOTAL_LEN..data.len() - FSIG_TOTAL_LEN + 4] == FLB_SIG_MAGIC
+}
+
+/// Signs `flb_core` bytes with an Ed25519 PKCS#8 hex key and returns `flb_core || FSIG`.
+/// Rejects invalid bundles and already-signed bundles to prevent double-signing.
+#[cfg(feature = "crypto")]
+pub fn sign_flb_bytes(flb_core: &[u8], pkcs8_hex: &str) -> Result<Vec<u8>, String> {
+    use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+    if has_flb_signature(flb_core) {
+        return Err("FLB bundle is already signed (refusing to double-sign)".to_string());
+    }
+    let decoded = decode_flb(flb_core)?;
+    if decoded.signature.is_some() {
+        return Err("FLB bundle is already signed (refusing to double-sign)".to_string());
+    }
+    let key_bytes = hex_to_bytes_raw(pkcs8_hex)?;
+    let kp = Ed25519KeyPair::from_pkcs8(&key_bytes)
+        .map_err(|_| "Invalid Ed25519 PKCS#8 private key".to_string())?;
+    let sig = kp.sign(flb_core);
+    let pk = kp.public_key().as_ref();
+    if pk.len() != 32 || sig.as_ref().len() != 64 {
+        return Err("Unexpected Ed25519 key/signature length".to_string());
+    }
+    let mut out = Vec::with_capacity(flb_core.len() + FSIG_TOTAL_LEN);
+    out.extend_from_slice(flb_core);
+    out.extend_from_slice(FLB_SIG_MAGIC);
+    out.push(FLB_SIG_ALG_ED25519);
+    out.extend_from_slice(pk);
+    out.extend_from_slice(sig.as_ref());
+    Ok(out)
+}
+
+#[cfg(not(feature = "crypto"))]
+pub fn sign_flb_bytes(flb_core: &[u8], _pkcs8_hex: &str) -> Result<Vec<u8>, String> {
+    if has_flb_signature(flb_core) {
+        return Err("FLB bundle is already signed (refusing to double-sign)".to_string());
+    }
+    Err("Feature 'crypto' not enabled in this build. Rebuild with: cargo build --release --features crypto".to_string())
+}
+
+/// Verifies the embedded `FSIG` Ed25519 signature over the `FLB2` core bytes.
+/// When `expected_pubkey_hex` is `Some`, also enforces exact signer public key equality.
+#[cfg(feature = "crypto")]
+pub fn verify_flb_signature(
+    data: &[u8],
+    expected_pubkey_hex: Option<&str>,
+) -> Result<FlbSignatureInfo, String> {
+    use aws_lc_rs::signature::{UnparsedPublicKey, ED25519};
+    if data.len() < FSIG_TOTAL_LEN || &data[data.len() - FSIG_TOTAL_LEN..data.len() - FSIG_TOTAL_LEN + 4] != FLB_SIG_MAGIC {
+        return Err("FLB bundle is unsigned (no FSIG Ed25519 trailer). Sign with `flow build --sign=<key>`.".to_string());
+    }
+    let core = &data[..data.len() - FSIG_TOTAL_LEN];
+    let tail = &data[data.len() - FSIG_TOTAL_LEN..];
+    let Some((info, pubkey, sig)) = parse_optional_sig(tail)? else {
+        return Err("Missing FSIG signature block".to_string());
+    };
+    if let Some(exp_hex) = expected_pubkey_hex {
+        let exp_bytes = hex_to_bytes_raw(exp_hex)?;
+        if exp_bytes.len() != 32 {
+            return Err("Expected Ed25519 public key must be 32 bytes (64 hex chars)".to_string());
+        }
+        if exp_bytes.as_slice() != pubkey {
+            return Err(format!(
+                "FLB signer public key mismatch: bundle signed by {}, expected {}",
+                info.pubkey_hex,
+                crate::stdlib_pure::hex_encode(&exp_bytes)
+            ));
+        }
+    }
+    UnparsedPublicKey::new(&ED25519, pubkey)
+        .verify(core, sig)
+        .map_err(|_| "FLB Ed25519 signature verification failed: bundle tampered or invalid signature".to_string())?;
+    Ok(info)
+}
+
+#[cfg(not(feature = "crypto"))]
+pub fn verify_flb_signature(
+    _data: &[u8],
+    _expected_pubkey_hex: Option<&str>,
+) -> Result<FlbSignatureInfo, String> {
+    Err("Feature 'crypto' not enabled in this build. Rebuild with: cargo build --release --features crypto".to_string())
+}
+
 /// Verifies an FLB2 bundle header, version, SHA-256 digest, and bytecode once,
 /// returning `(payload_bytes, result_type_id)` for fast per-request decoding in `flow serve`.
 pub fn extract_verified_flb(data: &[u8]) -> Result<(Vec<u8>, u16), String> {
-    if !is_flb_bytes(data) {
-        if data.len() >= 4 && &data[0..4] == b"FLB1" {
-            return Err("Outdated FLB1 bytecode bundle; rebuild with `flow build` to emit FLB2".to_string());
-        }
-        return Err("Invalid FLB file: bad magic header (expected FLB2)".to_string());
-    }
+    check_flb_abi_header(data)?;
     let mut r = Reader::new(data);
     r.take(4)?; // magic
     let fmt_ver = r.u16()?;
-    if fmt_ver != FLB_FORMAT_VERSION {
-        return Err(format!("Unsupported FLB format version {} (expected {})", fmt_ver, FLB_FORMAT_VERSION));
-    }
+    check_flb_format_version(fmt_ver)?;
     let compiler_version = r.str()?;
     if compiler_version != env!("CARGO_PKG_VERSION") {
         return Err(format!(
-            "FLB compiler version mismatch: bundle built with flow {}, runtime is {}",
+            "FLB compiler version mismatch: bundle built with flow {}, runtime is {}. Migration: rebuild from source with `flow build <file.fl>`.",
             compiler_version,
             env!("CARGO_PKG_VERSION")
         ));
@@ -545,9 +740,7 @@ pub fn extract_verified_flb(data: &[u8]) -> Result<(Vec<u8>, u16), String> {
     let expected_digest: [u8; 32] = r.take(32)?.try_into().unwrap();
     let payload_len = r.u32()? as usize;
     let payload = r.take(payload_len)?;
-    if r.pos != data.len() {
-        return Err("Trailing bytes detected in FLB file".to_string());
-    }
+    let _ = parse_optional_sig(&data[r.pos..])?;
     let actual_digest = sha256_bytes(payload);
     if actual_digest != expected_digest {
         return Err("FLB SHA-256 integrity check failed: bytecode has been tampered with or corrupted".to_string());
@@ -577,22 +770,15 @@ pub fn decode_flb_payload(payload: &[u8]) -> Result<CompiledModule, String> {
 }
 
 pub fn decode_flb(data: &[u8]) -> Result<FlbBundle, String> {
-    if !is_flb_bytes(data) {
-        if data.len() >= 4 && &data[0..4] == b"FLB1" {
-            return Err("Outdated FLB1 bytecode bundle; rebuild with `flow build` to emit FLB2".to_string());
-        }
-        return Err("Invalid FLB file: bad magic header (expected FLB2)".to_string());
-    }
+    check_flb_abi_header(data)?;
     let mut r = Reader::new(data);
     r.take(4)?; // magic
     let fmt_ver = r.u16()?;
-    if fmt_ver != FLB_FORMAT_VERSION {
-        return Err(format!("Unsupported FLB format version {} (expected {})", fmt_ver, FLB_FORMAT_VERSION));
-    }
+    check_flb_format_version(fmt_ver)?;
     let compiler_version = r.str()?;
     if compiler_version != env!("CARGO_PKG_VERSION") {
         return Err(format!(
-            "FLB compiler version mismatch: bundle built with flow {}, runtime is {}",
+            "FLB compiler version mismatch: bundle built with flow {}, runtime is {}. Migration: rebuild from source with `flow build <file.fl>`.",
             compiler_version,
             env!("CARGO_PKG_VERSION")
         ));
@@ -602,9 +788,7 @@ pub fn decode_flb(data: &[u8]) -> Result<FlbBundle, String> {
     let expected_digest: [u8; 32] = r.take(32)?.try_into().unwrap();
     let payload_len = r.u32()? as usize;
     let payload = r.take(payload_len)?;
-    if r.pos != data.len() {
-        return Err("Trailing bytes detected in FLB file".to_string());
-    }
+    let signature = parse_optional_sig(&data[r.pos..])?.map(|(info, _, _)| info);
     let actual_digest = sha256_bytes(payload);
     if actual_digest != expected_digest {
         return Err("FLB SHA-256 integrity check failed: bytecode has been tampered with or corrupted".to_string());
@@ -612,7 +796,7 @@ pub fn decode_flb(data: &[u8]) -> Result<FlbBundle, String> {
     let module = decode_flb_payload(payload)?;
     verify_bytecode(&module)?;
 
-    Ok(FlbBundle { compiler_version, receipt_json, result_type_id, module })
+    Ok(FlbBundle { compiler_version, format_version: fmt_ver, receipt_json, result_type_id, module, signature })
 }
 
 pub fn write_flb(path: impl AsRef<Path>, module: &CompiledModule, receipt_json: &str, result_type_id: u16) -> Result<(), String> {

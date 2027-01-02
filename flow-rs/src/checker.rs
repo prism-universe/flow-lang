@@ -258,6 +258,14 @@ impl TypeChecker {
         hresp_fields.insert("headers".to_string(), FlowType::Map(Box::new(FlowType::Str)));
         hresp_fields.insert("body".to_string(), FlowType::Str);
         record_fields.insert("HttpResp".to_string(), hresp_fields);
+        // Built-in WebSocket message record (auto-tainted in T025).
+        record_types.insert("WsMsg".to_string());
+        record_type_params.insert("WsMsg".to_string(), Vec::new());
+        let mut ws_fields = HashMap::new();
+        ws_fields.insert("text".to_string(), FlowType::Str);
+        ws_fields.insert("path".to_string(), FlowType::Str);
+        ws_fields.insert("request_id".to_string(), FlowType::Str);
+        record_fields.insert("WsMsg".to_string(), ws_fields);
         Self {
             env: TypeEnv::new(),
             fn_sigs: HashMap::new(),
@@ -762,8 +770,8 @@ impl TypeChecker {
         let saved_taint = std::mem::take(&mut self.taint_env);
         for (p, ty) in f.params.iter().zip(ptypes.iter()) {
             self.env.define(&p.name, ty.clone());
-            // Auto-taint `req: HttpReq` parameters so HTTP inputs cannot bypass the T025 firewall!
-            if matches!(ty, FlowType::Record(r) if r == "HttpReq") {
+            // Auto-taint `req: HttpReq` and `msg: WsMsg` parameters so network inputs cannot bypass T025!
+            if matches!(ty, FlowType::Record(r) if r == "HttpReq" || r == "WsMsg") {
                 self.taint_env.insert(p.name.clone(), true);
             }
         }

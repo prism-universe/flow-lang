@@ -81,6 +81,7 @@ pub struct ServeConfig {
     pub record_failures_dir: Option<String>,
     pub access_logs: bool,
     pub handler_name: String,
+    pub ws_handler_name: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -93,6 +94,7 @@ struct ServerMetrics {
     status_5xx: AtomicU64,
     fuel_total: AtomicU64,
     active: AtomicUsize,
+    active_ws: AtomicUsize,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -877,6 +879,49 @@ fn handle_connection(
             .map(|s| sanitize_header_token(s))
             .unwrap_or(default_id);
 
+        // RFC 6455 WebSocket upgrade when `--ws-fn=<name>` is configured.
+        if let Some(ref ws_fn) = cfg.ws_handler_name {
+            if req.headers.get("upgrade").map(|s| s.eq_ignore_ascii_case("websocket")).unwrap_or(false) {
+                let max_ws = (cfg.max_conns.clamp(1, 256) / 2).clamp(1, 8);
+                if metrics.active_ws.load(Ordering::Relaxed) >= max_ws {
+                    metrics.errors.fetch_add(1, Ordering::Relaxed);
+                    record_status_metric(metrics, 503);
+                    let mut h = BTreeMap::new();
+                    h.insert("Retry-After".to_string(), "1".to_string());
+                    write_http_response(reader.get_mut(), 503, &h, "WebSocket capacity reached", &req_id, false, false);
+                    return;
+                }
+                match crate::ws::validate_ws_upgrade_headers(&req.method, &req.headers) {
+                    Ok(accept_key) => {
+                        let resp = crate::ws::build_ws_upgrade_response(&accept_key, &req_id);
+                        let _ = reader.get_mut().write_all(resp.as_bytes());
+                        let _ = reader.get_mut().flush();
+                        metrics.active_ws.fetch_add(1, Ordering::Relaxed);
+                        handle_ws_session(
+                            &mut reader,
+                            peer_ip,
+                            verified_payload,
+                            result_type_id,
+                            ws_fn,
+                            &req.path,
+                            &req_id,
+                            cfg,
+                            metrics,
+                            limiter,
+                        );
+                        metrics.active_ws.fetch_sub(1, Ordering::Relaxed);
+                        return;
+                    }
+                    Err(msg) => {
+                        metrics.errors.fetch_add(1, Ordering::Relaxed);
+                        record_status_metric(metrics, 400);
+                        write_http_response(reader.get_mut(), 400, &BTreeMap::new(), msg, &req_id, false, false);
+                        return;
+                    }
+                }
+            }
+        }
+
         // Built-in liveness/metrics endpoints (never consume VM fuel).
         if (req.method == "GET" || is_head) && req.path == "/healthz" {
             let mut h = BTreeMap::new();
@@ -1101,6 +1146,166 @@ fn handle_connection(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn handle_ws_session(
+    reader: &mut BufReader<ConnStream>,
+    peer_ip: Option<IpAddr>,
+    verified_payload: &[u8],
+    result_type_id: u16,
+    ws_fn: &str,
+    path: &str,
+    req_id: &str,
+    cfg: &ServeConfig,
+    metrics: &ServerMetrics,
+    limiter: Option<&RateLimiter>,
+) {
+    use crate::ws::{read_ws_frame, write_ws_close, write_ws_frame, WsOpcode, DEFAULT_WS_MAX_PAYLOAD};
+    const MAX_WS_MSGS: usize = 10_000;
+    let max_payload = cfg.max_body_bytes.clamp(128, DEFAULT_WS_MAX_PAYLOAD);
+    let read_to = Duration::from_millis(cfg.body_timeout_ms.max(500));
+    let mut frag_opcode: Option<WsOpcode> = None;
+    let mut frag_buf: Vec<u8> = Vec::new();
+    let mut msg_count: usize = 0;
+
+    loop {
+        reader.get_ref().set_read_timeout(Some(read_to));
+        let frame = match read_ws_frame(reader, max_payload, true) {
+            Ok(f) => f,
+            Err(err) => {
+                let _ = write_ws_close(reader.get_mut(), err.close_code, &err.message);
+                return;
+            }
+        };
+        match frame.opcode {
+            WsOpcode::Close => {
+                let _ = write_ws_close(reader.get_mut(), 1000, "bye");
+                return;
+            }
+            WsOpcode::Ping => {
+                if write_ws_frame(reader.get_mut(), WsOpcode::Pong, &frame.payload, None).is_err() {
+                    return;
+                }
+            }
+            WsOpcode::Pong => {}
+            WsOpcode::Text | WsOpcode::Binary | WsOpcode::Continuation => {
+                let assembled_text = if frame.opcode == WsOpcode::Continuation {
+                    let Some(orig_op) = frag_opcode else {
+                        let _ = write_ws_close(reader.get_mut(), 1002, "Unexpected continuation frame");
+                        return;
+                    };
+                    if frag_buf.len().saturating_add(frame.payload.len()) > max_payload {
+                        let _ = write_ws_close(reader.get_mut(), 1009, "Assembled message exceeds limit");
+                        return;
+                    }
+                    frag_buf.extend_from_slice(&frame.payload);
+                    if !frame.fin {
+                        continue;
+                    }
+                    frag_opcode = None;
+                    let bytes = std::mem::take(&mut frag_buf);
+                    if orig_op != WsOpcode::Text {
+                        continue;
+                    }
+                    match String::from_utf8(bytes) {
+                        Ok(s) => s,
+                        Err(_) => {
+                            let _ = write_ws_close(reader.get_mut(), 1007, "Invalid UTF-8 in fragmented text");
+                            return;
+                        }
+                    }
+                } else {
+                    if frag_opcode.is_some() {
+                        let _ = write_ws_close(reader.get_mut(), 1002, "Interleaved data frame during fragmentation");
+                        return;
+                    }
+                    if !frame.fin {
+                        frag_opcode = Some(frame.opcode);
+                        frag_buf = frame.payload;
+                        continue;
+                    }
+                    if frame.opcode != WsOpcode::Text {
+                        continue;
+                    }
+                    match String::from_utf8(frame.payload) {
+                        Ok(s) => s,
+                        Err(_) => {
+                            let _ = write_ws_close(reader.get_mut(), 1007, "Invalid UTF-8 in text frame");
+                            return;
+                        }
+                    }
+                };
+
+                msg_count += 1;
+                if msg_count > MAX_WS_MSGS {
+                    let _ = write_ws_close(reader.get_mut(), 1008, "WebSocket message limit reached");
+                    return;
+                }
+                if let (Some(lim), Some(ip)) = (limiter, peer_ip) {
+                    if !lim.allow(ip) {
+                        metrics.rate_limited.fetch_add(1, Ordering::Relaxed);
+                        let _ = write_ws_close(reader.get_mut(), 1008, "Rate limit exceeded");
+                        return;
+                    }
+                }
+
+                let Ok(module) = decode_flb_payload(verified_payload) else {
+                    let _ = write_ws_close(reader.get_mut(), 1011, "Internal decode error");
+                    return;
+                };
+                metrics.requests.fetch_add(1, Ordering::Relaxed);
+                let mut sink = std::io::sink();
+                let mut vm = FlowVM::new(cfg.policy.clone(), &mut sink);
+                vm.result_type_id = result_type_id;
+                if let Some(steps) = cfg.max_steps {
+                    vm.set_max_steps(steps);
+                }
+                if let Some(mb) = cfg.max_mem_mb {
+                    vm.set_max_mem_mb(mb);
+                }
+                if let Some(ms) = cfg.timeout_ms {
+                    vm.set_timeout_ms(ms);
+                }
+                let _ = (path, req_id);
+                let reply = (|| -> Result<String, String> {
+                    vm.run(&module).map_err(|e| format!("[{}] {}", e.code, e.message))?;
+                    let slot = module
+                        .global_names
+                        .iter()
+                        .position(|n| n == ws_fn)
+                        .ok_or_else(|| format!("WebSocket handler '{}' not found", ws_fn))?;
+                    let callee = vm
+                        .get_global(slot)
+                        .cloned()
+                        .ok_or_else(|| format!("WebSocket handler '{}' uninitialized", ws_fn))?;
+                    let span = SourceSpan {
+                        file: "<ws_serve>".to_string(),
+                        line: 1,
+                        col: 1,
+                        end_line: 1,
+                        end_col: 1,
+                    };
+                    let val = vm
+                        .call_value(callee, vec![Value::Str(assembled_text)], &span)
+                        .map_err(|e| format!("[{}] {}", e.code, e.message))?;
+                    Ok(val.format_flow())
+                })();
+                metrics.fuel_total.fetch_add(vm.steps_executed, Ordering::Relaxed);
+                match reply {
+                    Ok(out) => {
+                        if write_ws_frame(reader.get_mut(), WsOpcode::Text, out.as_bytes(), None).is_err() {
+                            return;
+                        }
+                    }
+                    Err(e) => {
+                        metrics.errors.fetch_add(1, Ordering::Relaxed);
+                        let _ = write_ws_frame(reader.get_mut(), WsOpcode::Text, format!("ERROR: {}", e).as_bytes(), None);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Runs the hardened HTTP/1.1 server until `stop` becomes true (or listener fails).
 /// Calls `on_ready(local_addr)` once bound so tests can bind port `0` cleanly.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1115,6 +1320,24 @@ where
     F: FnOnce(std::net::SocketAddr),
 {
     let (verified_payload, result_type_id) = extract_verified_flb(&flb_bytes)?;
+    // Fail fast at startup if configured HTTP or WebSocket handler is missing from bytecode.
+    {
+        let startup_mod = decode_flb_payload(&verified_payload)?;
+        if !startup_mod.global_names.iter().any(|n| n == &cfg.handler_name) {
+            return Err(format!(
+                "Handler function '{}' not found in module (pass --fn=<name> or define fn {}(req: HttpReq) -> HttpResp)",
+                cfg.handler_name, cfg.handler_name
+            ));
+        }
+        if let Some(ref ws_fn) = cfg.ws_handler_name {
+            if !startup_mod.global_names.iter().any(|n| n == ws_fn) {
+                return Err(format!(
+                    "WebSocket handler function '{}' not found in module (check --ws-fn=<name>)",
+                    ws_fn
+                ));
+            }
+        }
+    }
     #[cfg(feature = "tls")]
     let tls_cfg: Option<Arc<rustls::ServerConfig>> = match (&cfg.tls_cert, &cfg.tls_key) {
         (Some(c), Some(k)) => Some(load_tls_config(c, k)?),
@@ -1153,6 +1376,7 @@ where
         status_5xx: AtomicU64::new(0),
         fuel_total: AtomicU64::new(0),
         active: AtomicUsize::new(0),
+        active_ws: AtomicUsize::new(0),
     });
     let limiter = cfg.rate_limit_rps.map(|rps| Arc::new(RateLimiter::new(rps)));
 
@@ -1181,6 +1405,9 @@ where
                 #[cfg(feature = "tls")]
                 {
                     if let Some(ref tc) = tls_c {
+                        let hs_to = Some(Duration::from_millis(cfg_c.header_timeout_ms.max(100)));
+                        let _ = stream.set_read_timeout(hs_to);
+                        let _ = stream.set_write_timeout(hs_to);
                         match rustls::ServerConnection::new(tc.clone()) {
                             Ok(sc) => ConnStream::Tls(Box::new(rustls::StreamOwned::new(sc, stream))),
                             Err(_) => {

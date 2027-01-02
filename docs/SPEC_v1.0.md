@@ -1,6 +1,6 @@
 # Flow Language Specification — v1.0.0
 
-**Status:** Stable (`1.x`, current `1.4.8`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
+**Status:** Stable (`1.x`, current `1.5.0`) · **License:** Apache-2.0 · **Reference Compiler:** `flow-rs` (zero external Cargo deps; `std` + OS entropy APIs)
 
 ---
 
@@ -19,7 +19,7 @@ Flow is a statically typed, contract-verified, capability-sandboxed language bui
 - Lambdas: `|x| => expr` or `|x: Int, y: Int| => { ... }` (bidirectional parameter type inference).
 - Unit value: `()` (never `Unit` as a value expression).
 - Records: `type User { name: String, age: Int }` (generic `type Box<T> { value: T }`, copy-on-update `User { ..u, age: 37 }`, and declarative invariants `require ...` checked via `C003`).
-- Built-in networking records: `HttpReq { method, path, query, headers, body, request_id }` (auto-tainted in `T025`) and `HttpResp { status, headers, body }`.
+- Built-in networking records: `HttpReq { method, path, query, headers, body, request_id }` (auto-tainted in `T025`), `HttpResp { status, headers, body }`, and `WsMsg { text, path, request_id }` (auto-tainted in `T025`).
 - Algebraic Data Types: `enum Option<T> { Some(T), None }` with exhaustive `match` checking.
 - Error propagation: `expr?` inside `Result<T, E>` functions (disallowed inside contracts, `T013`).
 - Structured loops & mutability: local `let mut` / reassignment (`T020`, `T021`), fuel-metered `for x in xs` (with zero-alloc `range(a, b)`), and bounded `loop max N { ... } else { ... }` (`T022`).
@@ -55,7 +55,7 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 | `env.read` | `env_get` | `--allow-env=<KEY>` / `allow_env` |
 | `ffi.call` | `extern fn` / `extern "cmd:..."` | `--allow-ffi=<pat>` / `allow_ffi` |
 | `db.sqlite` | `db_exec`, `db_query`, `db_exec_params`, `db_query_params` | `--allow-db=<dir\|:memory:>` / `allow_db` |
-| `wasm.exec` | `wasm_call_i64`, `wasm_call_str` | `--allow-wasm=<dir>` / `allow_wasm` |
+| `wasm.exec` | `wasm_call_i64`, `wasm_call_str`, `wasm_call_f64`, `wasm_call_f64_list`, `wasm_call_bytes` | `--allow-wasm=<dir>` / `allow_wasm` |
 
 - Paths are canonicalized before prefix matching to block `../` traversal.
 - Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), memory allocations via `--max-mem-mb=<N>` / `max_mem_mb` (`R008`), wall-clock time via `--timeout-ms=<N>` / `timeout_ms` (`R009`), `max_reentry_depth` is capped at `24` (`R005`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
@@ -63,7 +63,8 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 - `flow serve` executes handlers over startup-verified `FLB2` payloads inside fresh per-request `FlowVM`s with smuggling defenses, bounded chunked decoding, Slowloris header/body deadlines, bounded worker pools (`503`), per-IP rate limiting (`429`), bounded keep-alive, `HEAD`/`204`/`304` rules, `X-Content-Type-Options: nosniff`, `/healthz` & Prometheus `/metrics`, redacted `.req.json` failure sidecars, OS signal graceful drain, and optional native TLS 1.3 (`--features tls`).
 - SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) so SQL cannot escape `:memory:` or `--allow-db` directories.
 - `extern "cmd:..."` enforces a timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()` and a `4 MB` stdout cap.
-- `std/wasm` fuel is configurable via `FlowVM.wasm_fuel` / `set_wasm_fuel()` (default `1,000,000`).
+- `std/wasm` fuel is configurable via `FlowVM.wasm_fuel` / `set_wasm_fuel()` (default `1,000,000`) and linear-memory growth via `FlowVM.wasm_max_mem_bytes` / `set_wasm_max_mem_bytes()` (default `64 MiB`, enforced via `wasmi::StoreLimitsBuilder` across all 5 `wasm_call_*` functions).
+- Signed Proof-Carrying Bytecode (`FLB2` + optional 101-byte `FSIG` Ed25519 trailer behind `--features crypto`) provides verified author provenance via `flow keygen`, `flow build --sign`, `flow verify --pubkey=`, and `flow run --pubkey=`; `flow verify` auto-verifies any present `FSIG` trailer and enforces `--strict-policy`.
 - VM integer arithmetic uses `checked_*` returning `R001` on overflow; direct self tail calls reuse stack frames (`OpCode::TailCall`) while still burning fuel (`R007`) and checking `require`.
 - `flow verify` emits tamper-evident Trust Receipts (`source_sha256`, `fuel_bounded`, `external_escape`, `contracts`); `--strict-policy` fails closed before execution on undeclared capabilities.
 

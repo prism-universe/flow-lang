@@ -57,6 +57,9 @@ pub struct CliArgs {
     pub keep_alive: bool,
     pub tls_cert: Option<String>,
     pub tls_key: Option<String>,
+    pub ws_fn: Option<String>,
+    pub sign_key: Option<String>,
+    pub pubkey: Option<String>,
     pub record_failures: Option<String>,
     pub body_override: Option<String>,
     pub extra_target: Option<String>,
@@ -211,6 +214,9 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
     let mut keep_alive = true;
     let mut tls_cert: Option<String> = None;
     let mut tls_key: Option<String> = None;
+    let mut ws_fn: Option<String> = None;
+    let mut sign_key: Option<String> = None;
+    let mut pubkey: Option<String> = None;
     let mut record_failures: Option<String> = None;
     let mut body_override: Option<String> = None;
     let mut extra_target: Option<String> = None;
@@ -291,6 +297,12 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
             tls_cert = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--tls-key=") {
             tls_key = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--ws-fn=") {
+            ws_fn = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--sign=") {
+            sign_key = Some(v.to_string());
+        } else if let Some(v) = arg.strip_prefix("--pubkey=") {
+            pubkey = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--record-failures=") {
             record_failures = Some(v.to_string());
         } else if let Some(v) = arg.strip_prefix("--body=") {
@@ -447,6 +459,9 @@ pub fn parse_args(raw: &[String], version_line: &str) -> Result<ParseOutcome, St
         keep_alive,
         tls_cert,
         tls_key,
+        ws_fn,
+        sign_key,
+        pubkey,
         record_failures,
         body_override,
         extra_target,

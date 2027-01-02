@@ -100,6 +100,7 @@ fn handle(req: HttpReq) -> HttpResp {
         record_failures_dir: None,
         access_logs: false,
         handler_name: "handle".to_string(),
+        ws_handler_name: None,
     };
     let err = serve_flb(flb, 0, cfg, Arc::new(AtomicBool::new(false)), |_| {}).unwrap_err();
     assert!(err.contains("--features tls"), "got: {}", err);

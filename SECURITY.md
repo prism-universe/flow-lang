@@ -12,7 +12,10 @@ Flow's capability sandbox (`fs.read`, `fs.write`, `net.http`, `env.read`, `ffi.c
 - `std/hash` provides constant-time `const_time_eq` and `verify_hmac_sha256` for webhook signature verification.
 - `std/sqlite` disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) and offers parameterized queries (`db_exec_params`, `db_query_params`).
 - `flow verify` emits tamper-evident `source_sha256` Trust Receipts flagging `UNBOUNDED` fuel, transitive `function_effects`, `trust_overrides`, and any `extern "cmd:"` VM escapes; `--strict-policy` fails closed (exit code `4`) before execution on undeclared capabilities.
-- Proof-Carrying Bytecode (`.flb` / `FLB2`) enforces exact compiler version, SHA-256 payload digest, and strict `verify_bytecode()` before execution (exit code `4` on tampering).
+- Proof-Carrying Bytecode (`.flb` / `FLB2`) enforces exact compiler version, SHA-256 payload digest, explicit ABI version diagnostics, and strict `verify_bytecode()` before execution (exit code `4` on tampering).
+- Optional Ed25519 signing (`--features crypto`, included in `full`) appends a 101-byte `FSIG` trailer covering the entire `FLB2` core; `flow build --sign` refuses double-signing, `flow keygen` writes private keys with `create_new(true)` and Unix `0600` permissions, `flow verify` auto-verifies any present `FSIG` trailer and enforces `--strict-policy`, and `flow run --pubkey=` enforces verified author provenance (exit code `4` on failure).
+- `std/wasm` enforces configurable fuel (`wasm_fuel`) **and** `wasmi::StoreLimitsBuilder` linear-memory/table/instance caps (`wasm_max_mem_bytes`, default `64 MiB`) across all 5 `wasm_call_*` functions.
+- `flow serve` WebSocket upgrades (`--ws-fn=`) enforce strict RFC 4648 base64 key padding bits, client masking, fragmented message size caps, RFC 6455 close codes (`1002`/`1007`/`1008`/`1009`), dedicated `active_ws` caps, per-message rate limits, TLS pre-handshake timeouts, and `T025` auto-tainting on `WsMsg`.
 - Deterministic `--replay` traces hash request args with `args_sha256` (no plaintext args on disk), cap at `100,000` events / `4 MB` per entry, and fail closed with exit code `5` (`R010`) on drift.
 - `extern "cmd:..."`, `cmd-raw:`, and pooled NDJSON `cmd-worker:` run after `env_clear()` (forwarding only minimal OS essentials plus keys explicitly granted via `--allow-env`), enforce `cmd_timeout_ms` / `FLOW_CMD_TIMEOUT_MS` (default `5,000 ms`) and a `4 MB` stdout cap, and reject non-finite floats (`NaN`/`Infinity`) and closures (`T019`), though granted host commands still run outside the VM sandbox.
 - `flow add` never runs `postinstall` scripts and blocks silent capability escalation unless `--trust` is passed.
@@ -31,6 +34,6 @@ Report privately via **GitHub Security Advisories** (`Security` tab → *Report 
 ## Supported Versions
 | Version | Supported |
 | :--- | :--- |
-| `1.4.8` | Yes |
-| `1.4.0–1.4.5` | Security fixes only (upgrade to `1.4.8`) |
-| `< 1.4` | No (upgrade to `1.4.8`) |
+| `1.5.0` | Yes |
+| `1.4.x` | Security fixes only (upgrade to `1.5.0`) |
+| `< 1.4` | No (upgrade to `1.5.0`) |

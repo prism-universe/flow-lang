@@ -19,7 +19,58 @@ pub fn enabled_features() -> Vec<String> {
     feats.push("ai".to_string());
     #[cfg(feature = "tls")]
     feats.push("tls".to_string());
+    #[cfg(feature = "crypto")]
+    feats.push("crypto".to_string());
     feats
+}
+
+/// Returns the Cargo feature required by a builtin name (if any).
+pub fn required_feature_for_builtin(name: &str) -> Option<&'static str> {
+    match name {
+        "regex_match" | "regex_find" | "regex_find_all" | "regex_replace" | "regex_captures" => Some("regex"),
+        "http_get" | "http_post" | "http_request" | "http_get_headers" | "http_post_json"
+        | "http_fetch" | "http_fetch_retry" | "http_batch" => Some("http"),
+        "db_exec" | "db_query" | "db_exec_params" | "db_query_params" => Some("sqlite"),
+        "wasm_call_i64" | "wasm_call_str" | "wasm_call_f64" | "wasm_call_f64_list" | "wasm_call_bytes" => Some("wasm"),
+        "ai_complete" | "ai_json" => Some("ai"),
+        _ => None,
+    }
+}
+
+/// Returns sorted unique Cargo features needed by `builtins` that are NOT compiled into this binary.
+pub fn missing_features_for_builtins(builtins: &[String]) -> Vec<String> {
+    let enabled = enabled_features();
+    let mut missing = std::collections::BTreeSet::new();
+    for b in builtins {
+        if let Some(feat) = required_feature_for_builtin(b) {
+            if !enabled.iter().any(|e| e == feat) {
+                missing.insert(feat.to_string());
+            }
+        }
+    }
+    missing.into_iter().collect()
+}
+
+/// Formats an actionable install/rebuild hint for missing slim-vs-full features.
+pub fn format_feature_install_hint(missing: &[String]) -> String {
+    if missing.is_empty() {
+        return String::new();
+    }
+    let joined = missing.join(",");
+    let needs_full = missing
+        .iter()
+        .all(|f| matches!(f.as_str(), "http" | "regex" | "sqlite" | "wasm" | "ai"));
+    if needs_full {
+        format!(
+            "Missing optional feature(s) [{}] in this slim build. Install full binary (Windows: `$env:FLOW_VARIANT=\"full\"; irm .../install.ps1 | iex`, Unix: `curl .../install.sh | sh -s -- --full`) or rebuild with `--features {}`.",
+            joined, joined
+        )
+    } else {
+        format!(
+            "Missing optional feature(s) [{}] in this build. Rebuild with: `cargo build --release --manifest-path flow-rs/Cargo.toml --features {}`.",
+            joined, joined
+        )
+    }
 }
 
 // ==================== std/regex (--features regex) ====================
@@ -542,6 +593,10 @@ pub fn http_fetch_retry(
 
     for attempt in 1..=attempts {
         let val = http_fetch(vm, method, url, headers, body);
+        let is_idempotent = matches!(
+            method.to_ascii_uppercase().as_str(),
+            "GET" | "HEAD" | "PUT" | "DELETE" | "OPTIONS"
+        );
         let should_retry = match &val {
             Value::Variant { tag: 0, payload, .. } => {
                 if let Value::Map(m) = payload.as_ref() {
@@ -549,21 +604,30 @@ pub fn http_fetch_retry(
                         Value::Str(s) => s.parse::<u16>().ok(),
                         _ => None,
                     });
-                    matches!(status, Some(429 | 502 | 503 | 504))
+                    if is_idempotent {
+                        matches!(status, Some(429 | 502 | 503 | 504))
+                    } else {
+                        // Non-idempotent POST/PATCH: only retry explicit 429 rate-limit responses.
+                        matches!(status, Some(429))
+                    }
                 } else {
                     false
                 }
             }
             Value::Variant { tag: 1, payload, .. } => {
-                // Do not retry policy/SSRF/scheme denials.
-                match payload.as_ref() {
-                    Value::Str(msg) => {
-                        !msg.contains("Permission denied")
-                            && !msg.contains("Redirect blocked")
-                            && !msg.contains("Unsupported URL scheme")
-                            && !msg.contains("Invalid URL")
+                // Only retry transport failures on idempotent methods; never retry policy/SSRF denials.
+                if !is_idempotent {
+                    false
+                } else {
+                    match payload.as_ref() {
+                        Value::Str(msg) => {
+                            !msg.contains("Permission denied")
+                                && !msg.contains("Redirect blocked")
+                                && !msg.contains("Unsupported URL scheme")
+                                && !msg.contains("Invalid URL")
+                        }
+                        _ => false,
                     }
-                    _ => false,
                 }
             }
             _ => false,
@@ -881,29 +945,44 @@ pub fn db_query_params(vm: &FlowVM, path: &str, _sql: &str, _params: &[Value]) -
 // ==================== std/wasm (--features wasm) ====================
 
 #[cfg(feature = "wasm")]
+fn instantiate_wasm_sandbox(
+    vm: &FlowVM,
+    path: &str,
+) -> Result<(wasmi::Store<wasmi::StoreLimits>, wasmi::Instance), String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed reading WASM module {:?}: {}", path, e))?;
+    let mut config = wasmi::Config::default();
+    config.consume_fuel(true);
+    let engine = wasmi::Engine::new(&config);
+    let module = wasmi::Module::new(&engine, &bytes)
+        .map_err(|e| format!("WASM compile error: {}", e))?;
+    let limits = wasmi::StoreLimitsBuilder::new()
+        .memory_size(vm.wasm_max_mem_bytes)
+        .table_elements(10_000)
+        .instances(1)
+        .memories(1)
+        .tables(2)
+        .build();
+    let mut store = wasmi::Store::new(&engine, limits);
+    store.limiter(|lim| lim);
+    store
+        .set_fuel(vm.wasm_fuel)
+        .map_err(|e| format!("WASM fuel error: {}", e))?;
+    let linker = <wasmi::Linker<wasmi::StoreLimits>>::new(&engine);
+    let instance = linker
+        .instantiate_and_start(&mut store, &module)
+        .map_err(|e| format!("WASM instantiate error: {}", e))?;
+    Ok((store, instance))
+}
+
+#[cfg(feature = "wasm")]
 pub fn wasm_call_i64(vm: &FlowVM, path: &str, func_name: &str, args: &[Value]) -> Value {
     if let Some(msg) = vm.policy.check_wasm(path) {
         return vm.make_err(msg);
     }
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => return vm.make_err(format!("Failed reading WASM module {:?}: {}", path, e)),
-    };
-    let mut config = wasmi::Config::default();
-    config.consume_fuel(true);
-    let engine = wasmi::Engine::new(&config);
-    let module = match wasmi::Module::new(&engine, &bytes) {
-        Ok(m) => m,
-        Err(e) => return vm.make_err(format!("WASM compile error: {}", e)),
-    };
-    let mut store = wasmi::Store::new(&engine, ());
-    if let Err(e) = store.set_fuel(vm.wasm_fuel) {
-        return vm.make_err(format!("WASM fuel error: {}", e));
-    }
-    let linker = <wasmi::Linker<()>>::new(&engine);
-    let instance = match linker.instantiate_and_start(&mut store, &module) {
-        Ok(inst) => inst,
-        Err(e) => return vm.make_err(format!("WASM instantiate error: {}", e)),
+    let (mut store, instance) = match instantiate_wasm_sandbox(vm, path) {
+        Ok(pair) => pair,
+        Err(msg) => return vm.make_err(msg),
     };
     let func = match instance.get_func(&store, func_name) {
         Some(f) => f,
@@ -939,28 +1018,13 @@ pub fn wasm_call_i64(vm: &FlowVM, path: &str, _func_name: &str, _args: &[Value])
 /// and `<func>(ptr: i32, len: i32) -> i64` packing `(out_ptr << 32) | out_len`.
 #[cfg(feature = "wasm")]
 pub fn wasm_call_str(vm: &FlowVM, path: &str, func_name: &str, input: &str) -> Value {
+    const MAX_WASM_STR_BYTES: usize = 4 * 1024 * 1024;
     if let Some(msg) = vm.policy.check_wasm(path) {
         return vm.make_err(msg);
     }
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(e) => return vm.make_err(format!("Failed reading WASM module {:?}: {}", path, e)),
-    };
-    let mut config = wasmi::Config::default();
-    config.consume_fuel(true);
-    let engine = wasmi::Engine::new(&config);
-    let module = match wasmi::Module::new(&engine, &bytes) {
-        Ok(m) => m,
-        Err(e) => return vm.make_err(format!("WASM compile error: {}", e)),
-    };
-    let mut store = wasmi::Store::new(&engine, ());
-    if let Err(e) = store.set_fuel(vm.wasm_fuel) {
-        return vm.make_err(format!("WASM fuel error: {}", e));
-    }
-    let linker = <wasmi::Linker<()>>::new(&engine);
-    let instance = match linker.instantiate_and_start(&mut store, &module) {
-        Ok(inst) => inst,
-        Err(e) => return vm.make_err(format!("WASM instantiate error: {}", e)),
+    let (mut store, instance) = match instantiate_wasm_sandbox(vm, path) {
+        Ok(pair) => pair,
+        Err(msg) => return vm.make_err(msg),
     };
     let memory = match instance.get_memory(&store, "memory") {
         Some(m) => m,
@@ -990,6 +1054,9 @@ pub fn wasm_call_str(vm: &FlowVM, path: &str, func_name: &str, input: &str) -> V
     };
     let out_ptr = (packed >> 32) as usize;
     let out_len = (packed & 0xffff_ffff) as usize;
+    if out_len > MAX_WASM_STR_BYTES {
+        return vm.make_err(format!("WASM output string ({} bytes) exceeds limit", out_len));
+    }
     let mut out_buf = vec![0u8; out_len];
     if let Err(e) = memory.read(&store, out_ptr, &mut out_buf) {
         return vm.make_err(format!("WASM memory read out of bounds: {}", e));
@@ -1002,6 +1069,189 @@ pub fn wasm_call_str(vm: &FlowVM, path: &str, func_name: &str, input: &str) -> V
 
 #[cfg(not(feature = "wasm"))]
 pub fn wasm_call_str(vm: &FlowVM, path: &str, _func_name: &str, _input: &str) -> Value {
+    if let Some(msg) = vm.policy.check_wasm(path) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'wasm' not enabled in this build. Rebuild with: cargo build --release --features wasm")
+}
+
+/// Float ABI: invokes exported `<func>(f64...) -> f64|f32` inside the fuel- & memory-metered WASM sandbox.
+#[cfg(feature = "wasm")]
+pub fn wasm_call_f64(vm: &FlowVM, path: &str, func_name: &str, args: &[Value]) -> Value {
+    if let Some(msg) = vm.policy.check_wasm(path) {
+        return vm.make_err(msg);
+    }
+    let (mut store, instance) = match instantiate_wasm_sandbox(vm, path) {
+        Ok(pair) => pair,
+        Err(msg) => return vm.make_err(msg),
+    };
+    let func = match instance.get_func(&store, func_name) {
+        Some(f) => f,
+        None => return vm.make_err(format!("WASM export not found: {:?}", func_name)),
+    };
+    let params: Vec<wasmi::Val> = args
+        .iter()
+        .map(|v| match v {
+            Value::Float(f) => wasmi::Val::F64((*f).into()),
+            Value::Int(i) => wasmi::Val::F64((*i as f64).into()),
+            _ => wasmi::Val::F64(0.0f64.into()),
+        })
+        .collect();
+    let mut results = vec![wasmi::Val::F64(0.0f64.into())];
+    if let Err(e) = func.call(&mut store, &params, &mut results) {
+        return vm.make_err(format!("WASM execution error: {}", e));
+    }
+    match results.first() {
+        Some(wasmi::Val::F64(f)) => vm.make_ok(Value::Float(f.to_float())),
+        Some(wasmi::Val::F32(f)) => vm.make_ok(Value::Float(f.to_float() as f64)),
+        other => vm.make_err(format!("Unexpected WASM return value (expected f64/f32): {:?}", other)),
+    }
+}
+
+#[cfg(not(feature = "wasm"))]
+pub fn wasm_call_f64(vm: &FlowVM, path: &str, _func_name: &str, _args: &[Value]) -> Value {
+    if let Some(msg) = vm.policy.check_wasm(path) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'wasm' not enabled in this build. Rebuild with: cargo build --release --features wasm")
+}
+
+/// Linear-memory `List<Float>` ABI: module exports `memory`, optional `alloc(byte_len: i32) -> i32`,
+/// and `<func>(ptr: i32, count: i32) -> i64` packing `(out_ptr << 32) | out_count` of little-endian `f64`s.
+#[cfg(feature = "wasm")]
+pub fn wasm_call_f64_list(vm: &FlowVM, path: &str, func_name: &str, input: &[Value]) -> Value {
+    const MAX_WASM_F64_COUNT: usize = 512 * 1024; // 4 MiB
+    if let Some(msg) = vm.policy.check_wasm(path) {
+        return vm.make_err(msg);
+    }
+    if input.len() > MAX_WASM_F64_COUNT {
+        return vm.make_err(format!("WASM float list exceeds {} element limit", MAX_WASM_F64_COUNT));
+    }
+    let mut in_bytes = Vec::with_capacity(input.len() * 8);
+    for v in input {
+        let f = match v {
+            Value::Float(x) => *x,
+            Value::Int(i) => *i as f64,
+            _ => return vm.make_err("wasm_call_f64_list expects List<Float>"),
+        };
+        in_bytes.extend_from_slice(&f.to_le_bytes());
+    }
+    let (mut store, instance) = match instantiate_wasm_sandbox(vm, path) {
+        Ok(pair) => pair,
+        Err(msg) => return vm.make_err(msg),
+    };
+    let Some(memory) = instance.get_memory(&store, "memory") else {
+        return vm.make_err("WASM module must export linear 'memory'");
+    };
+    let in_ptr: i32 = match instance.get_typed_func::<i32, i32>(&store, "alloc") {
+        Ok(alloc) => match alloc.call(&mut store, in_bytes.len() as i32) {
+            Ok(p) => p,
+            Err(e) => return vm.make_err(format!("WASM alloc error: {}", e)),
+        },
+        Err(_) => 0,
+    };
+    if in_ptr < 0 {
+        return vm.make_err("WASM alloc returned negative pointer");
+    }
+    if let Err(e) = memory.write(&mut store, in_ptr as usize, &in_bytes) {
+        return vm.make_err(format!("WASM memory write out of bounds: {}", e));
+    }
+    let func = match instance.get_typed_func::<(i32, i32), i64>(&store, func_name) {
+        Ok(f) => f,
+        Err(e) => return vm.make_err(format!("WASM export {:?} must have signature (i32, i32) -> i64: {}", func_name, e)),
+    };
+    let packed = match func.call(&mut store, (in_ptr, input.len() as i32)) {
+        Ok(v) => v as u64,
+        Err(e) => return vm.make_err(format!("WASM execution error: {}", e)),
+    };
+    let out_ptr = (packed >> 32) as usize;
+    let out_count = (packed & 0xffff_ffff) as usize;
+    if out_count > MAX_WASM_F64_COUNT {
+        return vm.make_err(format!("WASM output float count {} exceeds limit", out_count));
+    }
+    let Some(byte_len) = out_count.checked_mul(8) else {
+        return vm.make_err("WASM output float byte length overflow");
+    };
+    let mut out_buf = vec![0u8; byte_len];
+    if let Err(e) = memory.read(&store, out_ptr, &mut out_buf) {
+        return vm.make_err(format!("WASM memory read out of bounds: {}", e));
+    }
+    let out_vals: Vec<Value> = out_buf
+        .chunks_exact(8)
+        .map(|c| Value::Float(f64::from_le_bytes(c.try_into().unwrap())))
+        .collect();
+    vm.make_ok(Value::List(out_vals))
+}
+
+#[cfg(not(feature = "wasm"))]
+pub fn wasm_call_f64_list(vm: &FlowVM, path: &str, _func_name: &str, _input: &[Value]) -> Value {
+    if let Some(msg) = vm.policy.check_wasm(path) {
+        return vm.make_err(msg);
+    }
+    vm.make_err("Feature 'wasm' not enabled in this build. Rebuild with: cargo build --release --features wasm")
+}
+
+/// Linear-memory binary bytes ABI (`List<Int>` with values `0..=255`).
+/// Module exports `memory`, optional `alloc(len: i32) -> i32`, and `<func>(ptr: i32, len: i32) -> i64`
+/// packing `(out_ptr << 32) | out_len`. (Records compose via `wasm_call_str` + `json_stringify`.)
+#[cfg(feature = "wasm")]
+pub fn wasm_call_bytes(vm: &FlowVM, path: &str, func_name: &str, input: &[Value]) -> Value {
+    const MAX_WASM_BYTES: usize = 4 * 1024 * 1024;
+    if let Some(msg) = vm.policy.check_wasm(path) {
+        return vm.make_err(msg);
+    }
+    if input.len() > MAX_WASM_BYTES {
+        return vm.make_err(format!("WASM byte buffer exceeds {} byte limit", MAX_WASM_BYTES));
+    }
+    let mut in_bytes = Vec::with_capacity(input.len());
+    for v in input {
+        match v {
+            Value::Int(b) if (0..=255).contains(b) => in_bytes.push(*b as u8),
+            _ => return vm.make_err("wasm_call_bytes expects List<Int> with values in 0..=255"),
+        }
+    }
+    let (mut store, instance) = match instantiate_wasm_sandbox(vm, path) {
+        Ok(pair) => pair,
+        Err(msg) => return vm.make_err(msg),
+    };
+    let Some(memory) = instance.get_memory(&store, "memory") else {
+        return vm.make_err("WASM module must export linear 'memory'");
+    };
+    let in_ptr: i32 = match instance.get_typed_func::<i32, i32>(&store, "alloc") {
+        Ok(alloc) => match alloc.call(&mut store, in_bytes.len() as i32) {
+            Ok(p) => p,
+            Err(e) => return vm.make_err(format!("WASM alloc error: {}", e)),
+        },
+        Err(_) => 0,
+    };
+    if in_ptr < 0 {
+        return vm.make_err("WASM alloc returned negative pointer");
+    }
+    if let Err(e) = memory.write(&mut store, in_ptr as usize, &in_bytes) {
+        return vm.make_err(format!("WASM memory write out of bounds: {}", e));
+    }
+    let func = match instance.get_typed_func::<(i32, i32), i64>(&store, func_name) {
+        Ok(f) => f,
+        Err(e) => return vm.make_err(format!("WASM export {:?} must have signature (i32, i32) -> i64: {}", func_name, e)),
+    };
+    let packed = match func.call(&mut store, (in_ptr, in_bytes.len() as i32)) {
+        Ok(v) => v as u64,
+        Err(e) => return vm.make_err(format!("WASM execution error: {}", e)),
+    };
+    let out_ptr = (packed >> 32) as usize;
+    let out_len = (packed & 0xffff_ffff) as usize;
+    if out_len > MAX_WASM_BYTES {
+        return vm.make_err(format!("WASM output buffer ({} bytes) exceeds limit", out_len));
+    }
+    let mut out_buf = vec![0u8; out_len];
+    if let Err(e) = memory.read(&store, out_ptr, &mut out_buf) {
+        return vm.make_err(format!("WASM memory read out of bounds: {}", e));
+    }
+    vm.make_ok(Value::List(out_buf.into_iter().map(|b| Value::Int(b as i64)).collect()))
+}
+
+#[cfg(not(feature = "wasm"))]
+pub fn wasm_call_bytes(vm: &FlowVM, path: &str, _func_name: &str, _input: &[Value]) -> Value {
     if let Some(msg) = vm.policy.check_wasm(path) {
         return vm.make_err(msg);
     }

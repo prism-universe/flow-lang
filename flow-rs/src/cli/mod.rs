@@ -19,7 +19,7 @@ use flow::compiler::BytecodeCompiler;
 use flow::config::{init_project_with_options, load_flow_toml};
 use flow::effects::infer_effects;
 use flow::error::{json_escape, FlowError, SourceSpan};
-use flow::flb::{read_flb, write_flb};
+use flow::flb::read_flb;
 use flow::fmt::format_source_preserving_comments;
 use flow::interop::{json_to_value, value_to_json_strict, ExternAdapterSpec};
 use flow::lexer::Lexer;
@@ -497,6 +497,103 @@ pub(crate) fn format_trust_receipt_human(script_path: &str, r: &TrustReceipt) ->
     )
 }
 
+fn resolve_pubkey_hex(pub_arg: &str) -> Result<String, FlowError> {
+    let p = std::path::Path::new(pub_arg);
+    if p.exists() {
+        let s = fs::read_to_string(p).map_err(|e| {
+            FlowError::new("IOError", "I001", format!("Failed reading public key file {:?}: {}", pub_arg, e), None)
+        })?;
+        return Ok(s.trim().to_string());
+    }
+    // Treat path-like arguments that do not exist as missing files rather than raw hex strings.
+    let looks_like_path = pub_arg.contains('/')
+        || pub_arg.contains('\\')
+        || pub_arg.ends_with(".pub")
+        || pub_arg.ends_with(".key");
+    if looks_like_path {
+        return Err(FlowError::new("IOError", "I001", format!("Public key file not found: {}", pub_arg), None));
+    }
+    Ok(pub_arg.trim().to_string())
+}
+
+fn collect_missing_features(program: &Program) -> Vec<String> {
+    let mut called = Vec::new();
+    for item in &program.items {
+        fn scan_b(b: &flow::ast::Block, out: &mut Vec<String>) {
+            for it in &b.items {
+                match it {
+                    flow::ast::BlockItem::Let(l) => scan_e(&l.value, out),
+                    flow::ast::BlockItem::Assign { value, .. } => scan_e(value, out),
+                    flow::ast::BlockItem::Expr(e) => scan_e(e, out),
+                }
+            }
+        }
+        fn scan_e(e: &flow::ast::Expr, out: &mut Vec<String>) {
+            match e {
+                flow::ast::Expr::Call { callee, args, .. } => {
+                    if let flow::ast::Expr::Ident { name, .. } = callee.as_ref() {
+                        out.push(name.clone());
+                    }
+                    scan_e(callee, out);
+                    for a in args { scan_e(a, out); }
+                }
+                flow::ast::Expr::Pipe { left, target, .. } => {
+                    scan_e(left, out);
+                    scan_e(target, out);
+                }
+                flow::ast::Expr::Ident { name, .. } => out.push(name.clone()),
+                flow::ast::Expr::Binary { left, right, .. } => { scan_e(left, out); scan_e(right, out); }
+                flow::ast::Expr::Unary { operand, .. } | flow::ast::Expr::Try { expr: operand, .. } | flow::ast::Expr::Field { target: operand, .. } => scan_e(operand, out),
+                flow::ast::Expr::Index { target, index, .. } => { scan_e(target, out); scan_e(index, out); }
+                flow::ast::Expr::List { elements, .. } => { for x in elements { scan_e(x, out); } }
+                flow::ast::Expr::RecordLit { base, fields, .. } => {
+                    if let Some(b) = base { scan_e(b, out); }
+                    for f in fields { scan_e(&f.value, out); }
+                }
+                flow::ast::Expr::Block(b) | flow::ast::Expr::DryRun { body: b, .. } | flow::ast::Expr::Sandbox { body: b, .. } => scan_b(b, out),
+                flow::ast::Expr::If { cond, then_block, else_branch, .. } => {
+                    scan_e(cond, out);
+                    scan_b(then_block, out);
+                    match else_branch {
+                        Some(flow::ast::ElseBranch::Block(b)) => scan_b(b, out),
+                        Some(flow::ast::ElseBranch::If(ei)) => scan_e(ei, out),
+                        None => {}
+                    }
+                }
+                flow::ast::Expr::Match { subject, arms, .. } => {
+                    scan_e(subject, out);
+                    for a in arms {
+                        match &a.body {
+                            flow::ast::ArmBody::Block(b) => scan_b(b, out),
+                            flow::ast::ArmBody::Expr(ex) => scan_e(ex, out),
+                        }
+                    }
+                }
+                flow::ast::Expr::Lambda { body, .. } => match body.as_ref() {
+                    flow::ast::ArmBody::Block(b) => scan_b(b, out),
+                    flow::ast::ArmBody::Expr(ex) => scan_e(ex, out),
+                },
+                flow::ast::Expr::For { iter, body, .. } => { scan_e(iter, out); scan_b(body, out); }
+                flow::ast::Expr::Loop { max_iters, body, else_branch, .. } => {
+                    scan_e(max_iters, out);
+                    scan_b(body, out);
+                    if let Some(eb) = else_branch { scan_b(eb, out); }
+                }
+                flow::ast::Expr::Break { value: Some(v), .. } => scan_e(v, out),
+                _ => {}
+            }
+        }
+        match item {
+            TopItem::Fn(f) => scan_b(&f.body, &mut called),
+            TopItem::Let(l) => scan_e(&l.value, &mut called),
+            TopItem::Expr(e) => scan_e(e, &mut called),
+            TopItem::Test(t) => scan_b(&t.body, &mut called),
+            _ => {}
+        }
+    }
+    stdlib_ext::missing_features_for_builtins(&called)
+}
+
 fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeChecker) -> String {
     let proofs_json: Vec<String> = checker
         .contract_proofs
@@ -559,8 +656,9 @@ fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeCh
             )
         })
         .collect();
+    let missing_feats = collect_missing_features(program);
     format!(
-        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"counterexamples\":[{}],\"warnings\":[{}],\"trust_overrides\":[{}],\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
+        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"missing_features\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"counterexamples\":[{}],\"warnings\":[{}],\"trust_overrides\":[{}],\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
         json_escape(&receipt.source_sha256),
         if receipt.policy_ok { "true" } else { "false" },
         if receipt.max_steps.is_some() { "true" } else { "false" },
@@ -570,6 +668,7 @@ fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeCh
         json_str_array(&receipt.required_capabilities),
         json_str_array(&receipt.allowed_capabilities),
         json_str_array(&receipt.missing_capabilities),
+        json_str_array(&missing_feats),
         json_str_array(&receipt.required_ffi),
         fn_eff_entries.join(","),
         witness_json.join(","),
@@ -711,6 +810,7 @@ pub fn run() -> ExitCode {
                 record_failures_dir: args.record_failures.clone(),
                 access_logs: true,
                 handler_name: args.fn_name.clone().unwrap_or_else(|| "handle".to_string()),
+                ws_handler_name: args.ws_fn.clone(),
             };
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             flow::server::install_shutdown_signal(stop.clone());
@@ -848,6 +948,52 @@ pub fn run() -> ExitCode {
                 ExitCode::from(EXIT_OK)
             };
         }
+        "keygen" => {
+            let prefix = args.out_path.clone().unwrap_or_else(|| "flow".to_string());
+            match flow::flb::ed25519_keygen() {
+                Ok((priv_hex, pub_hex)) => {
+                    let key_path = format!("{}.ed25519.key", prefix);
+                    let pub_path = format!("{}.ed25519.pub", prefix);
+                    let mut opts = fs::OpenOptions::new();
+                    opts.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    let mut kf = match opts.open(&key_path) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            eprintln!("Failed creating private key {} (refusing to overwrite existing key): {}", key_path, e);
+                            return ExitCode::from(EXIT_RUNTIME);
+                        }
+                    };
+                    if let Err(e) = kf.write_all(format!("{}\n", priv_hex).as_bytes()) {
+                        eprintln!("Failed writing private key {}: {}", key_path, e);
+                        return ExitCode::from(EXIT_RUNTIME);
+                    }
+                    if let Err(e) = fs::write(&pub_path, format!("{}\n", pub_hex)) {
+                        eprintln!("Failed writing public key {}: {}", pub_path, e);
+                        return ExitCode::from(EXIT_RUNTIME);
+                    }
+                    if args.json {
+                        println!(
+                            "{{\"ok\":true,\"algorithm\":\"ed25519\",\"private_key\":{},\"public_key\":{},\"pubkey_hex\":{}}}",
+                            json_escape(&key_path),
+                            json_escape(&pub_path),
+                            json_escape(&pub_hex)
+                        );
+                    } else {
+                        println!("Generated Ed25519 keypair:\n  Private: {}\n  Public:  {}\n  Pubkey:  {}", key_path, pub_path, pub_hex);
+                    }
+                    return ExitCode::from(EXIT_OK);
+                }
+                Err(msg) => {
+                    eprintln!("keygen error: {}", msg);
+                    return ExitCode::from(EXIT_RUNTIME);
+                }
+            }
+        }
         "bind" if args.from_py.is_some() || args.from_dts.is_some() => {
             let (path, is_py) = if let Some(ref p) = args.from_py {
                 (p.as_str(), true)
@@ -947,7 +1093,76 @@ pub fn run() -> ExitCode {
                 return ExitCode::from(EXIT_POLICY);
             }
         };
+        let raw_bytes = match fs::read(&file_path) {
+            Ok(b) => b,
+            Err(e) => {
+                print_err(&FlowError::new("IOError", "I001", format!("Failed reading {}: {}", file_path, e), None), None, args.json);
+                return ExitCode::from(EXIT_USAGE);
+            }
+        };
+        // Enforce explicit `--pubkey=` on BOTH `flow run` and `flow verify`,
+        // and auto-verify any embedded `FSIG` trailer during `flow verify`.
+        let mut verified_sig: Option<flow::flb::FlbSignatureInfo> = None;
+        if let Some(ref pub_arg) = args.pubkey {
+            let pub_hex = match resolve_pubkey_hex(pub_arg) {
+                Ok(h) => h,
+                Err(err) => {
+                    print_err(&err, None, args.json);
+                    return ExitCode::from(EXIT_USAGE);
+                }
+            };
+            match flow::flb::verify_flb_signature(&raw_bytes, Some(&pub_hex)) {
+                Ok(sig_info) => verified_sig = Some(sig_info),
+                Err(msg) => {
+                    let err = FlowError::new("BytecodeError", "R006", msg, None);
+                    print_err(&err, None, args.json);
+                    return ExitCode::from(EXIT_POLICY);
+                }
+            }
+        } else if args.command == "verify" && flow::flb::has_flb_signature(&raw_bytes) {
+            #[cfg(feature = "crypto")]
+            match flow::flb::verify_flb_signature(&raw_bytes, None) {
+                Ok(sig_info) => verified_sig = Some(sig_info),
+                Err(msg) => {
+                    let err = FlowError::new("BytecodeError", "R006", msg, None);
+                    print_err(&err, None, args.json);
+                    return ExitCode::from(EXIT_POLICY);
+                }
+            }
+            #[cfg(not(feature = "crypto"))]
+            if !args.json {
+                eprintln!("Warning: bundle contains an Ed25519 FSIG trailer, but this binary lacks --features crypto (signature not cryptographically verified).");
+            }
+        }
         if args.command == "verify" {
+            if args.strict_policy {
+                if let Ok(flow::stdlib::JsonVal::Obj(obj)) = parse_json(&bundle.receipt_json) {
+                    if let Some(flow::stdlib::JsonVal::Bool(false)) = obj.get("policy_ok") {
+                        let err = FlowError::new(
+                            "PolicyError",
+                            "R006",
+                            "Strict policy check failed for .flb bundle (embedded receipt reports policy_ok: false)",
+                            None,
+                        );
+                        print_err(&err, None, args.json);
+                        return ExitCode::from(EXIT_POLICY);
+                    }
+                }
+            }
+            if let Some(sig_info) = verified_sig {
+                if args.json {
+                    println!(
+                        "{{\"ok\":true,\"signature_verified\":true,\"algorithm\":{},\"signer_pubkey\":{},\"receipt\":{}}}",
+                        json_escape(&sig_info.algorithm),
+                        json_escape(&sig_info.pubkey_hex),
+                        bundle.receipt_json
+                    );
+                } else {
+                    println!("Ed25519 signature VERIFIED (signer: {})", sig_info.pubkey_hex);
+                    println!("{}", bundle.receipt_json);
+                }
+                return ExitCode::from(EXIT_OK);
+            }
             println!("{}", bundle.receipt_json);
             return ExitCode::from(EXIT_OK);
         }
@@ -1131,6 +1346,10 @@ pub fn run() -> ExitCode {
                     for ow in flow::contracts::collect_overflow_warnings(&program) {
                         println!("Warning (line {}): {}", ow.span.line, ow.message);
                     }
+                    let missing_feats = collect_missing_features(&program);
+                    if !missing_feats.is_empty() {
+                        println!("Hint: {}", stdlib_ext::format_feature_install_hint(&missing_feats));
+                    }
                 }
                 if args.strict_policy && !receipt.policy_ok {
                     return Err(FlowError::new(
@@ -1160,11 +1379,29 @@ pub fn run() -> ExitCode {
                     let p = std::path::Path::new(&file_path);
                     p.with_extension("flb").to_string_lossy().to_string()
                 });
-                write_flb(&out_file, &module, &receipt_json, result_tid).map_err(|e| {
+                let mut flb_bytes = flow::flb::encode_flb(&module, &receipt_json, result_tid).map_err(|e| {
                     FlowError::new("BytecodeError", "R006", e, None)
                 })?;
+                let mut signed_pubkey: Option<String> = None;
+                if let Some(ref key_path) = args.sign_key {
+                    let key_hex = fs::read_to_string(key_path).map_err(|e| {
+                        FlowError::new("IOError", "I001", format!("Failed reading signing key {}: {}", key_path, e), None)
+                    })?;
+                    flb_bytes = flow::flb::sign_flb_bytes(&flb_bytes, key_hex.trim()).map_err(|e| {
+                        FlowError::new("BytecodeError", "R006", e, None)
+                    })?;
+                    if let Ok(b) = flow::flb::decode_flb(&flb_bytes) {
+                        signed_pubkey = b.signature.map(|s| s.pubkey_hex);
+                    }
+                }
+                fs::write(&out_file, &flb_bytes).map_err(|e| {
+                    FlowError::new("BytecodeError", "R006", format!("Failed writing FLB {}: {}", out_file, e), None)
+                })?;
                 if args.json {
-                    println!("{{\"ok\":true,\"output\":{},\"receipt\":{}}}", json_escape(&out_file), receipt_json);
+                    let sig_json = signed_pubkey.as_deref().map(json_escape).unwrap_or_else(|| "null".to_string());
+                    println!("{{\"ok\":true,\"output\":{},\"signer_pubkey\":{},\"receipt\":{}}}", json_escape(&out_file), sig_json, receipt_json);
+                } else if let Some(pk) = signed_pubkey {
+                    println!("Built & signed {} (Ed25519 pubkey: {}…, {} proven, {} runtime)", out_file, &pk[..16.min(pk.len())], receipt.proven_count, receipt.runtime_count);
                 } else {
                     println!("Built {} ({} proven, {} runtime)", out_file, receipt.proven_count, receipt.runtime_count);
                 }

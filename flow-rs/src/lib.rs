@@ -20,6 +20,7 @@ pub mod lsp;
 pub mod parser;
 pub mod pkg;
 pub mod server;
+pub mod ws;
 pub mod stdlib;
 pub mod stdlib_ext;
 pub mod stdlib_pure;

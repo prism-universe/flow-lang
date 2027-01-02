@@ -296,6 +296,7 @@ pub struct FlowVM<'a> {
     #[cfg(not(target_arch = "wasm32"))]
     pub deadline: Option<std::time::Instant>,
     pub wasm_fuel: u64,
+    pub wasm_max_mem_bytes: usize,
     pub result_type_id: u16,
     pub mock_clock_ms: Option<i64>,
     pub extern_specs: HashMap<String, ExternAdapterSpec>,
@@ -332,6 +333,7 @@ impl<'a> FlowVM<'a> {
             #[cfg(not(target_arch = "wasm32"))]
             deadline: None,
             wasm_fuel: 1_000_000,
+            wasm_max_mem_bytes: 64 * 1024 * 1024,
             result_type_id: 0,
             mock_clock_ms: None,
             extern_specs: HashMap::new(),
@@ -427,6 +429,12 @@ impl<'a> FlowVM<'a> {
 
     pub fn set_wasm_fuel(&mut self, fuel: u64) {
         self.wasm_fuel = fuel;
+    }
+
+    pub fn set_wasm_max_mem_bytes(&mut self, bytes: usize) {
+        if bytes > 0 {
+            self.wasm_max_mem_bytes = bytes;
+        }
     }
 
     pub fn now_ms(&self) -> i64 {

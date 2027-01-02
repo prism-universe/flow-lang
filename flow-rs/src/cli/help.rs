@@ -19,7 +19,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         usage: "flow run <file.fl|file.flb> [flags]",
         requires_target: true,
         allowed_flags: &[
-            "--json", "--strict-policy", "--color=",
+            "--json", "--strict-policy", "--color=", "--pubkey=",
             "--allow-all", "--no-fs",
             "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
             "--allow-ffi=", "--allow-db=", "--allow-wasm=",
@@ -31,16 +31,16 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "build",
         aliases: &[],
-        summary: "Compile verified Proof-Carrying Bytecode (.flb / FLB1) with Trust Receipt",
-        usage: "flow build <file.fl> [--out=<file.flb>] [sandbox-flags] [--json]",
+        summary: "Compile verified Proof-Carrying Bytecode (.flb / FLB2) with optional Ed25519 signature",
+        usage: "flow build <file.fl> [--out=<file.flb>] [--sign=<key_file>] [sandbox-flags] [--json]",
         requires_target: true,
         allowed_flags: &[
-            "--json", "--out=", "--color=",
+            "--json", "--out=", "--sign=", "--color=",
             "--allow-all", "--no-fs",
             "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
             "--allow-ffi=", "--allow-db=", "--allow-wasm=", "--max-steps=",
         ],
-        notes: "Bundles compiled bytecode (with proven ensure clauses elided), embedded Trust Receipt JSON, and a SHA-256 payload digest.",
+        notes: "Bundles compiled bytecode (with proven ensure clauses elided), embedded Trust Receipt JSON, SHA-256 payload digest, and optional Ed25519 FSIG trailer (--features crypto).",
     },
     CommandSpec {
         name: "check",
@@ -54,16 +54,25 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "verify",
         aliases: &[],
-        summary: "Emit a tamper-evident Trust Receipt (.fl or .flb) and check policy",
-        usage: "flow verify <file.fl|file.flb> [--strict-policy] [--json] [sandbox-flags]",
+        summary: "Emit a tamper-evident Trust Receipt (.fl or .flb), check policy, and verify Ed25519 signatures",
+        usage: "flow verify <file.fl|file.flb> [--strict-policy] [--pubkey=<file_or_hex>] [--json] [sandbox-flags]",
         requires_target: true,
         allowed_flags: &[
-            "--json", "--strict-policy", "--color=",
+            "--json", "--strict-policy", "--pubkey=", "--color=",
             "--allow-all", "--no-fs",
             "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",
             "--allow-ffi=", "--allow-db=", "--allow-wasm=", "--max-steps=",
         ],
-        notes: "With --strict-policy, exits with code 4 if any required capability is undeclared.",
+        notes: "Exits with code 4 if --strict-policy fails or .flb integrity / Ed25519 signature verification fails.",
+    },
+    CommandSpec {
+        name: "keygen",
+        aliases: &[],
+        summary: "Generate an Ed25519 signing keypair for `flow build --sign` (--features crypto)",
+        usage: "flow keygen [--out=<prefix>] [--json]",
+        requires_target: false,
+        allowed_flags: &["--out=", "--json", "--color="],
+        notes: "Writes <prefix>.ed25519.key (PKCS#8 hex) and <prefix>.ed25519.pub (32-byte raw hex).",
     },
     CommandSpec {
         name: "fix",
@@ -186,7 +195,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         allowed_flags: &[
             "--host=", "--port=", "--max-conns=", "--workers=", "--max-body-bytes=",
             "--header-timeout-ms=", "--body-timeout-ms=", "--rate-limit=", "--no-keep-alive",
-            "--tls-cert=", "--tls-key=",
+            "--tls-cert=", "--tls-key=", "--ws-fn=",
             "--record-failures=", "--fn=", "--json", "--color=",
             "--allow-all", "--no-fs",
             "--allow-read=", "--allow-write=", "--allow-net=", "--allow-env=",

@@ -212,6 +212,7 @@ fn handle(req: HttpReq) -> HttpResp {
             record_failures_dir: Some(fail_dir_s),
             access_logs: false,
             handler_name: "handle".to_string(),
+            ws_handler_name: None,
         };
         serve_flb(flb, req_tid, cfg, stop_c, |addr| {
             let _ = tx.send(addr);
@@ -347,6 +348,7 @@ fn handle(req: HttpReq) -> HttpResp {
             record_failures_dir: Some(fail_dir_s),
             access_logs: false,
             handler_name: "handle".to_string(),
+            ws_handler_name: None,
         };
         serve_flb(flb, req_tid, cfg, stop_c, |addr| {
             let _ = tx.send(addr);
@@ -476,6 +478,7 @@ fn handle(req: HttpReq) -> HttpResp {
             record_failures_dir: None,
             access_logs: false,
             handler_name: "handle".to_string(),
+            ws_handler_name: None,
         };
         serve_flb(flb, req_tid, cfg, stop_c, |addr| {
             let _ = tx.send(addr);

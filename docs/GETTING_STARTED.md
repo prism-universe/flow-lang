@@ -100,10 +100,11 @@ cmd_timeout_ms = 5000
 | Command | Purpose |
 | :--- | :--- |
 | `flow run <file.fl\|.flb> [flags]` | Execute a Flow script or Proof-Carrying Bytecode bundle (deny-by-default sandbox; auto-loads sibling `flow.toml`; `--strict-policy` fails closed on undeclared capabilities; `--fn=<name> --arg=<json>` invokes a typed entry function). |
-| `flow serve <file.fl> [flags]` | Run a hardened zero-dep HTTP/1.1 handler (`--host=`, `--port=`, `--workers=`, `--max-conns=`, `--rate-limit=`, `--body-timeout-ms=`, `--no-keep-alive`, `--tls-cert=` / `--tls-key=` with `--features tls`, `--record-failures=<dir>`). Serves `/healthz` and Prometheus `/metrics`, isolates a fresh VM per request, and auto-taints `HttpReq`. |
+| `flow serve <file.fl> [flags]` | Run a hardened zero-dep HTTP/1.1 + RFC 6455 WebSocket handler (`--host=`, `--port=`, `--workers=`, `--max-conns=`, `--rate-limit=`, `--ws-fn=`, `--body-timeout-ms=`, `--no-keep-alive`, `--tls-cert=` / `--tls-key=` with `--features tls`, `--record-failures=<dir>`). Serves `/healthz` and Prometheus `/metrics`, isolates a fresh VM per request/message, and auto-taints `HttpReq` & `WsMsg`. |
+| `flow keygen [--out=<prefix>] [--json]` | Generate an Ed25519 signing keypair (`0600` private key on Unix, no-clobber; `--features crypto`, included in `full`). |
 | `flow replay-http <req.json> <file.fl> [--body=<str\|@path>] [--replay=<trace.json>] [--json]` | Replay a captured `.req.json` failure sidecar deterministically offline under `deny_all()` and verify `body_sha256`. |
 | `flow trace inspect <trace.json> [--json]` | Inspect recorded replay traces with automatic secret redaction. |
-| `flow build <file.fl> [--out=<file.flb>]` | Compile and bundle verified bytecode (`FLB2`) with embedded Trust Receipt JSON and SHA-256 payload digest. |
+| `flow build <file.fl> [--out=<file.flb>] [--sign=<key_file>]` | Compile and bundle verified bytecode (`FLB2`) with embedded Trust Receipt JSON, SHA-256 digest, and optional Ed25519 `FSIG` trailer. |
 | `flow check <file.fl> [--json]` | Type-check, verify static contracts, and emit capability manifest. |
 | `flow verify <file.fl\|.flb> [--json] [--strict-policy]` | Print tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, `function_effects`, fuel bound, VM-escape check, capability diff vs `flow.toml`). |
 | `flow bind <file.fl> --pyi\|--dts\|--json-schema` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions and records. |

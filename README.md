@@ -84,11 +84,12 @@ flowchart LR
 | :--- | :--- |
 | `flow init [dir] [--template=cli\|pipeline\|worker\|api\|webhook\|edge-proxy] [--agent]` | Scaffold `flow.toml`, `main.fl`, `tests/basic.fl` (plus `AGENTS.md` with `--agent`) |
 | `flow run [--strict-policy] [--fn=<name> --arg=<json>] main.fl\|.flb` | Run a script or `.flb` bundle inside the deny-by-default sandbox (auto-reads `flow.toml`, `--max-steps`, `--max-mem-mb`, `--timeout-ms`, `--record`/`--replay`; `--strict-policy` fails closed on undeclared capabilities) |
-| `flow serve <file.fl> [--host=...] [--port=...] [--workers=N] [--rate-limit=RPS] [--tls-cert=... --tls-key=...] [--record-failures=<dir>]` | Hardened zero-dep HTTP/1.1 server (optional `--features tls` TLS 1.3): fresh VM per request, smuggling defenses, chunked decoding, Slowloris deadlines, keep-alive, `/healthz` + Prometheus `/metrics`, redacted `.req.json` sidecars, OS signal drain |
+| `flow serve <file.fl> [--host=...] [--port=...] [--workers=N] [--rate-limit=RPS] [--ws-fn=<name>] [--tls-cert=... --tls-key=...] [--record-failures=<dir>]` | Hardened zero-dep HTTP/1.1 + RFC 6455 WebSocket server (optional `--features tls` TLS 1.3): fresh VM per request/msg, smuggling defenses, chunked decoding, Slowloris & TLS pre-handshake deadlines, keep-alive, `/healthz` + Prometheus `/metrics`, redacted `.req.json` sidecars, OS signal drain |
+| `flow keygen [--out=<prefix>] [--json]` | Generate an Ed25519 signing keypair (`0600` private key on Unix, no-clobber; `--features crypto`, included in `full`) |
 | `flow replay-http <req.json> <file.fl> [--body=<str\|@path>] [--replay=<trace.json>] [--json]` | Replay captured production `.req.json` sidecars deterministically offline under `deny_all()` (verifies `body_sha256`) |
 | `flow trace inspect <trace.json> [--json]` | Inspect recorded replay trace events with automatic secret redaction |
-| `flow build [--out=<file.flb>] main.fl` | Compile Proof-Carrying Bytecode (`FLB2`) with embedded Trust Receipt JSON and SHA-256 payload digest |
-| `flow verify [--json] [--strict-policy] main.fl\|.flb` | Tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, `function_effects`, fuel bound, VM-escape check, capability diff vs `flow.toml`) |
+| `flow build [--out=<file.flb>] [--sign=<key_file>] main.fl` | Compile Proof-Carrying Bytecode (`FLB2`) with embedded Trust Receipt JSON, SHA-256 digest & optional Ed25519 `FSIG` trailer |
+| `flow verify [--json] [--strict-policy] [--pubkey=<file_or_hex>] main.fl\|.flb` | Tamper-evident Trust Receipt (`source_sha256`, `missing_features` slim-vs-full hints, `proven`/`runtime` contracts, `function_effects`, fuel bound, auto-verified `FSIG` Ed25519 signature) |
 | `flow bind --pyi\|--dts\|--json-schema main.fl` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions & records |
 | `flow fix --write main.fl` | Apply machine-applicable error patches and re-check |
 | `flow inspect --json main.fl` | Export types, enums, signatures, `std_modules`, proofs & capabilities |
@@ -153,9 +154,9 @@ res = flow_lang.run(
 <details>
 <summary><b>Stdlib &amp; optional Cargo feature profiles</b></summary>
 
-- **20 zero-dep modules (150 total builtins across 25 modules):** `fs` (`read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file`), `json` (`json_stringify`, list getters), `str`, `math` (`sin`, `cos`, `log`, `clamp_*`), `list`, `map`, `hash` (`sha256`, `sha512`, `hmac_sha256`, `verify_hmac_sha256`, `const_time_eq`), `time` (mock clock + ISO-8601), `base64`, `bytes`, `path`, `url` (`url_parse`, `url_join`, `url_query_params*`, `form_encode`, `parse_cookies`, `route_match`), `template`, `log` (auto-redacting secrets), `uuid` (OS entropy), `csv` (RFC 4180 + `csv_stringify`), `toml`, `yaml`, `test` (`assert_eq`/`assert_ok`/`assert_err`/`approx_eq`/`assert_snapshot`), `env` — plus pure `cosine_similarity` in `std/ai` and pure `resp_json`/`resp_text`/`resp_with_cors`/`resp_sse` in `std/http`.
-- **6 opt-in features** (`cargo build --release --manifest-path flow-rs/Cargo.toml --features <name>`):
-  `regex` (`std/regex`, incl. `regex_captures`), `http` (`std/http`, DNS-pinned `ureq`+`rustls`, `http_fetch_retry`, `http_batch`), `sqlite` (`std/sqlite`, bundled + parameterized `db_*_params`), `wasm` (`std/wasm`, fuel-metered `wasmi` + string ABI), `ai` (`std/ai` LLM calls), `tls` (native TLS 1.3 serving in `flow serve`), or `full`.
+- **20 zero-dep modules (153 total builtins across 25 modules):** `fs` (`read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file`), `json` (`json_stringify`, list getters), `str`, `math` (`sin`, `cos`, `log`, `clamp_*`), `list`, `map`, `hash` (`sha256`, `sha512`, `hmac_sha256`, `verify_hmac_sha256`, `const_time_eq`), `time` (mock clock + ISO-8601), `base64`, `bytes`, `path`, `url` (`url_parse`, `url_join`, `url_query_params*`, `form_encode`, `parse_cookies`, `route_match`), `template`, `log` (auto-redacting secrets), `uuid` (OS entropy), `csv` (RFC 4180 + `csv_stringify`), `toml`, `yaml`, `test` (`assert_eq`/`assert_ok`/`assert_err`/`approx_eq`/`assert_snapshot`), `env` — plus pure `cosine_similarity` in `std/ai` and pure `resp_json`/`resp_text`/`resp_with_cors`/`resp_sse` in `std/http`.
+- **7 opt-in features** (`cargo build --release --manifest-path flow-rs/Cargo.toml --features <name>`):
+  `regex` (`std/regex`, incl. `regex_captures`), `http` (`std/http`, DNS-pinned `ureq`+`rustls`, `http_fetch_retry`, `http_batch`), `sqlite` (`std/sqlite`, bundled + parameterized `db_*_params`), `wasm` (`std/wasm`, fuel- & memory-limited `wasmi` w/ `i64`, `f64`, `f64_list`, `str`, `bytes` ABIs), `ai` (`std/ai` LLM calls), `tls` (native TLS 1.3 serving in `flow serve`), `crypto` (Ed25519 `.flb` signing & verification via `aws-lc-rs`), or `full` (all 7).
 </details>
 
 <details>
@@ -188,8 +189,8 @@ res = flow_lang.run(
 | [`flow-rs/scripts/diff_oracle.py`](flow-rs/scripts/diff_oracle.py) | Differential parity harness vs frozen Python v0.5 oracle (`11/11` matched) |
 | [`flow-rs/src/effects.rs`](flow-rs/src/effects.rs) | Fixed-point transitive effect inference (`effects` / `pure`) across call graphs, mutual recursion & HOFs |
 | [`flow-rs/src/trace.rs`](flow-rs/src/trace.rs) | Deterministic `--record` / `--replay` side-effect tracing (`args_sha256`, `R010`) |
-| [`flow-rs/src/server.rs`](flow-rs/src/server.rs) | Hardened zero-dep HTTP/1.1 server (`flow serve`), optional TLS 1.3 (`--features tls`), rate limiter, `/metrics`, `replay-http` |
-| [`flow-rs/src/flb.rs`](flow-rs/src/flb.rs) | Proof-Carrying Bytecode (`.flb` / `FLB2`) serializer, SHA-256 digest & strict verifier |
+| [`flow-rs/src/server.rs`](flow-rs/src/server.rs) + [`ws.rs`](flow-rs/src/ws.rs) | Hardened zero-dep HTTP/1.1 + RFC 6455 WebSocket server (`flow serve`), optional TLS 1.3 (`--features tls`), rate limiter, `/metrics`, `replay-http` |
+| [`flow-rs/src/flb.rs`](flow-rs/src/flb.rs) | Proof-Carrying Bytecode (`.flb` / `FLB2`) serializer, SHA-256 digest, ABI diagnostics, optional Ed25519 `FSIG` trailer (`--features crypto`) |
 | [`flow-rs/src/bind.rs`](flow-rs/src/bind.rs) | Typed host binding generator (`--pyi`, `--dts`, `--json-schema`) |
 | [`flow-rs/src/interop.rs`](flow-rs/src/interop.rs) | Hardened `extern` adapters (`cmd:`, `cmd-raw:`, pooled NDJSON `cmd-worker:`), `env_clear()`, threaded stdin, strict JSON |
 | [`flow-rs/src/cli/`](flow-rs/src/cli/) | Modular CLI (`help.rs` registry, `args.rs` + Levenshtein hints, `docs_cmd.rs`, `workflow_cmd.rs`, exit codes `0`–`5`) |
@@ -203,4 +204,4 @@ res = flow_lang.run(
 
 [SPEC v1.0](docs/SPEC_v1.0.md) · [Getting Started](docs/GETTING_STARTED.md) · [Examples](docs/EXAMPLES.md) · [Story of Flow](docs/FLOW_DOCUMENTARY.md) · [Distribution](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [License (Apache-2.0)](LICENSE)
 
-*Layout: `flow-rs/` (`v1.4.8`, `117` default / `120` incl. live `--features http` Rust tests) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
+*Layout: `flow-rs/` (`v1.5.0`, `126` default / `131` incl. live `http`+`crypto`+`wasm` suites, `0` warnings) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
