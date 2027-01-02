@@ -89,6 +89,8 @@ pub struct ExternFnDecl {
 #[derive(Debug, Clone)]
 pub struct FnDecl {
     pub name: String,
+    pub is_pure: bool,
+    pub is_memo: bool,
     pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub ret_type: Option<TypeNode>,
@@ -225,6 +227,8 @@ pub enum Expr {
     If { cond: Box<Expr>, then_block: Block, else_branch: Option<ElseBranch>, span: SourceSpan },
     For { var: String, iter: Box<Expr>, body: Block, span: SourceSpan },
     Loop { max_iters: Box<Expr>, body: Block, else_branch: Option<Block>, span: SourceSpan },
+    Sandbox { options: Vec<(String, Expr)>, body: Block, span: SourceSpan },
+    DryRun { body: Block, span: SourceSpan },
     Break { value: Option<Box<Expr>>, span: SourceSpan },
     Continue { span: SourceSpan },
     Match { subject: Box<Expr>, arms: Vec<MatchArm>, span: SourceSpan },
@@ -253,6 +257,8 @@ impl Expr {
             | Expr::If { span, .. }
             | Expr::For { span, .. }
             | Expr::Loop { span, .. }
+            | Expr::Sandbox { span, .. }
+            | Expr::DryRun { span, .. }
             | Expr::Break { span, .. }
             | Expr::Continue { span }
             | Expr::Match { span, .. }

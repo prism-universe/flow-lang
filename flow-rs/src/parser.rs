@@ -127,6 +127,14 @@ impl Parser {
             TokenKind::Enum => Ok(TopItem::Enum(self.parse_enum_decl()?)),
             TokenKind::Extern => Ok(TopItem::ExternFn(self.parse_extern_fn_decl()?)),
             TokenKind::Fn => Ok(TopItem::Fn(self.parse_fn_decl()?)),
+            TokenKind::Ident
+                if matches!(self.peek(0).lexeme.as_str(), "pure" | "memo")
+                    && (self.peek(1).kind == TokenKind::Fn
+                        || (self.peek(1).kind == TokenKind::Ident
+                            && matches!(self.peek(1).lexeme.as_str(), "pure" | "memo"))) =>
+            {
+                Ok(TopItem::Fn(self.parse_fn_decl()?))
+            }
             TokenKind::Test => Ok(TopItem::Test(self.parse_test_decl()?)),
             TokenKind::Let => Ok(TopItem::Let(self.parse_let_decl()?)),
             _ => Ok(TopItem::Expr(self.parse_expr()?)),
@@ -306,7 +314,23 @@ impl Parser {
     }
 
     fn parse_fn_decl(&mut self) -> Result<FnDecl, FlowError> {
+        let mut is_pure = false;
+        let mut is_memo = false;
+        let mut start_span: Option<crate::error::SourceSpan> = None;
+        while self.check(TokenKind::Ident) && matches!(self.peek(0).lexeme.as_str(), "pure" | "memo") {
+            let mtok = self.advance();
+            if start_span.is_none() {
+                start_span = Some(mtok.span);
+            }
+            if mtok.lexeme == "pure" {
+                is_pure = true;
+            } else {
+                is_memo = true;
+                is_pure = true;
+            }
+        }
         let fn_tok = self.expect(TokenKind::Fn, "Expected 'fn'", None)?;
+        let decl_start = start_span.unwrap_or(fn_tok.span);
         let name = self.expect(TokenKind::Ident, "Expected function name after 'fn'", None)?;
         let type_params = self.parse_optional_type_params("fn")?;
         let params = self.parse_params()?;
@@ -325,11 +349,13 @@ impl Parser {
         let body = self.parse_block()?;
         Ok(FnDecl {
             name: name.lexeme,
+            is_pure,
+            is_memo,
             type_params,
             params,
             ret_type,
             contracts,
-            span: fn_tok.span.merge(&body.span),
+            span: decl_start.merge(&body.span),
             body,
         })
     }
@@ -789,7 +815,15 @@ impl Parser {
                 Ok(Expr::Bool { value: false, span: tok.span })
             }
             TokenKind::Ident => {
-                if self.is_record_lit_start() {
+                if tok.lexeme == "dry_run" && self.peek(1).kind == TokenKind::LBrace {
+                    self.parse_dry_run_expr()
+                } else if tok.lexeme == "sandbox"
+                    && self.peek(1).kind == TokenKind::LParen
+                    && ((self.peek(2).kind == TokenKind::Ident && self.peek(3).kind == TokenKind::Colon)
+                        || (self.peek(2).kind == TokenKind::RParen && self.peek(3).kind == TokenKind::LBrace))
+                {
+                    self.parse_sandbox_expr()
+                } else if self.is_record_lit_start() {
                     self.parse_record_lit()
                 } else {
                     self.advance();
@@ -957,6 +991,36 @@ impl Parser {
             else_branch,
             span: kw.span.merge(&end_span),
         })
+    }
+
+    fn parse_sandbox_expr(&mut self) -> Result<Expr, FlowError> {
+        let kw = self.advance(); // 'sandbox'
+        self.expect(TokenKind::LParen, "Expected '(' after 'sandbox'", None)?;
+        self.paren_depth += 1;
+        let mut options = Vec::new();
+        if !self.check(TokenKind::RParen) {
+            loop {
+                let k = self.expect(TokenKind::Ident, "Expected sandbox option name", None)?;
+                self.expect(TokenKind::Colon, "Expected ':' after sandbox option name", None)?;
+                let v = self.parse_expr()?;
+                options.push((k.lexeme, v));
+                if self.match_tok(TokenKind::Comma).is_none() || self.check(TokenKind::RParen) {
+                    break;
+                }
+            }
+        }
+        self.expect(TokenKind::RParen, "Expected ')' after sandbox options", None)?;
+        self.paren_depth -= 1;
+        let body = self.parse_block()?;
+        let span = kw.span.merge(&body.span);
+        Ok(Expr::Sandbox { options, body, span })
+    }
+
+    fn parse_dry_run_expr(&mut self) -> Result<Expr, FlowError> {
+        let kw = self.advance(); // 'dry_run'
+        let body = self.parse_block()?;
+        let span = kw.span.merge(&body.span);
+        Ok(Expr::DryRun { body, span })
     }
 
     fn parse_record_lit(&mut self) -> Result<Expr, FlowError> {

@@ -131,6 +131,15 @@ fn collect_refs_expr(
                 collect_refs_block(eb, externs, user_fns, locals, effects, callees);
             }
         }
+        Expr::Sandbox { options, body, .. } => {
+            for (_, v) in options {
+                collect_refs_expr(v, externs, user_fns, locals, effects, callees);
+            }
+            collect_refs_block(body, externs, user_fns, locals, effects, callees);
+        }
+        Expr::DryRun { body, .. } => {
+            collect_refs_block(body, externs, user_fns, locals, effects, callees);
+        }
         Expr::Break { value: Some(v), .. } => {
             collect_refs_expr(v, externs, user_fns, locals, effects, callees);
         }

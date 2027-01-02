@@ -250,6 +250,160 @@ impl CapabilityPolicy {
         self
     }
 
+    /// Monotonically narrows this policy for a `sandbox(...)` block.
+    /// Returns `Err(...)` if the requested allow-list tries to widen authority beyond `self`.
+    pub fn narrow(
+        &self,
+        allow_read: Option<&[String]>,
+        allow_write: Option<&[String]>,
+        allow_net: Option<&[String]>,
+        allow_env: Option<&[String]>,
+        allow_ffi: Option<&[String]>,
+        allow_db: Option<&[String]>,
+        allow_wasm: Option<&[String]>,
+    ) -> Result<Self, String> {
+        let mut next = self.clone();
+
+        if let Some(req) = allow_read {
+            if req.is_empty() {
+                next.read_allowed = false;
+                next.read_dirs.clear();
+            } else {
+                if !self.read_allowed {
+                    return Err("sandbox cannot widen fs.read authority".to_string());
+                }
+                let mut dirs = Vec::new();
+                for d in req {
+                    let c = canonicalize_dir_or_path(d);
+                    if !self.read_dirs.is_empty() && !self.read_dirs.iter().any(|pd| is_within(&c, pd)) {
+                        return Err(format!("sandbox cannot widen fs.read to {:?}", d));
+                    }
+                    dirs.push(c);
+                }
+                next.read_dirs = dirs;
+            }
+        }
+        if let Some(req) = allow_write {
+            if req.is_empty() {
+                next.write_allowed = false;
+                next.write_dirs.clear();
+            } else {
+                if !self.write_allowed {
+                    return Err("sandbox cannot widen fs.write authority".to_string());
+                }
+                let mut dirs = Vec::new();
+                for d in req {
+                    let c = canonicalize_dir_or_path(d);
+                    if !self.write_dirs.is_empty() && !self.write_dirs.iter().any(|pd| is_within(&c, pd)) {
+                        return Err(format!("sandbox cannot widen fs.write to {:?}", d));
+                    }
+                    dirs.push(c);
+                }
+                next.write_dirs = dirs;
+            }
+        }
+        if let Some(req) = allow_net {
+            if req.is_empty() {
+                next.net_allowed = false;
+                next.net_hosts.clear();
+            } else {
+                if !self.net_allowed {
+                    return Err("sandbox cannot widen net.http authority".to_string());
+                }
+                if !self.net_hosts.is_empty() && !self.net_hosts.iter().any(|p| p == "*") {
+                    for h in req {
+                        if !match_any(h, &self.net_hosts) {
+                            return Err(format!("sandbox cannot widen net.http to {:?}", h));
+                        }
+                    }
+                }
+                next.net_hosts = req.to_vec();
+            }
+        }
+        if let Some(req) = allow_env {
+            if req.is_empty() {
+                next.env_allowed = false;
+                next.env_keys.clear();
+            } else {
+                if !self.env_allowed {
+                    return Err("sandbox cannot widen env.read authority".to_string());
+                }
+                if !self.allow_all_env() {
+                    for k in req {
+                        if !match_any(k, &self.env_keys) {
+                            return Err(format!("sandbox cannot widen env.read to {:?}", k));
+                        }
+                    }
+                }
+                next.env_keys = req.to_vec();
+            }
+        }
+        if let Some(req) = allow_ffi {
+            if req.is_empty() {
+                next.ffi_allowed = false;
+                next.ffi_targets.clear();
+            } else {
+                if !self.ffi_allowed {
+                    return Err("sandbox cannot widen ffi.call authority".to_string());
+                }
+                if !self.ffi_targets.is_empty() && !self.ffi_targets.iter().any(|p| p == "*") {
+                    for t in req {
+                        if !match_any(t, &self.ffi_targets) {
+                            return Err(format!("sandbox cannot widen ffi.call to {:?}", t));
+                        }
+                    }
+                }
+                next.ffi_targets = req.to_vec();
+            }
+        }
+        if let Some(req) = allow_db {
+            if req.is_empty() {
+                next.db_allowed = false;
+                next.db_dirs.clear();
+            } else {
+                if !self.db_allowed {
+                    return Err("sandbox cannot widen db.sqlite authority".to_string());
+                }
+                if !self.db_dirs.is_empty() {
+                    let only_mem = self.db_dirs.len() == 1 && self.db_dirs[0].as_os_str() == ":memory:";
+                    for d in req {
+                        if d == ":memory:" {
+                            continue;
+                        }
+                        if only_mem {
+                            return Err(format!("sandbox cannot widen db.sqlite to {:?}", d));
+                        }
+                        let c = canonicalize_dir_or_path(d);
+                        if !self.db_dirs.iter().any(|pd| is_within(&c, pd)) {
+                            return Err(format!("sandbox cannot widen db.sqlite to {:?}", d));
+                        }
+                    }
+                }
+                next = next.with_db_dirs(req.to_vec());
+            }
+        }
+        if let Some(req) = allow_wasm {
+            if req.is_empty() {
+                next.wasm_allowed = false;
+                next.wasm_dirs.clear();
+            } else {
+                if !self.wasm_allowed {
+                    return Err("sandbox cannot widen wasm.exec authority".to_string());
+                }
+                if !self.wasm_dirs.is_empty() {
+                    for d in req {
+                        let c = canonicalize_dir_or_path(d);
+                        if !self.wasm_dirs.iter().any(|pd| is_within(&c, pd)) {
+                            return Err(format!("sandbox cannot widen wasm.exec to {:?}", d));
+                        }
+                    }
+                }
+                next = next.with_wasm_dirs(req.to_vec());
+            }
+        }
+        Ok(next)
+    }
+
     pub fn check_read(&self, path: &str) -> Option<String> {
         if !self.read_allowed {
             return Some(format!("Permission denied: fs.read is disabled for {:?}", path));
@@ -472,6 +626,15 @@ pub fn collect_capability_details(program: &Program) -> (Vec<String>, Vec<String
                 if let Some(eb) = else_branch {
                     visit_block(eb, mark, caps, ffi);
                 }
+            }
+            Expr::Sandbox { options, body, .. } => {
+                for (_, v) in options {
+                    visit_expr(v, mark, caps, ffi);
+                }
+                visit_block(body, mark, caps, ffi);
+            }
+            Expr::DryRun { body, .. } => {
+                visit_block(body, mark, caps, ffi);
             }
             Expr::Break { value: Some(v), .. } => visit_expr(v, mark, caps, ffi),
             Expr::Field { target, .. } => visit_expr(target, mark, caps, ffi),

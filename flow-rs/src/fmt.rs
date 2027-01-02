@@ -201,7 +201,12 @@ fn fmt_top_item(item: &TopItem) -> String {
                 Some(rt) => format!(" -> {}", fmt_type(rt)),
                 None => String::new(),
             };
-            let mut s = format!("fn {}{}({}){}", f.name, tp, ps.join(", "), ret);
+            let mods = match (f.is_pure, f.is_memo) {
+                (_, true) => "memo ",
+                (true, false) => "pure ",
+                _ => "",
+            };
+            let mut s = format!("{}fn {}{}({}){}", mods, f.name, tp, ps.join(", "), ret);
             for c in &f.contracts {
                 s.push_str(&format!("\n  {} {}", c.kind, fmt_expr(&c.expr, 1)));
             }
@@ -327,6 +332,14 @@ fn fmt_expr(expr: &Expr, indent: usize) -> String {
             }
             s
         }
+        Expr::Sandbox { options, body, .. } => {
+            let opts: Vec<String> = options
+                .iter()
+                .map(|(k, v)| format!("{}: {}", k, fmt_expr(v, indent)))
+                .collect();
+            format!("sandbox({}) {}", opts.join(", "), fmt_block(body, indent))
+        }
+        Expr::DryRun { body, .. } => format!("dry_run {}", fmt_block(body, indent)),
         Expr::Break { value, .. } => match value {
             Some(v) => format!("break {}", fmt_expr(v, indent)),
             None => "break".to_string(),

@@ -448,6 +448,15 @@ fn rw_expr(
                 rw_block(eb, val_map, type_map, var_map, aliases, locals);
             }
         }
+        Expr::Sandbox { options, body, .. } => {
+            for (_, v) in options {
+                rw_expr(v, val_map, type_map, var_map, aliases, locals);
+            }
+            rw_block(body, val_map, type_map, var_map, aliases, locals);
+        }
+        Expr::DryRun { body, .. } => {
+            rw_block(body, val_map, type_map, var_map, aliases, locals);
+        }
         Expr::Break { value: Some(v), .. } => {
             rw_expr(v, val_map, type_map, var_map, aliases, locals);
         }

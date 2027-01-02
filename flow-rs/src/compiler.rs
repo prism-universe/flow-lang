@@ -104,6 +104,7 @@ pub struct BytecodeCompiler {
     record_invariants: HashMap<String, Vec<Contract>>,
     proven_record_invariants: HashMap<(String, usize, usize), Vec<bool>>,
     proven_ensures: HashSet<(String, usize)>,
+    in_ensure_clause: bool,
     loop_stack: Vec<LoopTarget>,
     frames: Vec<FnState>,
 }
@@ -156,6 +157,7 @@ impl BytecodeCompiler {
             record_invariants: HashMap::new(),
             proven_record_invariants: HashMap::new(),
             proven_ensures: HashSet::new(),
+            in_ensure_clause: false,
             loop_stack: Vec::new(),
             frames: Vec::new(),
         };
@@ -225,8 +227,16 @@ impl BytecodeCompiler {
                 }
             }
         }
-        // Fallback: find unique record type containing this field name
-        for (_rname, m) in &self.record_field_indices {
+        // Fallback: prefer user-defined record types over built-in DryRunResult
+        for (rname, m) in &self.record_field_indices {
+            if rname == "DryRunResult" {
+                continue;
+            }
+            if let Some(idx) = m.get(field) {
+                return *idx;
+            }
+        }
+        if let Some(m) = self.record_field_indices.get("DryRunResult") {
             if let Some(idx) = m.get(field) {
                 return *idx;
             }
@@ -436,6 +446,7 @@ impl BytecodeCompiler {
     ) -> Option<String> {
         match expr {
             Expr::RecordLit { type_name, .. } => Some(type_name.clone()),
+            Expr::DryRun { .. } => Some("DryRunResult".to_string()),
             Expr::Ident { name, .. } => var_types.get(name).cloned(),
             Expr::Field { target, field, .. } => {
                 let parent = self.expr_rec_type(target, var_types, fn_rets)?;
@@ -483,8 +494,11 @@ impl BytecodeCompiler {
             .filter(|(idx, _)| !self.proven_ensures.contains(&(f.name.clone(), *idx)))
             .map(|(_, c)| c)
             .collect();
-        // Self tail-call optimization is sound whenever no runtime `ensure` must run after return.
-        let tail_self = if ensures.is_empty() {
+        // Self tail-call optimization is sound whenever no runtime `ensure` or `memo` hook must run on return.
+        if f.is_memo {
+            self.cur().code.emit(OpCode::MemoLookup, &f.span);
+        }
+        let tail_self = if ensures.is_empty() && !f.is_memo {
             Some((f.name.as_str(), f.params.len()))
         } else {
             None
@@ -497,14 +511,22 @@ impl BytecodeCompiler {
             let eip = self.cur().code.ops.len();
             self.cur().code.ensure_ip = Some(eip);
             for c in ensures {
+                let mut efree = HashSet::new();
+                crate::contracts::collect_free_idents(&c.expr, &mut efree);
+                let is_fuel = efree.contains("fuel");
+                self.in_ensure_clause = true;
                 self.compile_expr(&c.expr, var_types, fn_rets);
+                self.in_ensure_clause = false;
                 let cm = self.cur().code.add_contract_meta(ContractMeta {
-                    fn_name: f.name.clone(),
+                    fn_name: if is_fuel { format!("fuel {}", f.name) } else { f.name.clone() },
                     span: c.span.clone(),
                 });
                 self.cur().code.emit(OpCode::CheckEnsure(cm), &c.span);
             }
             self.cur().code.emit(OpCode::LoadLocal(rslot as u16), &f.span);
+        }
+        if f.is_memo {
+            self.cur().code.emit(OpCode::MemoStore, &f.span);
         }
         self.cur().code.emit(OpCode::Return, &f.span);
         Rc::new(self.frames.pop().unwrap().code)
@@ -738,6 +760,10 @@ impl BytecodeCompiler {
                 self.cur().code.emit(OpCode::LoadUnit, span);
             }
             Expr::Ident { name, span } => {
+                if self.in_ensure_clause && name == "fuel" && self.resolve_top("fuel").is_none() {
+                    self.cur().code.emit(OpCode::LoadFuelUsed, span);
+                    return;
+                }
                 let is_nullary_variant = self
                     .variant_infos
                     .get(name)
@@ -774,6 +800,52 @@ impl BytecodeCompiler {
             }
             Expr::For { var, iter, body, span } => {
                 self.compile_for(var, iter, body, span, var_types, fn_rets);
+            }
+            Expr::Sandbox { options, body, span } => {
+                let mut max_steps_expr: Option<&Expr> = None;
+                let mut max_mem_expr: Option<&Expr> = None;
+                let mut json_parts = Vec::new();
+                for (k, v) in options {
+                    if k == "max_steps" {
+                        max_steps_expr = Some(v);
+                    } else if k == "max_mem_mb" {
+                        max_mem_expr = Some(v);
+                    } else if let Expr::List { elements, .. } = v {
+                        let strs: Vec<String> = elements
+                            .iter()
+                            .filter_map(|el| match el {
+                                Expr::Str { value, .. } => Some(crate::error::json_escape(value)),
+                                _ => None,
+                            })
+                            .collect();
+                        json_parts.push(format!("{}:[{}]", crate::error::json_escape(k), strs.join(",")));
+                    }
+                }
+                if let Some(ms) = max_steps_expr {
+                    self.compile_expr(ms, var_types, fn_rets);
+                    json_parts.push("\"has_max_steps\":true".to_string());
+                }
+                if let Some(mm) = max_mem_expr {
+                    self.compile_expr(mm, var_types, fn_rets);
+                    json_parts.push("\"has_max_mem_mb\":true".to_string());
+                }
+                let spec_json = format!("{{{}}}", json_parts.join(","));
+                let ci = self.cur().code.add_const(Constant::Str(spec_json));
+                self.cur().code.emit(OpCode::EnterSandbox(ci), span);
+                self.compile_block(body, var_types, fn_rets);
+                self.cur().code.emit(OpCode::ExitSandbox, span);
+            }
+            Expr::DryRun { body, span } => {
+                self.cur().code.emit(OpCode::EnterDryRun, span);
+                self.compile_block(body, var_types, fn_rets);
+                let rid = self.record_ids.get("DryRunResult").copied().unwrap_or(0);
+                let rm = self.cur().code.add_record_meta(RecordMeta {
+                    type_id: rid,
+                    type_name: "DryRunResult".to_string(),
+                    field_order: vec![0, 1, 2],
+                    field_names: vec!["effects".to_string(), "fuel".to_string(), "value".to_string()],
+                });
+                self.cur().code.emit(OpCode::ExitDryRun(rm), span);
             }
             Expr::Loop { max_iters, body, else_branch, span } => {
                 self.compile_loop(max_iters, body, else_branch.as_ref(), span, var_types, fn_rets);

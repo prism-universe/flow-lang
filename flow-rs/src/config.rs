@@ -26,6 +26,7 @@ pub struct FlowConfig {
     pub max_mem_mb: Option<u64>,
     pub timeout_ms: Option<u64>,
     pub cmd_timeout_ms: Option<u64>,
+    pub taint_check: Option<String>, // "error" | "warn" | "off"
     pub externs: HashMap<String, ExternConfig>,
     pub mock_fs: BTreeMap<String, String>,
     pub mock_env: BTreeMap<String, String>,
@@ -175,6 +176,7 @@ pub fn load_flow_toml(script_path: &str) -> Option<FlowConfig> {
                 "max_mem_mb" => cfg.max_mem_mb = val.parse::<u64>().ok().filter(|&n| n > 0),
                 "timeout_ms" => cfg.timeout_ms = val.parse::<u64>().ok().filter(|&n| n > 0),
                 "cmd_timeout_ms" => cfg.cmd_timeout_ms = val.parse::<u64>().ok().filter(|&n| n > 0),
+                "taint_check" => cfg.taint_check = Some(val.trim_matches('"').trim_matches('\'').to_string()),
                 _ => {}
             }
         }

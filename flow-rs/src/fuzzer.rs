@@ -343,7 +343,7 @@ fn eval_fn_candidate(
             // C001 means the generated input violated `require` — not a bug in the function.
             if err.code == "C001" || err.code == "R007" {
                 Ok(())
-            } else if matches!(err.code, "C002" | "R001" | "R002") {
+            } else if matches!(err.code, "C002" | "C004" | "R001" | "R002") {
                 Err((err.code.to_string(), err.message))
             } else {
                 Ok(())
@@ -580,4 +580,107 @@ pub fn find_counterexamples(program: &Program, checker: &TypeChecker, per_fn_ite
 pub fn format_failure_call(f: &FuzzFailure) -> String {
     let parts: Vec<String> = f.args.iter().map(format_arg_literal).collect();
     format!("{}({})", f.fn_name, parts.join(", "))
+}
+
+/// Complexity fuzzing report: tracks peak deterministic VM fuel consumed across valid fuzz inputs.
+#[derive(Debug, Clone)]
+pub struct FuelWorstCase {
+    pub fn_name: String,
+    pub max_fuel: u64,
+    pub call: String,
+}
+
+/// Runs contract-guided fuzzing and records worst-case deterministic fuel usage per pure function.
+pub fn fuzz_program_fuel_report(
+    program: &Program,
+    checker: &TypeChecker,
+    iters: usize,
+    seed: u64,
+) -> (Vec<FuelWorstCase>, Vec<FuzzFailure>) {
+    let effs = infer_effects(program);
+    let result_tid = compute_result_tid(checker);
+    let rec_fields = checker.record_fields.clone();
+    let module = BytecodeCompiler::new(checker.variant_infos.clone(), checker.record_fields.clone())
+        .with_proofs(&checker.contract_proofs)
+        .with_proven_record_invariants(&checker.proven_record_invariants)
+        .compile(program);
+    let span = SourceSpan { file: "<fuzz>".to_string(), line: 1, col: 1, end_line: 1, end_col: 1 };
+
+    let mut worst = Vec::new();
+    let mut failures = Vec::new();
+    let mut rng = Rng::new(seed);
+    for item in &program.items {
+        let TopItem::Fn(f) = item else { continue };
+        let has_ensure = f.contracts.iter().any(|c| c.kind == "ensure");
+        let is_pure = effs.get(&f.name).map_or(false, |e| e.is_empty());
+        if !has_ensure || !is_pure {
+            continue;
+        }
+        let Some((ptypes, _)) = checker.fn_sigs.get(&f.name) else { continue };
+        let Some(fn_slot) = module.global_names.iter().position(|n| n == &f.name) else { continue };
+        let hints = extract_require_hints(f);
+        let mut best_fuel = 0u64;
+        let mut best_args: Option<Vec<Value>> = None;
+        let mut fn_fail: Option<FuzzFailure> = None;
+        for _ in 0..iters {
+            let mut args = Vec::with_capacity(ptypes.len());
+            for (p, ty) in f.params.iter().zip(ptypes.iter()) {
+                let Some(v) = gen_value(ty, hints.get(&p.name), &mut rng, 0) else {
+                    args.clear();
+                    break;
+                };
+                args.push(v);
+            }
+            if args.len() != ptypes.len() {
+                continue;
+            }
+            let mut sink = io::sink();
+            let mut vm = FlowVM::new(CapabilityPolicy::deny_all(), &mut sink);
+            vm.result_type_id = result_tid;
+            vm.record_fields = rec_fields.clone();
+            vm.set_max_steps(200_000);
+            if vm.run(&module).is_err() {
+                continue;
+            }
+            let Some(callee) = vm.get_global(fn_slot).cloned() else {
+                continue;
+            };
+            let before_steps = vm.steps_executed;
+            let res = vm.call_value(callee, args.clone(), &span);
+            let used = vm.steps_executed.saturating_sub(before_steps);
+            if used > best_fuel {
+                best_fuel = used;
+                best_args = Some(args.clone());
+            }
+            if let Err(err) = res {
+                if matches!(err.code, "C002" | "C004" | "R001" | "R007") && fn_fail.is_none() {
+                    let call_parts: Vec<String> = args.iter().map(format_arg_literal).collect();
+                    fn_fail = Some(FuzzFailure {
+                        fn_name: f.name.clone(),
+                        args,
+                        error_code: err.code.to_string(),
+                        error_message: err.message.clone(),
+                        regression_test: format!(
+                            "test \"fuzz regression {}\" {{\n  let _ = {}({})\n}}",
+                            f.name,
+                            f.name,
+                            call_parts.join(", ")
+                        ),
+                    });
+                }
+            }
+        }
+        if let Some(ba) = best_args {
+            let parts: Vec<String> = ba.iter().map(format_arg_literal).collect();
+            worst.push(FuelWorstCase {
+                fn_name: f.name.clone(),
+                max_fuel: best_fuel,
+                call: format!("{}({})", f.name, parts.join(", ")),
+            });
+        }
+        if let Some(fl) = fn_fail {
+            failures.push(fl);
+        }
+    }
+    (worst, failures)
 }

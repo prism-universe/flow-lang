@@ -546,8 +546,21 @@ fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeCh
             )
         })
         .collect();
+    let trust_json: Vec<String> = checker
+        .trust_overrides
+        .iter()
+        .map(|t| {
+            format!(
+                "{{\"file\":{},\"line\":{},\"col\":{},\"reason\":{}}}",
+                json_escape(&t.file),
+                t.line,
+                t.col,
+                json_escape(&t.reason),
+            )
+        })
+        .collect();
     format!(
-        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"counterexamples\":[{}],\"warnings\":[{}],\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
+        "{{\"ok\":true,\"receipt_version\":1,\"source_sha256\":{},\"policy_ok\":{},\"fuel_bounded\":{},\"max_steps\":{},\"external_escape\":{},\"unsafe_external_ffi\":{},\"required_capabilities\":{},\"allowed_capabilities\":{},\"missing_capabilities\":{},\"required_ffi\":{},\"function_effects\":{{{}}},\"counterexamples\":[{}],\"warnings\":[{}],\"trust_overrides\":[{}],\"contracts\":{{\"proven\":{},\"runtime\":{},\"proofs\":[{}]}}}}",
         json_escape(&receipt.source_sha256),
         if receipt.policy_ok { "true" } else { "false" },
         if receipt.max_steps.is_some() { "true" } else { "false" },
@@ -561,6 +574,7 @@ fn build_verify_json(receipt: &TrustReceipt, program: &Program, checker: &TypeCh
         fn_eff_entries.join(","),
         witness_json.join(","),
         warn_json.join(","),
+        trust_json.join(","),
         receipt.proven_count,
         receipt.runtime_count,
         proofs_json.join(",")
@@ -847,7 +861,19 @@ pub fn run() -> ExitCode {
     let res = (|| -> Result<(), FlowError> {
         let program = load_program(&source, &file_path)?;
         let mut checker = TypeChecker::new();
+        if let Some(cfg) = load_flow_toml(&file_path) {
+            if let Some(tm) = cfg.taint_check {
+                if matches!(tm.as_str(), "error" | "warn" | "off") {
+                    checker.taint_mode = tm;
+                }
+            }
+        }
         checker.check(&program)?;
+        if !args.json {
+            for tw in &checker.taint_warnings {
+                eprintln!("Warning [T025]: {}", tw);
+            }
+        }
         match args.command.as_str() {
             "check" => {
                 let (caps, ffi) = collect_capability_details(&program);

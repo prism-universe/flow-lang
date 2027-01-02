@@ -21,6 +21,14 @@ pub struct VariantInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct TrustOverride {
+    pub file: String,
+    pub line: usize,
+    pub col: usize,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct EnumInfo {
     pub name: String,
     pub type_params: Vec<String>,
@@ -199,6 +207,12 @@ pub struct TypeChecker {
     range_env: HashMap<String, IntRange>,
     pub fn_ret_ranges: HashMap<String, IntRange>,
     pub contract_proofs: Vec<ContractProof>,
+    pub taint_mode: String, // "error" | "warn" | "off"
+    pub taint_warnings: Vec<String>,
+    pub trust_overrides: Vec<TrustOverride>,
+    taint_env: HashMap<String, bool>,
+    sanitized_fns: HashSet<String>,
+    in_memo_fn: bool,
 }
 
 impl TypeChecker {
@@ -215,14 +229,25 @@ impl TypeChecker {
         for name in crate::stdlib::CORE_BUILTIN_NAMES {
             enabled_builtins.insert((*name).to_string());
         }
+        let mut record_types = HashSet::new();
+        let mut record_type_params = HashMap::new();
+        let mut record_fields = HashMap::new();
+        // Built-in generic result record returned by `dry_run { ... }`.
+        record_types.insert("DryRunResult".to_string());
+        record_type_params.insert("DryRunResult".to_string(), vec!["T".to_string()]);
+        let mut dr_fields = HashMap::new();
+        dr_fields.insert("value".to_string(), FlowType::Var("T".to_string()));
+        dr_fields.insert("effects".to_string(), FlowType::List(Box::new(FlowType::Str)));
+        dr_fields.insert("fuel".to_string(), FlowType::Int);
+        record_fields.insert("DryRunResult".to_string(), dr_fields);
         Self {
             env: TypeEnv::new(),
             fn_sigs: HashMap::new(),
             fn_decls: HashMap::new(),
             extern_specs: HashMap::new(),
-            record_types: HashSet::new(),
-            record_type_params: HashMap::new(),
-            record_fields: HashMap::new(),
+            record_types,
+            record_type_params,
+            record_fields,
             record_invariants: HashMap::new(),
             proven_record_invariants: HashMap::new(),
             fn_type_params: HashMap::new(),
@@ -239,6 +264,12 @@ impl TypeChecker {
             range_env: HashMap::new(),
             fn_ret_ranges: HashMap::new(),
             contract_proofs: Vec::new(),
+            taint_mode: "error".to_string(),
+            taint_warnings: Vec::new(),
+            trust_overrides: Vec::new(),
+            taint_env: HashMap::new(),
+            sanitized_fns: HashSet::new(),
+            in_memo_fn: false,
         }
     }
 
@@ -409,6 +440,9 @@ impl TypeChecker {
                     self.fn_sigs.insert(f.name.clone(), (ptypes, ret));
                     self.fn_type_params.insert(f.name.clone(), f.type_params.clone());
                     self.fn_decls.insert(f.name.clone(), f.clone());
+                    if f.contracts.iter().any(|c| c.kind == "ensure") {
+                        self.sanitized_fns.insert(f.name.clone());
+                    }
                 }
                 TopItem::ExternFn(ext) => {
                     if self.fn_sigs.contains_key(&ext.name) || self.enabled_builtins.contains(&ext.name) || self.variant_infos.contains_key(&ext.name) {
@@ -464,6 +498,61 @@ impl TypeChecker {
                 TopItem::Expr(e) => {
                     let ty = self.check_expr(e, None)?;
                     self.last_expr_type = Some(ty);
+                }
+            }
+        }
+
+        // Pass 4: enforce `pure fn` and `memo fn` transitive effect purity & cacheability.
+        let has_pure_or_memo = program
+            .items
+            .iter()
+            .any(|it| matches!(it, TopItem::Fn(f) if f.is_pure || f.is_memo));
+        if has_pure_or_memo {
+            let eff_map = crate::effects::infer_effects(program);
+            for item in &program.items {
+                let TopItem::Fn(f) = item else { continue };
+                if !f.is_pure && !f.is_memo {
+                    continue;
+                }
+                if let Some(effs) = eff_map.get(&f.name) {
+                    if !effs.is_empty() {
+                        let label = if f.is_memo { "memo fn" } else { "pure fn" };
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T023",
+                            format!(
+                                "{} '{}' performs forbidden effect(s): {}",
+                                label,
+                                f.name,
+                                effs.join(", ")
+                            ),
+                            Some(f.span.clone()),
+                        )
+                        .with_hint("Remove side effects or drop the 'pure'/'memo' modifier."));
+                    }
+                }
+                if let Some((ptypes, ret)) = self.fn_sigs.get(&f.name) {
+                    if ptypes.iter().any(|t| self.contains_fn_type(t)) {
+                        let code = if f.is_memo { "T024" } else { "T023" };
+                        return Err(FlowError::new(
+                            "TypeError",
+                            code,
+                            format!(
+                                "{} '{}' cannot accept function/closure parameters",
+                                if f.is_memo { "memo fn" } else { "pure fn" },
+                                f.name
+                            ),
+                            Some(f.span.clone()),
+                        ));
+                    }
+                    if f.is_memo && self.contains_fn_type(ret) {
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T024",
+                            format!("memo fn '{}' cannot return a function/closure value", f.name),
+                            Some(f.span.clone()),
+                        ));
+                    }
                 }
             }
         }
@@ -659,11 +748,14 @@ impl TypeChecker {
         let saved_tp = std::mem::replace(&mut self.current_type_params, f.type_params.iter().cloned().collect());
         let saved_static = std::mem::take(&mut self.static_env);
         let saved_ranges = std::mem::take(&mut self.range_env);
+        let saved_taint = std::mem::take(&mut self.taint_env);
+        let saved_memo = std::mem::replace(&mut self.in_memo_fn, f.is_memo);
         let res = (|| -> Result<(), FlowError> {
             for c in &f.contracts {
                 self.env.push();
                 if c.kind == "ensure" {
                     self.env.define("result", ret.clone());
+                    self.env.define("fuel", FlowType::Int);
                 }
                 let ct = self.check_expr(&c.expr, Some(&FlowType::Bool))?;
                 self.env.pop();
@@ -698,6 +790,8 @@ impl TypeChecker {
         self.current_type_params = saved_tp;
         self.static_env = saved_static;
         self.range_env = saved_ranges;
+        self.taint_env = saved_taint;
+        self.in_memo_fn = saved_memo;
         res
     }
 
@@ -713,6 +807,12 @@ impl TypeChecker {
             }
         }
         self.env.define_mut(&decl.name, expected.unwrap_or(val_ty), decl.is_mut);
+        let tainted = self.expr_is_tainted(&decl.value);
+        if tainted {
+            self.taint_env.insert(decl.name.clone(), true);
+        } else {
+            self.taint_env.remove(&decl.name);
+        }
         let sv = try_eval_static(&decl.value, &self.static_env);
         if sv != StaticVal::Unknown {
             self.static_env.insert(decl.name.clone(), sv);
@@ -780,6 +880,11 @@ impl TypeChecker {
         }
         let rng = eval_range_expr(value, &self.range_env);
         self.range_env.insert(name.to_string(), rng);
+        if self.expr_is_tainted(value) {
+            self.taint_env.insert(name.to_string(), true);
+        } else {
+            self.taint_env.remove(name);
+        }
         Ok(())
     }
 
@@ -1122,6 +1227,86 @@ impl TypeChecker {
                 }
                 Ok(FlowType::Unit)
             }
+            Expr::DryRun { body, span } => {
+                if self.in_memo_fn {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T023",
+                        "dry_run block cannot be used inside a memo fn",
+                        Some(span.clone()),
+                    ));
+                }
+                let body_ty = self.check_block(body, None)?;
+                Ok(FlowType::RecordInst {
+                    name: "DryRunResult".to_string(),
+                    type_args: vec![body_ty],
+                })
+            }
+            Expr::Sandbox { options, body, span } => {
+                const ALLOWED: &[&str] = &[
+                    "max_steps",
+                    "max_mem_mb",
+                    "allow_read",
+                    "allow_write",
+                    "allow_net",
+                    "allow_env",
+                    "allow_ffi",
+                    "allow_db",
+                    "allow_wasm",
+                ];
+                let mut seen = HashSet::new();
+                for (k, v) in options {
+                    if !ALLOWED.contains(&k.as_str()) {
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T026",
+                            format!("Unknown sandbox option {:?}", k),
+                            Some(v.span().clone()),
+                        )
+                        .with_hint("Allowed options: max_steps, max_mem_mb, allow_read, allow_write, allow_net, allow_env, allow_ffi, allow_db, allow_wasm."));
+                    }
+                    if !seen.insert(k.clone()) {
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T026",
+                            format!("Duplicate sandbox option {:?}", k),
+                            Some(v.span().clone()),
+                        ));
+                    }
+                    if k == "max_steps" || k == "max_mem_mb" {
+                        let vt = self.check_expr(v, Some(&FlowType::Int))?;
+                        if vt != FlowType::Int {
+                            return Err(FlowError::new(
+                                "TypeError",
+                                "T002",
+                                format!("sandbox '{}' must be Int, got {}", k, vt),
+                                Some(v.span().clone()),
+                            ));
+                        }
+                    } else {
+                        let Expr::List { elements, .. } = v else {
+                            return Err(FlowError::new(
+                                "TypeError",
+                                "T026",
+                                format!("sandbox '{}' must be a literal list of strings", k),
+                                Some(v.span().clone()),
+                            ));
+                        };
+                        for el in elements {
+                            if !matches!(el, Expr::Str { .. }) {
+                                return Err(FlowError::new(
+                                    "TypeError",
+                                    "T026",
+                                    format!("sandbox '{}' entries must be string literals", k),
+                                    Some(el.span().clone()),
+                                ));
+                            }
+                        }
+                    }
+                }
+                let _ = span;
+                self.check_block(body, expected)
+            }
             Expr::RecordLit { type_name, base, fields, span } => self.check_record_lit(type_name, base.as_deref(), fields, expected, span),
             Expr::Field { target, field, span } => {
                 let tt = self.check_expr(target, None)?;
@@ -1449,6 +1634,49 @@ impl TypeChecker {
             match_type_vars(pat, &at, &mut mapping, arg.span())?;
         }
         let _ = is_core_builtin;
+        if name == "trust" {
+            let reason = match args[1] {
+                Expr::Str { value, .. } if !value.trim().is_empty() => value.clone(),
+                _ => {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T025",
+                        "trust(value, reason) requires a non-empty string literal reason for Trust Receipt auditing",
+                        Some(args[1].span().clone()),
+                    ));
+                }
+            };
+            self.trust_overrides.push(TrustOverride {
+                file: span.file.clone(),
+                line: span.line,
+                col: span.col,
+                reason,
+            });
+        }
+        if self.taint_mode != "off" {
+            let sink_arg: Option<(usize, &str)> = match name {
+                "db_exec" | "db_query" => Some((1, "raw SQL query (use db_exec_params/db_query_params or validate via ensure)")),
+                "write_file" | "remove_file" | "mkdir_all" => Some((0, "filesystem path")),
+                "http_get" | "http_post" | "http_post_json" | "http_get_headers" => Some((0, "HTTP URL")),
+                "http_request" | "http_fetch" => Some((1, "HTTP URL")),
+                _ => None,
+            };
+            if let Some((idx, desc)) = sink_arg {
+                if let Some(arg) = args.get(idx) {
+                    if self.expr_is_tainted(arg) {
+                        let msg = format!(
+                            "Untrusted value passed to '{}' {} — validate via a function with an 'ensure' contract or wrap with trust(val, \"reason\")",
+                            name, desc
+                        );
+                        if self.taint_mode == "warn" {
+                            self.taint_warnings.push(format!("{}:{}: {}", arg.span().file, arg.span().line, msg));
+                        } else {
+                            return Err(FlowError::new("TypeError", "T025", msg, Some(arg.span().clone())));
+                        }
+                    }
+                }
+            }
+        }
         let out = sig.ret.substitute(&mapping);
         if out.has_unresolved_var() {
             return Err(FlowError::new(
@@ -1584,6 +1812,129 @@ impl TypeChecker {
         Ok(result_ty)
     }
 
+    fn expr_is_tainted(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Ident { name, .. } => self.taint_env.get(name).copied().unwrap_or(false),
+            Expr::Binary { left, right, .. } => self.expr_is_tainted(left) || self.expr_is_tainted(right),
+            Expr::Unary { operand, .. } | Expr::Try { expr: operand, .. } | Expr::Field { target: operand, .. } => {
+                self.expr_is_tainted(operand)
+            }
+            Expr::Index { target, index, .. } => self.expr_is_tainted(target) || self.expr_is_tainted(index),
+            Expr::List { elements, .. } => elements.iter().any(|e| self.expr_is_tainted(e)),
+            Expr::RecordLit { base, fields, .. } => {
+                base.as_ref().map_or(false, |b| self.expr_is_tainted(b))
+                    || fields.iter().any(|f| self.expr_is_tainted(&f.value))
+            }
+            Expr::Call { callee, args, .. } => {
+                if let Expr::Ident { name, .. } = callee.as_ref() {
+                    if name == "trust" {
+                        return false;
+                    }
+                    if self.sanitized_fns.contains(name) {
+                        return false;
+                    }
+                    if self.extern_specs.contains_key(name)
+                        || matches!(
+                            name.as_str(),
+                            "http_get"
+                                | "http_post"
+                                | "http_request"
+                                | "http_get_headers"
+                                | "http_post_json"
+                                | "http_fetch"
+                                | "read_file"
+                                | "env_get"
+                        )
+                    {
+                        return true;
+                    }
+                }
+                args.iter().any(|a| self.expr_is_tainted(a))
+            }
+            Expr::Pipe { left, target, .. } => match target.as_ref() {
+                Expr::Call { callee, args, .. } => {
+                    if let Expr::Ident { name, .. } = callee.as_ref() {
+                        if name == "trust" || self.sanitized_fns.contains(name) {
+                            return false;
+                        }
+                        if self.extern_specs.contains_key(name)
+                            || matches!(
+                                name.as_str(),
+                                "http_get"
+                                    | "http_post"
+                                    | "http_request"
+                                    | "http_get_headers"
+                                    | "http_post_json"
+                                    | "http_fetch"
+                                    | "read_file"
+                                    | "env_get"
+                            )
+                        {
+                            return true;
+                        }
+                    }
+                    self.expr_is_tainted(left) || args.iter().any(|a| self.expr_is_tainted(a))
+                }
+                Expr::Ident { name, .. } => {
+                    if name == "trust" || self.sanitized_fns.contains(name) {
+                        return false;
+                    }
+                    if self.extern_specs.contains_key(name)
+                        || matches!(
+                            name.as_str(),
+                            "http_get"
+                                | "http_post"
+                                | "http_request"
+                                | "http_get_headers"
+                                | "http_post_json"
+                                | "http_fetch"
+                                | "read_file"
+                                | "env_get"
+                        )
+                    {
+                        return true;
+                    }
+                    self.expr_is_tainted(left)
+                }
+                other => self.expr_is_tainted(left) || self.expr_is_tainted(other),
+            },
+            Expr::If { then_block, else_branch, .. } => {
+                let then_t = then_block.items.last().map_or(false, |it| match it {
+                    BlockItem::Expr(e) => self.expr_is_tainted(e),
+                    _ => false,
+                });
+                let else_t = match else_branch {
+                    Some(ElseBranch::Block(b)) => b.items.last().map_or(false, |it| match it {
+                        BlockItem::Expr(e) => self.expr_is_tainted(e),
+                        _ => false,
+                    }),
+                    Some(ElseBranch::If(e)) => self.expr_is_tainted(e),
+                    None => false,
+                };
+                then_t || else_t
+            }
+            Expr::Block(b) => b.items.last().map_or(false, |it| match it {
+                BlockItem::Expr(e) => self.expr_is_tainted(e),
+                _ => false,
+            }),
+            Expr::Match { subject, arms, .. } => {
+                self.expr_is_tainted(subject)
+                    || arms.iter().any(|a| match &a.body {
+                        ArmBody::Block(b) => b.items.last().map_or(false, |it| match it {
+                            BlockItem::Expr(e) => self.expr_is_tainted(e),
+                            _ => false,
+                        }),
+                        ArmBody::Expr(e) => self.expr_is_tainted(e),
+                    })
+            }
+            Expr::Sandbox { body, .. } | Expr::DryRun { body, .. } => body.items.last().map_or(false, |it| match it {
+                BlockItem::Expr(e) => self.expr_is_tainted(e),
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
     fn is_unconditional_pat(&self, pat: &Pattern, subj_ty: &FlowType) -> bool {
         match pat {
             Pattern::Wildcard { .. } => true,
@@ -1603,6 +1954,7 @@ impl TypeChecker {
 
     fn check_match(&mut self, subject: &Expr, arms: &[MatchArm], expected: Option<&FlowType>, span: &SourceSpan) -> Result<FlowType, FlowError> {
         let subj_ty = self.check_expr(subject, None)?;
+        let subj_tainted = self.expr_is_tainted(subject);
         let mut arm_ty: Option<FlowType> = expected.filter(|t| !t.has_unresolved_var()).cloned();
         let mut has_catchall = false;
         let mut bool_cov = HashSet::new();
@@ -1612,7 +1964,11 @@ impl TypeChecker {
 
         for arm in arms {
             self.env.push();
+            let saved_taint = self.taint_env.clone();
             let (cv, is_catch) = self.check_pattern(&arm.pattern, &subj_ty)?;
+            if subj_tainted {
+                mark_pattern_tainted(&arm.pattern, &mut self.taint_env);
+            }
             if is_catch {
                 has_catchall = true;
             } else if let Some(v) = cv {
@@ -1667,6 +2023,7 @@ impl TypeChecker {
                 ArmBody::Expr(e) => self.check_expr(e, arm_ty.as_ref()),
             };
             self.env.pop();
+            self.taint_env = saved_taint;
             let bt = bt?;
             if let Some(at) = &arm_ty {
                 if &bt != at {
@@ -1750,6 +2107,16 @@ impl TypeChecker {
                 Ok((cov, false))
             }
         }
+    }
+}
+
+fn mark_pattern_tainted(pat: &Pattern, taint: &mut HashMap<String, bool>) {
+    match pat {
+        Pattern::Ident { name, .. } => {
+            taint.insert(name.clone(), true);
+        }
+        Pattern::Variant { inner: Some(sub), .. } => mark_pattern_tainted(sub, taint),
+        _ => {}
     }
 }
 

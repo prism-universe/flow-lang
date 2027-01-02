@@ -24,6 +24,14 @@
     "snippet": "type Port {\n  value: Int\n  require value >= 1 && value <= 65535\n}\nlet p = Port { value: 0 }"
   },
   {
+    "code": "C004",
+    "kind": "ContractViolation",
+    "title": "Compute-budget contract exceeded (ensure fuel <= N)",
+    "why": "A function consumed more deterministic VM instructions than allowed by its `ensure fuel <= N` clause.",
+    "fix": "Optimize the algorithm or raise the fuel budget if the higher cost is intentional.",
+    "snippet": "fn spin() -> Int\n  ensure fuel <= 10\n{\n  let mut s = 0\n  for i in range(0, 50) { s = s + i }\n  s\n}\nspin()"
+  },
+  {
     "code": "E001",
     "kind": "LexError",
     "title": "Unterminated block comment",
@@ -205,6 +213,14 @@
     "title": "Deterministic replay trace mismatch (--replay)",
     "why": "During `--replay`, the script performed a different side-effect sequence, target, or argument hash than the recorded trace, or exhausted the trace.",
     "fix": "Re-record the trace against the matching script and inputs using `--record=<trace.json>`.",
+    "snippet": ""
+  },
+  {
+    "code": "R011",
+    "kind": "RuntimeError",
+    "title": "Blocked external side effect inside dry_run",
+    "why": "An unmocked `extern cmd:` subprocess was called inside a `dry_run` block, where external OS side effects cannot be rolled back or journaled safely.",
+    "fix": "Mock the `extern` call with a replay trace (`--replay`) or move it outside `dry_run`.",
     "snippet": ""
   },
   {
@@ -390,6 +406,38 @@
     "why": "`break`/`continue` appeared outside a loop (or inside a lambda), or a `break <value>` did not match the `loop max ... else` type.",
     "fix": "Keep `break`/`continue` directly inside `for`/`loop max`, and add an `else { ... }` branch matching every `break <value>` type.",
     "snippet": "let x = loop max 3 {\n  break \"hi\"\n} else {\n  0\n}"
+  },
+  {
+    "code": "T023",
+    "kind": "TypeError",
+    "title": "Forbidden effect in pure or memo function",
+    "why": "A `pure fn` or `memo fn` performed an I/O, clock, entropy, or FFI effect directly or transitively (or used `dry_run` / function params).",
+    "fix": "Move side effects out of the function or remove the `pure`/`memo` modifier.",
+    "snippet": "pure fn bad() -> Unit { print(\"no\") }"
+  },
+  {
+    "code": "T024",
+    "kind": "TypeError",
+    "title": "Non-cacheable signature on memo function",
+    "why": "A `memo fn` accepted or returned a closure/function value that cannot be deterministically hashed as a cache key.",
+    "fix": "Use plain value types (`Int`, `Float`, `String`, `Bool`, `List`, `Map`, records, enums).",
+    "snippet": "memo fn bad(f: (Int) -> Int) -> Int { f(1) }"
+  },
+  {
+    "code": "T025",
+    "kind": "TypeError",
+    "title": "Untrusted value passed to sensitive sink",
+    "why": "A value originating from HTTP, disk, environment, or `extern fn` flowed into a raw SQL query, filesystem path, or HTTP URL without validation.",
+    "fix": "Pass the value through a function with an `ensure` contract, use parameterized SQL (`db_exec_params`), or call `trust(val, \"reason\")` for Trust Receipt auditing.",
+    "snippet": "import \"std/fs\"\nlet p = read_file(\"x\")\nmatch p {\n  Ok(s) => write_file(s, \"hi\")\n  Err(e) => Err(e)\n}"
+  },
+  {
+    "code": "T026",
+    "kind": "TypeError",
+    "title": "Invalid sandbox option or type",
+    "why": "A `sandbox(...)` block used an unknown/duplicate option or a non-literal capability allow-list.",
+    "fix": "Use only `max_steps`, `max_mem_mb`, or `allow_*` with literal string lists.",
+    "snippet": "let x = sandbox(bad_opt: 1) { 42 }"
   },
   {
     "code": "T999",

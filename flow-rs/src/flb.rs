@@ -20,8 +20,8 @@ use crate::compiler::CompiledModule;
 use crate::error::SourceSpan;
 use crate::stdlib::sha256_bytes;
 
-pub const FLB_MAGIC: &[u8; 4] = b"FLB1";
-pub const FLB_FORMAT_VERSION: u16 = 1;
+pub const FLB_MAGIC: &[u8; 4] = b"FLB2";
+pub const FLB_FORMAT_VERSION: u16 = 2;
 const MAX_FLB_COLLECTION: usize = 1_000_000;
 const MAX_FLB_DEPTH: usize = 32;
 
@@ -100,6 +100,13 @@ impl Writer {
             OpCode::Return => self.u8(35),
             OpCode::CheckRequire(i) => { self.u8(36); self.u32(i); }
             OpCode::CheckEnsure(i) => { self.u8(37); self.u32(i); }
+            OpCode::LoadFuelUsed => self.u8(38),
+            OpCode::MemoLookup => self.u8(39),
+            OpCode::MemoStore => self.u8(40),
+            OpCode::EnterSandbox(i) => { self.u8(41); self.u32(i); }
+            OpCode::ExitSandbox => self.u8(42),
+            OpCode::EnterDryRun => self.u8(43),
+            OpCode::ExitDryRun(i) => { self.u8(44); self.u32(i); }
         }
     }
     fn code_object(&mut self, c: &CodeObject) {
@@ -264,6 +271,13 @@ impl<'a> Reader<'a> {
             35 => OpCode::Return,
             36 => OpCode::CheckRequire(self.u32()?),
             37 => OpCode::CheckEnsure(self.u32()?),
+            38 => OpCode::LoadFuelUsed,
+            39 => OpCode::MemoLookup,
+            40 => OpCode::MemoStore,
+            41 => OpCode::EnterSandbox(self.u32()?),
+            42 => OpCode::ExitSandbox,
+            43 => OpCode::EnterDryRun,
+            44 => OpCode::ExitDryRun(self.u32()?),
             other => return Err(format!("Unknown FLB opcode tag {}", other)),
         })
     }
@@ -450,6 +464,15 @@ fn verify_code(code: &CodeObject, num_globals: usize, depth: usize) -> Result<()
                     return Err(format!("FLB verifier: '{}' contract index {} out of bounds", code.name, i));
                 }
             }
+            OpCode::EnterSandbox(i) => match code.constants.get(i as usize) {
+                Some(Constant::Str(_)) => {}
+                _ => return Err(format!("FLB verifier: '{}' EnterSandbox({}) does not reference Str spec", code.name, i)),
+            },
+            OpCode::ExitDryRun(i) => {
+                if i as usize >= code.records.len() {
+                    return Err(format!("FLB verifier: '{}' ExitDryRun({}) out of bounds", code.name, i));
+                }
+            }
             _ => {}
         }
     }
@@ -496,7 +519,10 @@ pub fn encode_flb(module: &CompiledModule, receipt_json: &str, result_type_id: u
 
 pub fn decode_flb(data: &[u8]) -> Result<FlbBundle, String> {
     if !is_flb_bytes(data) {
-        return Err("Invalid FLB file: bad magic header (expected FLB1)".to_string());
+        if data.len() >= 4 && &data[0..4] == b"FLB1" {
+            return Err("Outdated FLB1 bytecode bundle; rebuild with `flow build` to emit FLB2".to_string());
+        }
+        return Err("Invalid FLB file: bad magic header (expected FLB2)".to_string());
     }
     let mut r = Reader::new(data);
     r.take(4)?; // magic

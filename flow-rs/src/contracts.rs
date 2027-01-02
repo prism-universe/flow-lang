@@ -798,7 +798,7 @@ fn prove_bool_rel(expr: &Expr, r_env: &HashMap<String, IntRange>, rel: &RelEnv) 
     }
 }
 
-fn collect_free_idents(expr: &Expr, out: &mut HashSet<String>) {
+pub fn collect_free_idents(expr: &Expr, out: &mut HashSet<String>) {
     match expr {
         Expr::Ident { name, .. } if name != "result" => {
             out.insert(name.clone());
@@ -971,6 +971,12 @@ pub fn fn_ensure_return_range(fn_decl: &FnDecl) -> IntRange {
         if c.kind != "ensure" {
             continue;
         }
+        // Fuel contracts (`ensure fuel <= N`) are always verified at runtime (`C004`).
+        let mut efree = HashSet::new();
+        collect_free_idents(&c.expr, &mut efree);
+        if efree.contains("fuel") {
+            continue;
+        }
         let mut free = HashSet::new();
         collect_free_idents(&c.expr, &mut free);
         // `collect_free_idents` excludes "result", so empty means the clause
@@ -1009,6 +1015,17 @@ pub fn verify_static_ensure_contracts(fn_decl: &FnDecl) -> Result<Vec<ContractPr
 
     for c in &fn_decl.contracts {
         if c.kind != "ensure" {
+            continue;
+        }
+        // Fuel contracts (`ensure fuel <= N`) are always verified at runtime (`C004`).
+        let mut efree = HashSet::new();
+        collect_free_idents(&c.expr, &mut efree);
+        if efree.contains("fuel") {
+            proofs.push(ContractProof {
+                fn_name: fn_decl.name.clone(),
+                kind: "ensure".to_string(),
+                status: "runtime",
+            });
             continue;
         }
         if const_res != StaticVal::Unknown && try_eval_static(&c.expr, &const_env) == StaticVal::Bool(false) {
@@ -1310,6 +1327,15 @@ pub fn collect_assigned_vars_expr(expr: &Expr, out: &mut HashSet<String>) {
             if let Some(eb) = else_branch {
                 collect_assigned_vars_block(eb, out);
             }
+        }
+        Expr::Sandbox { options, body, .. } => {
+            for (_, v) in options {
+                collect_assigned_vars_expr(v, out);
+            }
+            collect_assigned_vars_block(body, out);
+        }
+        Expr::DryRun { body, .. } => {
+            collect_assigned_vars_block(body, out);
         }
         Expr::Match { subject, arms, .. } => {
             collect_assigned_vars_expr(subject, out);

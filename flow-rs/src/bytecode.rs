@@ -83,6 +83,13 @@ pub enum OpCode {
     Return,
     CheckRequire(u32),
     CheckEnsure(u32),
+    LoadFuelUsed,
+    MemoLookup,
+    MemoStore,
+    EnterSandbox(u32), // constant index holding JSON policy spec
+    ExitSandbox,
+    EnterDryRun,
+    ExitDryRun(u32), // record meta index for DryRunResult<T>
 }
 
 #[derive(Debug, Clone)]

@@ -14,10 +14,113 @@ use crate::stdlib::call_builtin;
 use crate::trace::{TraceRecorder, TraceReplayer};
 use crate::types::FlowType;
 
+const MAX_MEMO_ENTRIES: usize = 4096;
+const MAX_MEMO_KEY_BYTES: usize = 16_384;
+pub const MAX_DRY_RUN_EVENTS: usize = 10_000;
+
+#[derive(Debug, Clone, Default)]
+pub struct MemoCache {
+    map: HashMap<String, Value>,
+    order: std::collections::VecDeque<String>,
+}
+
+fn encode_memo_val(v: &Value, out: &mut String) -> bool {
+    if out.len() > MAX_MEMO_KEY_BYTES {
+        return false;
+    }
+    match v {
+        Value::Unit => out.push('U'),
+        Value::Bool(b) => out.push(if *b { 'T' } else { 'F' }),
+        Value::Int(i) => {
+            out.push('I');
+            out.push_str(&i.to_string());
+            out.push(';');
+        }
+        Value::Float(f) => {
+            if f.is_nan() {
+                return false;
+            }
+            let bits = if *f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() };
+            out.push('D');
+            out.push_str(&bits.to_string());
+            out.push(';');
+        }
+        Value::Str(s) => {
+            out.push('S');
+            out.push_str(&s.len().to_string());
+            out.push(':');
+            out.push_str(s);
+        }
+        Value::List(xs) => {
+            out.push('L');
+            out.push_str(&xs.len().to_string());
+            out.push('[');
+            for x in xs {
+                if !encode_memo_val(x, out) {
+                    return false;
+                }
+            }
+            out.push(']');
+        }
+        Value::Map(m) => {
+            out.push('M');
+            out.push_str(&m.len().to_string());
+            out.push('{');
+            for (k, val) in m {
+                out.push_str(&k.len().to_string());
+                out.push(':');
+                out.push_str(k);
+                out.push('=');
+                if !encode_memo_val(val, out) {
+                    return false;
+                }
+            }
+            out.push('}');
+        }
+        Value::Record(r) => {
+            out.push('R');
+            out.push_str(&r.type_id.to_string());
+            out.push('(');
+            for f in &r.fields {
+                if !encode_memo_val(f, out) {
+                    return false;
+                }
+            }
+            out.push(')');
+        }
+        Value::Variant { type_id, tag, payload, .. } => {
+            out.push('V');
+            out.push_str(&type_id.to_string());
+            out.push(':');
+            out.push_str(&tag.to_string());
+            out.push('(');
+            if !encode_memo_val(payload, out) {
+                return false;
+            }
+            out.push(')');
+        }
+        Value::Closure(_) | Value::Builtin(_) | Value::Extern(_) => return false,
+    }
+    out.len() <= MAX_MEMO_KEY_BYTES
+}
+
+fn encode_memo_key(args: &[Value]) -> Option<String> {
+    let mut out = String::with_capacity(64);
+    out.push_str(&args.len().to_string());
+    out.push('|');
+    for a in args {
+        if !encode_memo_val(a, &mut out) {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub code: Rc<CodeObject>,
     pub upvalues: Vec<Value>,
+    pub memo: RefCell<Option<MemoCache>>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,16 +243,42 @@ struct CallFrame {
     ip: usize,
     call_span: Option<SourceSpan>,
     has_callee_slot: bool, // true when called via OpCode::Call (stack[base - 1] holds callee slot)
+    entry_steps: u64,
+}
+
+struct SandboxFrame {
+    frame_depth: usize,
+    prev_policy: CapabilityPolicy,
+    prev_max_alloc: u64,
+    prev_remaining_steps: u64,
+    entry_remaining: u64,
+}
+
+struct DryRunFrame {
+    frame_depth: usize,
+    prev_venv: Option<VirtualEnv>,
+    entry_steps: u64,
 }
 
 pub type HostCallback = Rc<dyn Fn(&ExternAdapterSpec, &[Value], &SourceSpan) -> Result<Value, FlowError>>;
 
-/// Deterministic in-memory virtual environment for isolated tests (`--virtual-env`).
+/// Deterministic in-memory virtual environment for isolated tests (`--virtual-env`) and `dry_run`.
 #[derive(Debug, Clone, Default)]
 pub struct VirtualEnv {
     pub fs: std::collections::BTreeMap<String, String>,
     pub env: std::collections::BTreeMap<String, String>,
     pub http: std::collections::BTreeMap<String, String>,
+    pub tombstones: std::collections::BTreeSet<String>,
+    pub dry_run_mode: bool,
+    pub journal: Vec<String>,
+}
+
+impl VirtualEnv {
+    pub fn record_journal(&mut self, entry_json: String) {
+        if self.journal.len() < MAX_DRY_RUN_EVENTS {
+            self.journal.push(entry_json);
+        }
+    }
 }
 
 pub struct FlowVM<'a> {
@@ -161,6 +290,7 @@ pub struct FlowVM<'a> {
     pub max_reentry_depth: usize,
     reentry_depth: usize,
     pub remaining_steps: u64,
+    pub steps_executed: u64,
     pub max_alloc_bytes: u64,
     pub alloc_bytes: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -177,6 +307,8 @@ pub struct FlowVM<'a> {
     pub virtual_env: Option<VirtualEnv>,
     pub snapshot_dir: Option<String>,
     pub update_snapshots: bool,
+    sandbox_stack: Vec<SandboxFrame>,
+    dry_run_stack: Vec<DryRunFrame>,
     workers: RefCell<WorkerPool>,
     #[cfg(feature = "sqlite")]
     pub sqlite_mem: Option<rusqlite::Connection>,
@@ -194,6 +326,7 @@ impl<'a> FlowVM<'a> {
             max_reentry_depth: 24,
             reentry_depth: 0,
             remaining_steps: u64::MAX,
+            steps_executed: 0,
             max_alloc_bytes: u64::MAX,
             alloc_bytes: 0,
             #[cfg(not(target_arch = "wasm32"))]
@@ -210,6 +343,8 @@ impl<'a> FlowVM<'a> {
             virtual_env: None,
             snapshot_dir: None,
             update_snapshots: false,
+            sandbox_stack: Vec::new(),
+            dry_run_stack: Vec::new(),
             workers: RefCell::new(WorkerPool::default()),
             #[cfg(feature = "sqlite")]
             sqlite_mem: None,
@@ -323,11 +458,61 @@ impl<'a> FlowVM<'a> {
         }
     }
 
+    /// Charges deterministic fuel steps (used by O(n) stdlib builtins so `ensure fuel <= N` stays honest).
+    #[inline]
+    pub fn charge_fuel(&mut self, steps: u64, span: &SourceSpan) -> Result<(), FlowError> {
+        self.steps_executed = self.steps_executed.saturating_add(steps);
+        if self.remaining_steps == u64::MAX {
+            return Ok(());
+        }
+        if steps > self.remaining_steps {
+            self.remaining_steps = 0;
+            return Err(FlowError::new(
+                "RuntimeError",
+                "R007",
+                "Execution budget exceeded (--max-steps)",
+                Some(span.clone()),
+            )
+            .with_hint("Increase --max-steps or reduce input size."));
+        }
+        self.remaining_steps -= steps;
+        Ok(())
+    }
+
+    pub fn is_dry_run(&self) -> bool {
+        !self.dry_run_stack.is_empty()
+    }
+
+    fn unwind_scopes_to(&mut self, depth: usize) {
+        while let Some(top) = self.sandbox_stack.last() {
+            if top.frame_depth > depth {
+                let sf = self.sandbox_stack.pop().unwrap();
+                let used = sf.entry_remaining.saturating_sub(self.remaining_steps);
+                self.policy = sf.prev_policy;
+                self.max_alloc_bytes = sf.prev_max_alloc;
+                self.remaining_steps = sf.prev_remaining_steps.saturating_sub(used);
+            } else {
+                break;
+            }
+        }
+        while let Some(top) = self.dry_run_stack.last() {
+            if top.frame_depth > depth {
+                let df = self.dry_run_stack.pop().unwrap();
+                self.virtual_env = df.prev_venv;
+            } else {
+                break;
+            }
+        }
+    }
+
     pub fn run(&mut self, module: &CompiledModule) -> Result<Value, FlowError> {
         self.stack.clear();
         self.frames.clear();
         self.reentry_depth = 0;
         self.alloc_bytes = 0;
+        self.steps_executed = 0;
+        self.sandbox_stack.clear();
+        self.dry_run_stack.clear();
         self.globals = vec![Value::Unit; module.global_names.len()];
         for (name, slot) in &module.builtin_slots {
             self.globals[*slot] = Value::Builtin(name.clone());
@@ -340,6 +525,7 @@ impl<'a> FlowVM<'a> {
         let main = Rc::new(Closure {
             code: module.main_code.clone(),
             upvalues: Vec::new(),
+            memo: RefCell::new(None),
         });
         let local_count = main.code.local_count;
         self.stack.resize(local_count, Value::Unit);
@@ -349,12 +535,35 @@ impl<'a> FlowVM<'a> {
             ip: 0,
             call_span: None,
             has_callee_slot: false,
+            entry_steps: self.steps_executed,
         });
-        self.dispatch(0)
+        let res = self.dispatch(0);
+        if res.is_err() {
+            self.unwind_scopes_to(0);
+        }
+        res
     }
 
     #[inline(never)]
     fn invoke_extern(&mut self, spec: &ExternAdapterSpec, args: &[Value], span: &SourceSpan) -> Result<Value, FlowError> {
+        if self.is_dry_run() && self.replayer.is_none() && !self.host_fns.contains_key(&spec.name) {
+            if let Some(ref mut venv) = self.virtual_env {
+                venv.record_journal(format!(
+                    "{{\"kind\":\"extern.blocked\",\"target\":{}}}",
+                    crate::error::json_escape(&spec.target_id())
+                ));
+            }
+            return Err(FlowError::new(
+                "RuntimeError",
+                "R011",
+                format!(
+                    "Cannot execute extern subprocess '{}' inside dry_run (side effects cannot be rolled back)",
+                    spec.name
+                ),
+                Some(span.clone()),
+            )
+            .with_hint("Mock the extern call via a replay trace or move it outside dry_run."));
+        }
         let target = spec.target_id();
         let args_repr = if self.replayer.is_some() || self.recorder.is_some() {
             args.iter()
@@ -456,6 +665,7 @@ impl<'a> FlowVM<'a> {
                     ip: 0,
                     call_span,
                     has_callee_slot: false,
+                    entry_steps: self.steps_executed,
                 });
                 let res = self.dispatch(base_depth);
                 self.reentry_depth -= 1;
@@ -502,6 +712,7 @@ impl<'a> FlowVM<'a> {
                     ip: 0,
                     call_span,
                     has_callee_slot: false,
+                    entry_steps: self.steps_executed,
                 });
                 let res = self.dispatch(base_depth);
                 self.reentry_depth -= 1;
@@ -548,6 +759,7 @@ impl<'a> FlowVM<'a> {
                     ip: 0,
                     call_span,
                     has_callee_slot: false,
+                    entry_steps: self.steps_executed,
                 });
                 let res = self.dispatch(base_depth);
                 self.reentry_depth -= 1;
@@ -555,6 +767,154 @@ impl<'a> FlowVM<'a> {
             }
             _ => Err(FlowError::new("RuntimeError", "R999", "Attempted to call non-function value", Some(span.clone()))),
         }
+    }
+
+    #[inline(never)]
+    fn op_memo_lookup(&mut self, frame_idx: usize, base: usize, arity: usize, span: &SourceSpan) -> Result<Option<Value>, FlowError> {
+        let key_opt = encode_memo_key(&self.stack[base..base + arity]);
+        if let Some(key) = key_opt {
+            let cached = self.frames[frame_idx]
+                .closure
+                .memo
+                .borrow()
+                .as_ref()
+                .and_then(|mc| mc.map.get(&key).cloned());
+            if let Some(val) = cached {
+                self.charge_fuel(1 + arity as u64, span)?;
+                return Ok(Some(val));
+            }
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn op_memo_store(&mut self, frame_idx: usize, base: usize, arity: usize, span: &SourceSpan) -> Result<(), FlowError> {
+        if let Some(key) = encode_memo_key(&self.stack[base..base + arity]) {
+            let val = self.stack.last().unwrap().clone();
+            let est_bytes = (key.len() as u64).saturating_add(64);
+            self.charge_alloc(est_bytes, span)?;
+            let mut slot = self.frames[frame_idx].closure.memo.borrow_mut();
+            let mc = slot.get_or_insert_with(MemoCache::default);
+            if !mc.map.contains_key(&key) {
+                if mc.order.len() >= MAX_MEMO_ENTRIES {
+                    if let Some(old_k) = mc.order.pop_front() {
+                        mc.map.remove(&old_k);
+                    }
+                }
+                mc.order.push_back(key.clone());
+                mc.map.insert(key, val);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn op_enter_sandbox(&mut self, spec_str: &str, sp: &SourceSpan) -> Result<(), FlowError> {
+        let jv = crate::stdlib::parse_json(spec_str).map_err(|e| {
+            FlowError::new("RuntimeError", "R006", format!("Invalid sandbox spec: {}", e), Some(sp.clone()))
+        })?;
+        let crate::stdlib::JsonVal::Obj(obj) = jv else {
+            return Err(FlowError::new("RuntimeError", "R006", "Sandbox spec must be JSON object", Some(sp.clone())));
+        };
+        let get_list = |k: &str| -> Option<Vec<String>> {
+            match obj.get(k)? {
+                crate::stdlib::JsonVal::Arr(xs) => Some(
+                    xs.iter()
+                        .filter_map(|x| match x {
+                            crate::stdlib::JsonVal::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            }
+        };
+        let has_max_mem = matches!(obj.get("has_max_mem_mb"), Some(crate::stdlib::JsonVal::Bool(true)));
+        let has_max_steps = matches!(obj.get("has_max_steps"), Some(crate::stdlib::JsonVal::Bool(true)));
+        let req_mem_mb = if has_max_mem {
+            match self.stack.pop().unwrap() {
+                Value::Int(n) if n > 0 => Some(n as u64),
+                _ => return Err(FlowError::new("TypeError", "T026", "sandbox max_mem_mb must be > 0", Some(sp.clone()))),
+            }
+        } else {
+            None
+        };
+        let req_steps = if has_max_steps {
+            match self.stack.pop().unwrap() {
+                Value::Int(n) if n >= 0 => Some(n as u64),
+                _ => return Err(FlowError::new("TypeError", "T026", "sandbox max_steps must be >= 0", Some(sp.clone()))),
+            }
+        } else {
+            None
+        };
+        let next_policy = self
+            .policy
+            .narrow(
+                get_list("allow_read").as_deref(),
+                get_list("allow_write").as_deref(),
+                get_list("allow_net").as_deref(),
+                get_list("allow_env").as_deref(),
+                get_list("allow_ffi").as_deref(),
+                get_list("allow_db").as_deref(),
+                get_list("allow_wasm").as_deref(),
+            )
+            .map_err(|msg| FlowError::new("PolicyError", "R006", msg, Some(sp.clone())))?;
+        let prev_policy = std::mem::replace(&mut self.policy, next_policy);
+        let prev_max_alloc = self.max_alloc_bytes;
+        if let Some(mb) = req_mem_mb {
+            self.max_alloc_bytes = self.max_alloc_bytes.min(mb.saturating_mul(1024 * 1024));
+        }
+        let prev_remaining_steps = self.remaining_steps;
+        if let Some(st) = req_steps {
+            self.remaining_steps = self.remaining_steps.min(st);
+        }
+        let entry_remaining = self.remaining_steps;
+        self.sandbox_stack.push(SandboxFrame {
+            frame_depth: self.frames.len(),
+            prev_policy,
+            prev_max_alloc,
+            prev_remaining_steps,
+            entry_remaining,
+        });
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn op_enter_dry_run(&mut self) {
+        let prev_venv = self.virtual_env.clone();
+        let mut next = prev_venv.clone().unwrap_or_default();
+        next.dry_run_mode = true;
+        next.journal.clear();
+        self.virtual_env = Some(next);
+        self.dry_run_stack.push(DryRunFrame {
+            frame_depth: self.frames.len(),
+            prev_venv,
+            entry_steps: self.steps_executed,
+        });
+    }
+
+    #[inline(never)]
+    fn op_exit_dry_run(&mut self, type_id: u32, type_name: &str, field_names: &[String]) {
+        let val = self.stack.pop().unwrap();
+        let df = self.dry_run_stack.pop().unwrap();
+        let journal = self
+            .virtual_env
+            .take()
+            .map(|v| v.journal)
+            .unwrap_or_default();
+        self.virtual_env = df.prev_venv;
+        let fuel_used = self.steps_executed.saturating_sub(df.entry_steps) as i64;
+        let fields = vec![
+            Value::List(journal.into_iter().map(Value::Str).collect()),
+            Value::Int(fuel_used),
+            val,
+        ];
+        self.stack.push(Value::Record(Box::new(RecordData {
+            type_id,
+            type_name: Rc::from(type_name),
+            field_names: Rc::from(field_names.to_vec()),
+            fields,
+        })));
     }
 
     fn dispatch(&mut self, target_depth: usize) -> Result<Value, FlowError> {
@@ -578,6 +938,7 @@ impl<'a> FlowVM<'a> {
                 .with_hint("Increase --max-steps or check for an infinite loop."));
             }
             self.remaining_steps -= 1;
+            self.steps_executed = self.steps_executed.saturating_add(1);
             #[cfg(not(target_arch = "wasm32"))]
             if (self.remaining_steps & 0xff) == 0 && self.deadline.is_some() {
                 self.check_deadline_cold(&code, ip)?;
@@ -830,6 +1191,7 @@ impl<'a> FlowVM<'a> {
                                 ip: 0,
                                 call_span,
                                 has_callee_slot: true,
+                                entry_steps: self.steps_executed,
                             });
                             frame_idx = self.frames.len() - 1;
                             base = arg_start;
@@ -871,6 +1233,7 @@ impl<'a> FlowVM<'a> {
                 OpCode::Return => {
                     let res = self.stack.pop().unwrap();
                     let popped = self.frames.pop().unwrap();
+                    self.unwind_scopes_to(self.frames.len());
                     let cut = if popped.has_callee_slot { popped.base - 1 } else { popped.base };
                     self.stack.truncate(cut);
                     if self.frames.len() == target_depth {
@@ -899,7 +1262,11 @@ impl<'a> FlowVM<'a> {
                             }
                         })
                         .collect();
-                    self.stack.push(Value::Closure(Rc::new(Closure { code: sub_code, upvalues: uvs })));
+                    self.stack.push(Value::Closure(Rc::new(Closure {
+                        code: sub_code,
+                        upvalues: uvs,
+                        memo: RefCell::new(None),
+                    })));
                 }
                 OpCode::BuildList(n) => {
                     let start = self.stack.len() - n as usize;
@@ -979,6 +1346,7 @@ impl<'a> FlowVM<'a> {
                             ip = e;
                         } else {
                             let popped = self.frames.pop().unwrap();
+                            self.unwind_scopes_to(self.frames.len());
                             let cut = if popped.has_callee_slot { popped.base - 1 } else { popped.base };
                             self.stack.truncate(cut);
                             if self.frames.len() == target_depth {
@@ -1023,6 +1391,16 @@ impl<'a> FlowVM<'a> {
                     let Value::Bool(ok) = self.stack.pop().unwrap() else { unreachable!() };
                     if !ok {
                         let cm = &code.contracts[cm_idx as usize];
+                        if cm.fn_name.starts_with("fuel ") {
+                            let used = self.steps_executed.saturating_sub(self.frames[frame_idx].entry_steps);
+                            return Err(FlowError::new(
+                                "ContractViolation",
+                                "C004",
+                                format!("Fuel contract failed in '{}' (used {} instructions)", cm.fn_name, used),
+                                Some(cm.span.clone()),
+                            )
+                            .with_hint("Optimize the algorithm or raise the 'ensure fuel <= N' budget."));
+                        }
                         let res_val = code
                             .result_slot
                             .map(|rs| self.stack[base + rs].format_flow())
@@ -1035,6 +1413,53 @@ impl<'a> FlowVM<'a> {
                         )
                         .with_hint("Function return value violated an 'ensure' contract."));
                     }
+                }
+                OpCode::LoadFuelUsed => {
+                    let used = self.steps_executed.saturating_sub(self.frames[frame_idx].entry_steps);
+                    self.stack.push(Value::Int(used as i64));
+                }
+                OpCode::MemoLookup => {
+                    let sp = code.spans[ip - 1].clone();
+                    if let Some(val) = self.op_memo_lookup(frame_idx, base, code.arity, &sp)? {
+                        let popped = self.frames.pop().unwrap();
+                        self.unwind_scopes_to(self.frames.len());
+                        let cut = if popped.has_callee_slot { popped.base - 1 } else { popped.base };
+                        self.stack.truncate(cut);
+                        if self.frames.len() == target_depth {
+                            return Ok(val);
+                        }
+                        self.stack.push(val);
+                        frame_idx = self.frames.len() - 1;
+                        let fr = &self.frames[frame_idx];
+                        base = fr.base;
+                        ip = fr.ip;
+                        code = fr.closure.code.clone();
+                    }
+                }
+                OpCode::MemoStore => {
+                    let sp = code.spans[ip - 1].clone();
+                    self.op_memo_store(frame_idx, base, code.arity, &sp)?;
+                }
+                OpCode::EnterSandbox(ci) => {
+                    let sp = code.spans[ip - 1].clone();
+                    let spec_str = match &code.constants[ci as usize] {
+                        Constant::Str(s) => s.clone(),
+                        _ => unreachable!(),
+                    };
+                    self.op_enter_sandbox(&spec_str, &sp)?;
+                }
+                OpCode::ExitSandbox => {
+                    if let Some(sf) = self.sandbox_stack.pop() {
+                        let used = sf.entry_remaining.saturating_sub(self.remaining_steps);
+                        self.policy = sf.prev_policy;
+                        self.max_alloc_bytes = sf.prev_max_alloc;
+                        self.remaining_steps = sf.prev_remaining_steps.saturating_sub(used);
+                    }
+                }
+                OpCode::EnterDryRun => self.op_enter_dry_run(),
+                OpCode::ExitDryRun(rm_idx) => {
+                    let rm = &code.records[rm_idx as usize];
+                    self.op_exit_dry_run(rm.type_id, &rm.type_name, &rm.field_names);
                 }
             }
         }
