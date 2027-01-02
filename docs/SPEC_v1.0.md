@@ -60,7 +60,7 @@ All side effects are **denied by default** unless granted via CLI flags or `flow
 - Paths are canonicalized before prefix matching to block `../` traversal.
 - Execution fuel is bounded via `--max-steps=<N>` / `max_steps` (`R007`), memory allocations via `--max-mem-mb=<N>` / `max_mem_mb` (`R008`), wall-clock time via `--timeout-ms=<N>` / `timeout_ms` (`R009`), `max_reentry_depth` is capped at `24` (`R005`), and `range()` is capped at `1,000,000` elements (`R002`) while charging fuel (`R007`).
 - HTTP/AI clients disable automatic redirects, enforce `http`/`https`-only schemes and strict numeric ports (`1..=65535`), pin DNS resolution via `PinnedResolver` (`ureq::Agent::with_parts`, eliminating DNS-rebinding TOCTOU), re-check every redirect hop (max 5), strip `Authorization`/`Proxy-Authorization`/`Cookie` cross-origin, refuse `https→http` downgrades, enforce `FLOW_HTTP_TIMEOUT_MS` (default `15,000 ms`, clamped `100..=120,000 ms`) and a `4 MB` response-body cap, and block loopback/`0.0.0.0/8`/RFC1918/CGNAT/link-local/metadata/`198.18.0.0/15`/multicast/`240.0.0.0/4`/ULA targets under wildcard allowlists.
-- `flow serve` executes handlers over startup-verified `FLB2` payloads inside fresh per-request `FlowVM`s with smuggling defenses, bounded chunked decoding, Slowloris header/body deadlines, bounded worker pools (`503`), per-IP rate limiting (`429`), bounded keep-alive, `HEAD`/`204`/`304` rules, `X-Content-Type-Options: nosniff`, `/healthz` & Prometheus `/metrics`, redacted `.req.json` failure sidecars, OS signal graceful drain, and optional native TLS 1.3 (`--features tls`).
+- `flow serve` validates `handler_name` and `ws_handler_name` at startup and executes handlers over startup-verified `FLB2` payloads inside fresh per-request `FlowVM`s with smuggling defenses, bounded chunked decoding, Slowloris header/body and TLS pre-handshake deadlines, bounded worker pools (`503`), per-IP rate limiting (`429`), bounded keep-alive, `HEAD`/`204`/`304` rules, `X-Request-Id` echo/generation, `X-Content-Type-Options: nosniff`, `/healthz` & Prometheus `/metrics`, redacted `.req.json` failure sidecars, OS signal graceful drain, optional native TLS 1.3 (`--features tls`), and RFC 6455 WebSocket upgrade/framing (`--ws-fn=<name>`, strict masking & base64 padding checks, fragmented reassembly, close codes `1002`/`1007`/`1008`/`1009`, dedicated `active_ws` cap, `MAX_WS_MSGS = 10_000`, per-message rate limits).
 - SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`, fail-closed) so SQL cannot escape `:memory:` or `--allow-db` directories.
 - `extern "cmd:..."` enforces a timeout (`FLOW_CMD_TIMEOUT_MS`, default `5,000 ms`) with `kill()` and a `4 MB` stdout cap.
 - `std/wasm` fuel is configurable via `FlowVM.wasm_fuel` / `set_wasm_fuel()` (default `1,000,000`) and linear-memory growth via `FlowVM.wasm_max_mem_bytes` / `set_wasm_max_mem_bytes()` (default `64 MiB`, enforced via `wasmi::StoreLimitsBuilder` across all 5 `wasm_call_*` functions).
@@ -84,9 +84,10 @@ allow_db = []
 allow_wasm = []
 max_steps = 500000
 cmd_timeout_ms = 5000
-# Optional resource envelope:
+# Optional resource envelope & taint firewall mode:
 # max_mem_mb = 64
 # timeout_ms = 5000
+# taint_check = "error"  # "error" | "warn" | "off"
 
 # Optional test-only virtual environment mocks (activated via flow test --virtual-env):
 # [test.mocks.fs]
@@ -119,8 +120,8 @@ cmd_timeout_ms = 5000
 | `0` | Success |
 | `1` | Runtime error or test failure |
 | `2` | CLI usage, invalid flag, or missing file (`I001`) |
-| `3` | Static error (lex/parse/import/type/static `C001`–`C002`, or `fmt --check` diff) |
-| `4` | Sandbox policy (`--strict-policy`) or `.flb` integrity refusal |
+| `3` | Static error (lex/parse/import/type/static `C001`–`C004`, or `fmt --check` diff) |
+| `4` | Sandbox policy (`--strict-policy`) or `.flb` integrity / Ed25519 signature refusal |
 | `5` | Deterministic replay trace mismatch (`R010`) |
 
 ## 8. Compatibility Guarantee

@@ -199,7 +199,7 @@ test "rejects division by zero" {
   }
 }
 ```
-Run with `flow test <file.fl>` (or `flow test tests/ --changed` to discover all `*.fl` files and skip unchanged suites via SHA-256 + import hashing) — each `test` block executes in isolation on a fresh VM (`~1–2 ms` on small suites). Run `flow gate . --strict-policy` for the full `fmt --check` → `check` → `verify` → `test` loop, or `flow guide --ai` to bootstrap an AI agent.
+Run with `flow test <file.fl>` (or `flow test tests/ --changed` to discover all `*.fl` files and skip unchanged suites via SHA-256 + import hashing) — each `test` block executes in isolation on a fresh VM (`~1–2 ms` on small suites). Run `flow gate . --strict-policy` for the full `fmt --check` (advisory unless `--strict-fmt`) → `check` → `verify` → `test` loop, or `flow guide --ai` to bootstrap an AI agent.
 
 ---
 
@@ -286,7 +286,22 @@ fn handle(req: HttpReq) -> HttpResp {
 ```
 Run locally with rate limiting, bounded worker pool, and automatic redacted failure capture:
 ```sh
-flow serve server.fl --host=127.0.0.1 --port=8080 --workers=4 --rate-limit=50 --record-failures=./failures
+flow serve server.fl --host 127.0.0.1 --port 8080 --workers 4 --rate-limit 50 --record-failures=./failures
 flow replay-http ./failures/<req_id>.req.json server.fl --body='{"event":"paid"}' --json
 ```
-*(Note: add `--features tls` with `--tls-cert=` / `--tls-key=` for native TLS 1.3 serving. `req: HttpReq` is automatically tainted under the `T025` firewall.)*
+*(Note: add `--features tls` with `--tls-cert=` / `--tls-key=` for native TLS 1.3 serving, or `--ws-fn=<name>` for zero-dep RFC 6455 WebSockets. `req: HttpReq` and `msg: WsMsg` are automatically tainted under the `T025` firewall. `replay-http` also auto-discovers a sibling `<req_id>.trace.json` and reads sibling `flow.toml` policy.)*
+
+---
+
+## 12. Signed Proof-Carrying Bytecode (`flow keygen` / `--sign` / `--pubkey`)
+
+```sh
+# Requires --features crypto (included in `full` release builds)
+flow keygen --out=release
+flow build server.fl --out=server.flb --sign=release.ed25519.key
+flow verify server.flb --pubkey=release.ed25519.pub --strict-policy -v
+flow run server.flb --pubkey=release.ed25519.pub --strict-policy
+```
+**What it shows:**
+- `flow keygen` creates a no-clobber Ed25519 keypair (`0600` private key on Unix).
+- `flow build --sign` appends a 101-byte `FSIG` trailer covering the entire `FLB2` core; `flow verify` auto-verifies any present `FSIG` trailer (exiting `4` on tampering or mismatch) and `-v` prints every contract's `[PROVEN]`/`[RUNTIME]` status.

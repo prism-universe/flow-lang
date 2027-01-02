@@ -37,7 +37,7 @@ flow --version
   ```powershell
   irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
   ```
-- **Windows (PowerShell) — Full (`http`, `regex`, `sqlite`, `wasm`, `ai`):**
+- **Windows (PowerShell) — Full (`http`, `regex`, `sqlite`, `wasm`, `ai`, `tls`, `crypto`):**
   ```powershell
   $env:FLOW_VARIANT = "full"
   irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex

@@ -20,7 +20,7 @@ Download and verify `SHA256SUMS.txt` from [GitHub Releases](https://github.com/p
   ```powershell
   irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
   ```
-- **Windows (PowerShell) — Full (`http`, `regex`, `sqlite`, `wasm`, `ai`):**
+- **Windows (PowerShell) — Full (`http`, `regex`, `sqlite`, `wasm`, `ai`, `tls`, `crypto`):**
   ```powershell
   $env:FLOW_VARIANT = "full"
   irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 | iex
@@ -84,9 +84,18 @@ allow_db = []
 allow_wasm = []
 max_steps = 500000
 cmd_timeout_ms = 5000
-# Optional resource envelope:
+# Optional resource envelope & taint firewall mode:
 # max_mem_mb = 64
 # timeout_ms = 5000
+# taint_check = "error"  # "error" | "warn" | "off"
+
+# Optional test-only mocks (used with `flow test --virtual-env`):
+# [test.mocks.fs]
+# "config.txt" = "mock-value"
+# [test.mocks.env]
+# API_MODE = "staging"
+# [test.mocks.http]
+# "https://api.example.com/health" = "{\"ok\":true}"
 
 # Optional per-extern timeout override:
 # [extern.analyze]
@@ -100,13 +109,13 @@ cmd_timeout_ms = 5000
 | Command | Purpose |
 | :--- | :--- |
 | `flow run <file.fl\|.flb> [flags]` | Execute a Flow script or Proof-Carrying Bytecode bundle (deny-by-default sandbox; auto-loads sibling `flow.toml`; `--strict-policy` fails closed on undeclared capabilities; `--fn=<name> --arg=<json>` invokes a typed entry function). |
-| `flow serve <file.fl> [flags]` | Run a hardened zero-dep HTTP/1.1 + RFC 6455 WebSocket handler (`--host=`, `--port=`, `--workers=`, `--max-conns=`, `--rate-limit=`, `--ws-fn=`, `--body-timeout-ms=`, `--no-keep-alive`, `--tls-cert=` / `--tls-key=` with `--features tls`, `--record-failures=<dir>`). Serves `/healthz` and Prometheus `/metrics`, isolates a fresh VM per request/message, and auto-taints `HttpReq` & `WsMsg`. |
+| `flow serve <file.fl> [flags]` | Run a hardened zero-dep HTTP/1.1 + RFC 6455 WebSocket handler (`--host=`, `--port=`, `--workers=`, `--max-conns=`, `--rate-limit=`, `--ws-fn=`, `--body-timeout-ms=`, `--no-keep-alive`, `--tls-cert=` / `--tls-key=` with `--features tls`, `--record-failures=<dir>`). Validates handlers at startup, prints a compact `READY` banner, serves `/healthz` and Prometheus `/metrics`, enforces TLS pre-handshake deadlines, isolates a fresh VM per request/message, and auto-taints `HttpReq` & `WsMsg`. |
 | `flow keygen [--out=<prefix>] [--json]` | Generate an Ed25519 signing keypair (`0600` private key on Unix, no-clobber; `--features crypto`, included in `full`). |
-| `flow replay-http <req.json> <file.fl> [--body=<str\|@path>] [--replay=<trace.json>] [--json]` | Replay a captured `.req.json` failure sidecar deterministically offline under `deny_all()` and verify `body_sha256`. |
+| `flow replay-http <req.json> <file.fl> [--body=<str\|@path>] [--replay=<trace.json>] [--json]` | Replay a captured `.req.json` failure sidecar deterministically offline under `deny_all()` (auto-discovers sibling `<id>.trace.json`, reads sibling `flow.toml` policy, `-v` prints trace notes, verifies `body_sha256`). |
 | `flow trace inspect <trace.json> [--json]` | Inspect recorded replay traces with automatic secret redaction. |
 | `flow build <file.fl> [--out=<file.flb>] [--sign=<key_file>]` | Compile and bundle verified bytecode (`FLB2`) with embedded Trust Receipt JSON, SHA-256 digest, and optional Ed25519 `FSIG` trailer. |
 | `flow check <file.fl> [--json]` | Type-check, verify static contracts, and emit capability manifest. |
-| `flow verify <file.fl\|.flb> [--json] [--strict-policy]` | Print tamper-evident Trust Receipt (`source_sha256`, `proven`/`runtime` contracts, `function_effects`, fuel bound, VM-escape check, capability diff vs `flow.toml`). |
+| `flow verify <file.fl\|.flb> [--pubkey=<file_or_hex>] [--json] [--strict-policy]` | Print tamper-evident Trust Receipt (`source_sha256`, `missing_features` hints, `proven`/`runtime` contracts with `-v` per-contract list, `function_effects`, fuel bound, VM-escape check, capability diff vs `flow.toml`, `SIGNED`/`UNSIGNED`/`PRESENT (unverified)` badges & auto-verified `FSIG` trailer). |
 | `flow bind <file.fl> --pyi\|--dts\|--json-schema` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions and records. |
 | `flow fix <file.fl> [--write] [--json]` | Iteratively apply machine-applicable `FlowError.replacement` patches (BOM-safe) and re-check. |
 | `flow inspect --json <file.fl>` | Emit full schema: types, enums, functions, externs, tests, `std_modules`, `enabled_features`, `required_capabilities`, `required_ffi`, and `contract_proofs`. |
@@ -114,30 +123,30 @@ cmd_timeout_ms = 5000
 | `flow bench <file.fl> [--fn=<name>] [--arg=<json>] [--iters=<N>] [--json]` | Report wall-clock timing (`min/median/mean/max ms`) and exact deterministic VM `fuel_steps`. |
 | `flow map [dir\|file.fl] [--json]` | Dump compact repo-wide symbol, contract, effect, and capability map. |
 | `flow deps <fn_name> [dir\|file.fl] [--json]` | Trace transitive reverse call-graph impact (affected callers & tests) for a function. |
-| `flow gate [file.fl\|dir] [--strict-policy] [--json]` | Run the single CI/agent gate: `fmt --check` → `check` → `verify` → `test`. |
+| `flow gate [file.fl\|dir] [--strict-policy] [--strict-fmt] [--json]` | Run the single CI/agent gate: `fmt --check` (advisory unless `--strict-fmt`) → `check` → `verify` → `test`. |
 | `flow fmt <file.fl> [--write\|--check]` | Format source to canonical Flow style (`--check` exits `3` on diff without modifying the file). |
 | `flow watch <file.fl\|dir> [--run\|--test\|--verify\|--check]` | Zero-dep 250 ms polling loop re-checking/running/testing/verifying on save. |
 | `flow guide [--ai\|--compact\|--json]` | Emit a compiler-generated Flow guide tailored to the exact binary (slim vs `full`) plus real gotchas. |
 | `flow explain <CODE> [--json]` | Look up any diagnostic error code offline with cause, fix, and minimal reproducer. |
 | `flow doc [module\|builtin] [--json]` | Browse offline stdlib signatures, capabilities, Cargo feature flags, and examples. |
-| `flow doctor [dir] [--json]` | Diagnose version, variant, `PATH` shadowing, `flow.toml`, `flow.lock`, and `extern` executables. |
+| `flow doctor [dir] [--json]` | Diagnose version, variant, `PATH` shadowing, `flow.toml`, `flow.lock`, `extern` executables, and scan top-level + `src/` `.fl` files for `missing_features`. |
 | `flow completions <powershell\|bash\|zsh\|fish>` | Generate shell tab-completion scripts from the CLI command registry. |
-| `flow repl` | Interactive REPL printing `=> value : Type`. |
+| `flow repl` | Interactive REPL printing `=> value : Type` (multi-line `{`/`(`/`[` balance, `:help`, `:type`, `:load`, `:reset`, `:clear`, `:q`). |
 | `flow dis <file.fl>` | Disassemble compiled bytecode and nested closures. |
 | `flow lsp` | Start stdio JSON-RPC Language Server (diagnostics, hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format). |
 | `flow add <pkg.fl> [--trust]` | Statically inspect, SHA-256 hash, lock in `flow.lock`, and block capability escalation unless `--trust`. |
-| `flow init [dir] [--template=cli\|pipeline\|worker\|api] [--agent]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`, optional `worker.py` and `AGENTS.md`). |
+| `flow init [dir] [--template=cli\|pipeline\|worker\|api\|webhook\|edge-proxy] [--agent]` | Scaffold a new Flow project (`flow.toml`, `main.fl`, `tests/basic.fl`, optional `worker.py` and `AGENTS.md`). |
 | `flow update` / `flow --update` | Self-update via the SHA-256-verified installer (`--full`, `--slim`, `--dry-run`). |
 
 ### Exit Codes
 - `0` — Success
 - `1` — Runtime error or test failure
 - `2` — CLI usage, invalid flag, or missing file (`I001`)
-- `3` — Static error (lex, parse, import, type, static `C001`/`C002`, or `fmt --check` diff)
-- `4` — Sandbox policy (`--strict-policy`) or `.flb` integrity refusal
+- `3` — Static error (lex, parse, import, type, static `C001`–`C004`, or `fmt --check` diff)
+- `4` — Sandbox policy (`--strict-policy`) or `.flb` integrity / Ed25519 signature refusal
 - `5` — Deterministic replay trace mismatch (`R010`)
 
-*Every subcommand supports `--help` / `-h`, `--color=auto|always|never` (honors `NO_COLOR`), and `"Did you mean?"` typo suggestions.*
+*Every subcommand supports `--help` / `-h`, `--flag=val` and space-separated `--flag val` (e.g., `--port 8080`, `--out out.flb`), global `-q`/`--quiet` and `-v`/`--verbose`, `--color=auto|always|never` (honors `NO_COLOR`), and `"Did you mean?"` typo suggestions.*
 
 ### Sandbox & Execution Flags (`flow run` / `flow test`)
 - `--strict-policy` — Fail closed before execution if any required capability is undeclared (`flow run` / `flow verify`)
@@ -148,7 +157,7 @@ cmd_timeout_ms = 5000
 - `--allow-env=<key>` — Allow reading matching environment variable pattern
 - `--allow-ffi=<target>` — Allow `extern` target pattern (e.g., `cmd:python*` or `*`; clean `env_clear()` environment, threaded stdin, `cmd_timeout_ms` / `FLOW_CMD_TIMEOUT_MS` default `5,000 ms`, `4 MB` stdout cap)
 - `--allow-db=<dir|:memory:>` — Allow SQLite DB access inside `<dir>` or `:memory:` (`ATTACH DATABASE` disabled; use `db_exec_params` / `db_query_params` for parameterized SQL)
-- `--allow-wasm=<dir>` — Allow loading/running fuel-metered WASM modules inside `<dir>` (`FlowVM.wasm_fuel`, default `1,000,000`)
+- `--allow-wasm=<dir>` — Allow loading/running fuel- & memory-limited WASM modules inside `<dir>` (`FlowVM.wasm_fuel`, default `1,000,000`; `FlowVM.wasm_max_mem_bytes`, default `64 MiB` via `wasmi::StoreLimitsBuilder`)
 - `--no-fs` — Explicitly disable filesystem access
 - `--max-steps=<N>` — Instruction fuel limit (`R007` when exceeded)
 - `--max-mem-mb=<N>` — Cumulative allocation budget (`R008` when exceeded)
@@ -231,7 +240,7 @@ Import local files with `import "./helpers.fl"` or aliased as `import "./helpers
 | `std/base64` | `b64_encode`, `b64_decode`, `hex_encode`, `hex_decode`, `url_encode`, `url_decode` | pure |
 | `std/bytes` | `bytes_from_str`, `bytes_to_str`, `bytes_len`, `bytes_slice`, `bytes_concat` (`List<Int>`) | pure |
 | `std/path` | `path_join`, `path_ext`, `path_stem`, `path_normalize` | pure |
-| `std/url` | `url_parse`, `url_join`, `url_query_params` | pure |
+| `std/url` | `url_parse`, `url_join`, `url_query_params`, `url_query_params_all`, `form_encode`, `parse_cookies`, `route_match` | pure |
 | `std/template` | `render_template` (auto HTML-escaping `{{key}}` interpolation) | pure |
 | `std/log` | `log_info`, `log_warn`, `log_error` (structured JSON lines with active clock timestamp) | pure |
 | `std/uuid` | `uuid_v4`, `uuid_v7` (zero-dep OS entropy: `BCryptGenRandom` / `/dev/urandom`) | pure |
@@ -240,17 +249,17 @@ Import local files with `import "./helpers.fl"` or aliased as `import "./helpers
 | `std/toml` | `toml_parse`, `toml_get_str`, `toml_get_int` (flat + `[section]` dot keys) | pure |
 | `std/yaml` | `yaml_parse`, `yaml_stringify` (nested dot-key subset) | pure |
 | `std/test` | `assert_eq`, `assert_ok`, `assert_err`, `approx_eq`, `assert_snapshot` | pure |
-| `std/hash` | `sha256`, `sha512`, `hmac_sha256` | pure |
+| `std/hash` | `sha256`, `sha512`, `hmac_sha256`, `verify_hmac_sha256`, `const_time_eq` | pure |
 | `std/time` | `unix_time_ms`, `format_iso8601`, `parse_iso8601`, `add_seconds`, `diff_ms`, `set_mock_clock_ms`, `clear_mock_clock` | pure |
 | `std/fs` | `read_file`, `write_file`, `exists`, `list_dir`, `mkdir_all`, `remove_file` | `fs.read`, `fs.write` |
 | `std/env` | `env_get` | `env.read` |
-| `std/http` | `http_get`, `http_post`, `http_request` *(requires `--features http`)* | `net.http` |
+| `std/http` | `resp_json`, `resp_text`, `resp_with_cors`, `resp_sse` *(pure)*; `http_get`, `http_post`, `http_request`, `http_get_headers`, `http_post_json`, `http_fetch`, `http_fetch_retry`, `http_batch` *(requires `--features http`)* | `net.http` *(client calls)* |
 | `std/regex` | `regex_match`, `regex_find`, `regex_find_all`, `regex_replace`, `regex_captures` *(requires `--features regex`)* | pure |
 | `std/sqlite` | `db_exec`, `db_query`, `db_exec_params`, `db_query_params` *(requires `--features sqlite`; `:memory:` persists per VM run)* | `db.sqlite` |
-| `std/wasm` | `wasm_call_i64`, `wasm_call_str` *(requires `--features wasm`; fuel-metered linear memory ABI)* | `wasm.exec` |
+| `std/wasm` | `wasm_call_i64`, `wasm_call_str`, `wasm_call_f64`, `wasm_call_f64_list`, `wasm_call_bytes` *(requires `--features wasm`; fuel- & `64 MiB` memory-limited ABI)* | `wasm.exec` |
 | `std/ai` | `cosine_similarity` *(pure)*; `ai_complete`, `ai_json` *(requires `--features ai`)* | `net.http` *(LLM calls)* |
 
-*(Pass `--allow-db=<dir|:memory:>` or `--allow-wasm=<dir>` on the CLI, or configure `allow_db` / `allow_wasm` in `flow.toml`. Rebuild with `--features full` to enable all 5 optional modules at once. In default zero-dependency builds, disabled functions return a typed `Err(...)` naming the required Cargo feature. SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), HTTP/AI enforce `FLOW_HTTP_TIMEOUT_MS` (`15 s` default), a `4 MB` body cap, and per-hop redirect SSRF checks (max 5), and the VM uses checked `i64` arithmetic returning `R001` on overflow.)*
+*(Pass `--allow-db=<dir|:memory:>` or `--allow-wasm=<dir>` on the CLI, or configure `allow_db` / `allow_wasm` in `flow.toml`. Rebuild with `--features full` to enable all 7 optional Cargo features at once — `regex`, `http`, `sqlite`, `wasm`, `ai`, `tls`, and `crypto`. In default zero-dependency builds, disabled functions return a typed `Err(...)` naming the required Cargo feature. SQLite disables `ATTACH DATABASE` (`SQLITE_LIMIT_ATTACHED = 0`), HTTP/AI enforce `FLOW_HTTP_TIMEOUT_MS` (`15 s` default), a `4 MB` body cap, DNS-pinned `PinnedResolver` SSRF protection, cross-origin credential stripping, and per-hop redirect checks (max 5), and the VM uses checked `i64` arithmetic returning `R001` on overflow.)*
 
 ### Polyglot Subprocess Interop (`extern "cmd:..."`, `cmd-raw:`, `cmd-worker:`)
 ```text
@@ -276,6 +285,7 @@ extern "cmd:python worker.py" fn py_score(text: String) -> Result<String, String
 | `T007` | `TypeError` | Undefined identifier (includes `"replacement": "()"` for `Unit` and `std/*` hints) |
 | `T012–T014` | `TypeError` | Inference failure, invalid `?`, non-exhaustive `match` (lists missing variants) |
 | `T017–T019` | `TypeError` | Direct record cycle, unknown variant, closure across `extern fn` |
-| `C001–C002` | `ContractViolation` | `require` (`C001`) or `ensure` (`C002`) violated (static or runtime) |
-| `R001–R010` | `RuntimeError` / `ReplayError` | Overflow/div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), stack/re-entry depth `24` (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`), memory budget (`R008`), wall-clock timeout (`R009`), replay trace mismatch (`R010`) |
+| `T020–T026` | `TypeError` | `let mut` rules (`T020`–`T021`), `loop max` (`T022`), `pure` (`T023`), `memo` (`T024`), taint firewall (`T025`), `sandbox` (`T026`) |
+| `C001–C004` | `ContractViolation` | `require` (`C001`), `ensure` (`C002`), record invariant (`C003`), fuel bound `ensure fuel <= N` (`C004`) |
+| `R001–R011` | `RuntimeError` / `ReplayError` | Overflow/div/mod zero (`R001`), OOB / `range()` cap `1,000,000` (`R002`), assert (`R003`), stack/re-entry depth `24` (`R005`), extern (`R006`), fuel limit incl. `range()` (`R007`), memory budget (`R008`), wall-clock timeout (`R009`), replay trace mismatch (`R010`), unmocked `dry_run` extern (`R011`) |
 | `I001` | `IOError` | CLI file not found |

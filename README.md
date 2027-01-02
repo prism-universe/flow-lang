@@ -57,7 +57,7 @@ No semicolons. No `null`. No exceptions. No implicit `Int`/`Float` coercions.
 
 Download a release archive directly from [GitHub Releases](https://github.com/prism-universe/flow-lang/releases) and verify against `SHA256SUMS.txt`, or use a one-line installer (which verifies SHA-256 automatically):
 
-| Platform | Default Slim (`~2 MB`, 0 external deps) | Full (`http`, `regex`, `sqlite`, `wasm`, `ai`) |
+| Platform | Default Slim (`~2 MB`, 0 external deps) | Full (`http`, `regex`, `sqlite`, `wasm`, `ai`, `tls`, `crypto`) |
 | :--- | :--- | :--- |
 | **Windows** (PS) | `irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 \| iex` | `$env:FLOW_VARIANT="full"; irm https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.ps1 \| iex` |
 | **Linux / macOS** | `curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh \| sh` | `curl -fsSL https://raw.githubusercontent.com/prism-universe/flow-lang/main/flow-rs/scripts/install.sh \| sh -s -- --full` |
@@ -84,12 +84,12 @@ flowchart LR
 | :--- | :--- |
 | `flow init [dir] [--template=cli\|pipeline\|worker\|api\|webhook\|edge-proxy] [--agent]` | Scaffold `flow.toml`, `main.fl`, `tests/basic.fl` (plus `AGENTS.md` with `--agent`) |
 | `flow run [--strict-policy] [--fn=<name> --arg=<json>] main.fl\|.flb` | Run a script or `.flb` bundle inside the deny-by-default sandbox (auto-reads `flow.toml`, `--max-steps`, `--max-mem-mb`, `--timeout-ms`, `--record`/`--replay`; `--strict-policy` fails closed on undeclared capabilities) |
-| `flow serve <file.fl> [--host=...] [--port=...] [--workers=N] [--rate-limit=RPS] [--ws-fn=<name>] [--tls-cert=... --tls-key=...] [--record-failures=<dir>]` | Hardened zero-dep HTTP/1.1 + RFC 6455 WebSocket server (optional `--features tls` TLS 1.3): fresh VM per request/msg, smuggling defenses, chunked decoding, Slowloris & TLS pre-handshake deadlines, keep-alive, `/healthz` + Prometheus `/metrics`, redacted `.req.json` sidecars, OS signal drain |
+| `flow serve <file.fl> [--host=...] [--port=...] [--workers=N] [--rate-limit=RPS] [--body-timeout-ms=...] [--no-keep-alive] [--ws-fn=<name>] [--tls-cert=... --tls-key=...] [--record-failures=<dir>]` | Hardened zero-dep HTTP/1.1 + RFC 6455 WebSocket server (optional `--features tls` TLS 1.3): compact `READY` banner, fresh VM per request/msg, smuggling defenses, chunked decoding, Slowloris & TLS pre-handshake deadlines, keep-alive, `/healthz` + Prometheus `/metrics`, redacted `.req.json` sidecars, OS signal drain |
 | `flow keygen [--out=<prefix>] [--json]` | Generate an Ed25519 signing keypair (`0600` private key on Unix, no-clobber; `--features crypto`, included in `full`) |
-| `flow replay-http <req.json> <file.fl> [--body=<str\|@path>] [--replay=<trace.json>] [--json]` | Replay captured production `.req.json` sidecars deterministically offline under `deny_all()` (verifies `body_sha256`) |
+| `flow replay-http <req.json> <file.fl> [--body=<str\|@path>] [--replay=<trace.json>] [--json]` | Replay captured production `.req.json` sidecars deterministically offline under `deny_all()` (auto-discovers sibling `<id>.trace.json`, reads sibling `flow.toml` policy, verifies `body_sha256`) |
 | `flow trace inspect <trace.json> [--json]` | Inspect recorded replay trace events with automatic secret redaction |
 | `flow build [--out=<file.flb>] [--sign=<key_file>] main.fl` | Compile Proof-Carrying Bytecode (`FLB2`) with embedded Trust Receipt JSON, SHA-256 digest & optional Ed25519 `FSIG` trailer |
-| `flow verify [--json] [--strict-policy] [--pubkey=<file_or_hex>] main.fl\|.flb` | Tamper-evident Trust Receipt (`source_sha256`, `missing_features` slim-vs-full hints, `proven`/`runtime` contracts, `function_effects`, fuel bound, auto-verified `FSIG` Ed25519 signature) |
+| `flow verify [--json] [--strict-policy] [--pubkey=<file_or_hex>] main.fl\|.flb` | Tamper-evident Trust Receipt (`source_sha256`, `missing_features` slim-vs-full hints, `proven`/`runtime` contracts with `-v` per-contract list, `function_effects`, fuel bound, `SIGNED`/`UNSIGNED`/`PRESENT (unverified)` badges & auto-verified `FSIG` Ed25519 signature) |
 | `flow bind --pyi\|--dts\|--json-schema main.fl` | Generate Python `.pyi`, TypeScript `.d.ts`, or JSON Schema bindings for exported functions & records |
 | `flow fix --write main.fl` | Apply machine-applicable error patches and re-check |
 | `flow inspect --json main.fl` | Export types, enums, signatures, `std_modules`, proofs & capabilities |
@@ -103,12 +103,14 @@ flowchart LR
 | `flow guide [--ai\|--compact\|--json]` | Compiler-generated Flow spec tailored to this exact binary (slim vs `full`) + real gotchas |
 | `flow explain <CODE> [--json]` | Offline error explanation, cause, fix, and minimal reproducer |
 | `flow doc [module\|builtin] [--json]` | Offline stdlib module and builtin signatures, caps, features, and examples |
-| `flow doctor [dir] [--json]` | Diagnose install variant, features, `PATH` shadowing, `flow.toml`, `flow.lock`, and `extern` executables |
+| `flow doctor [dir] [--json]` | Diagnose install variant, features, `PATH` shadowing, `flow.toml`, `flow.lock`, `extern` executables, and scan top-level + `src/` `.fl` files for `missing_features` |
 | `flow completions <powershell\|bash\|zsh\|fish>` | Generate shell tab-completion scripts from the CLI command registry |
-| `flow repl` | Interactive prompt printing `=> value : Type` |
+| `flow repl` | Interactive prompt printing `=> value : Type` (multi-line `{`/`(`/`[` balance, `:help`, `:type`, `:load`, `:reset`, `:clear`, `:q`) |
 | `flow add pkg.fl [--trust]` | SHA-256 `flow.lock`, zero `postinstall` scripts, blocks capability escalation |
 | `flow lsp` | Built-in stdio JSON-RPC LSP (hover proofs, cross-file go-to-definition, outline, completion, signature help, token rename, semantic tokens, Quick Fix, format) |
 | `flow update` (`--update`) | Self-update in place via the SHA-256-verified installer (`--full` / `--slim` / `--dry-run`, zero bloat in `flow.exe`) |
+
+*All commands accept `--flag=val` and space-separated `--flag val` (e.g., `--port 8080`, `--out out.flb`), global `-q`/`--quiet` and `-v`/`--verbose`, and `--color=auto|always|never` (honors `NO_COLOR`).*
 
 ---
 
@@ -178,11 +180,11 @@ res = flow_lang.run(
 | Path | What's Inside |
 | :--- | :--- |
 | [`flow-rs/src/contracts.rs`](flow-rs/src/contracts.rs) | Static contract prover: `IntRange` intervals, `RelEnv` ordering graph, branch-sensitive & interprocedural `ensure` summaries |
-| [`flow-rs/src/vm.rs`](flow-rs/src/vm.rs) | Flat-stack bytecode VM, compact `Value` (`<= 48 B`), `Copy` opcodes, HOF fast paths, fuel (`R007`), `wasm_fuel`, `host_fns` |
+| [`flow-rs/src/vm.rs`](flow-rs/src/vm.rs) | Flat-stack bytecode VM, compact `Value` (`<= 48 B`), `Copy` opcodes, HOF fast paths, fuel (`R007`), memory (`R008`), deadline (`R009`), `wasm_fuel`, `wasm_max_mem_bytes` (`64 MiB` `ResourceLimiter` cap), `host_fns` |
 | [`flow-rs/src/capabilities.rs`](flow-rs/src/capabilities.rs) | Deny-by-default policy, path canonicalization, static capability scanner |
 | [`flow-rs/src/lsp.rs`](flow-rs/src/lsp.rs) | Zero-dep JSON-RPC LSP (cross-file definition, completion, signature help, rename, semantic tokens, Quick Fix) |
-| [`flow-rs/src/stdlib_pure.rs`](flow-rs/src/stdlib_pure.rs) | Base64, bytes, path, URL, template, JSON log, Hinnant ISO-8601, OS-entropy UUID, RFC 4180 CSV, SHA-512, HMAC-SHA256, TOML, YAML |
-| [`flow-rs/src/stdlib_ext.rs`](flow-rs/src/stdlib_ext.rs) | Feature-gated `regex` (incl. `regex_captures`), `http`, `sqlite` (incl. parameterized), `wasm` (i64 + string ABI), `ai` |
+| [`flow-rs/src/stdlib_pure.rs`](flow-rs/src/stdlib_pure.rs) | Base64, bytes, path, URL (`url_query_params_all`, `form_encode`, `parse_cookies`, `route_match`), pure `std/http` (`resp_json`, `resp_text`, `resp_with_cors`, `resp_sse`), template, secret-redacting JSON log, Hinnant ISO-8601, OS-entropy UUID, RFC 4180 CSV, SHA-512, `hmac_sha256`, `verify_hmac_sha256`, `const_time_eq`, TOML, YAML |
+| [`flow-rs/src/stdlib_ext.rs`](flow-rs/src/stdlib_ext.rs) | Feature-gated `regex` (incl. `regex_captures`), `http` (DNS-pinned `PinnedResolver`, `http_fetch_retry`, `http_batch`), `sqlite` (incl. parameterized), `wasm` (`i64`, `f64`, `f64_list`, `str`, `bytes` ABIs + `StoreLimitsBuilder`), `ai`, plus `missing_features_for_builtins` & `format_feature_install_hint` |
 | [`flow-py/`](flow-py/) | PyO3 Python bindings (`prism-flow-lang` / `import flow_lang`) with strict `bool`-vs-`int` boundary checks |
 | [`flow-wasm/`](flow-wasm/) + [`playground/`](playground/) | Zero-dep `~592 KB` WebAssembly build + static browser playground |
 | [`flow-rs/editors/vscode/`](flow-rs/editors/vscode/) | VS Code extension (`prism-flow-lang` / *Flow Language (Prism)*) wired to `flow lsp` |
@@ -193,9 +195,9 @@ res = flow_lang.run(
 | [`flow-rs/src/flb.rs`](flow-rs/src/flb.rs) | Proof-Carrying Bytecode (`.flb` / `FLB2`) serializer, SHA-256 digest, ABI diagnostics, optional Ed25519 `FSIG` trailer (`--features crypto`) |
 | [`flow-rs/src/bind.rs`](flow-rs/src/bind.rs) | Typed host binding generator (`--pyi`, `--dts`, `--json-schema`) |
 | [`flow-rs/src/interop.rs`](flow-rs/src/interop.rs) | Hardened `extern` adapters (`cmd:`, `cmd-raw:`, pooled NDJSON `cmd-worker:`), `env_clear()`, threaded stdin, strict JSON |
-| [`flow-rs/src/cli/`](flow-rs/src/cli/) | Modular CLI (`help.rs` registry, `args.rs` + Levenshtein hints, `docs_cmd.rs`, `workflow_cmd.rs`, exit codes `0`–`5`) |
+| [`flow-rs/src/cli/`](flow-rs/src/cli/) | Modular CLI (`help.rs` registry incl. `Networking & Security` group, `args.rs` space-separated flags + global `-q`/`-v` + Levenshtein hints, `output.rs` ANSI helpers, `docs_cmd.rs` incl. `doctor` feature scan, `workflow_cmd.rs`, exit codes `0`–`5`) |
 | [`flow-rs/src/fuzzer.rs`](flow-rs/src/fuzzer.rs) | Contract-driven fuzzer (`SplitMix64`), automatic shrinking & verified counterexample witnesses |
-| [`flow-rs/tests/`](flow-rs/tests/) | 23 default + 1 live `--features http` integration suites (`117` default / `120` incl. live HTTP, `0` warnings): audit regressions, CLI robustness, `superpowers_tests`, phase 3/4 ergonomics & superpowers, `tier1_networking_tests`, `phase_n2_networking_tests`, `phase_n3_networking_tests`, `http_client_live_tests`, VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interop, resource envelope/replay, effects/aliased modules, `.flb` bytecode, `docs_sync` |
+| [`flow-rs/tests/`](flow-rs/tests/) | 24 default + 3 live feature-gated integration suites (`127` default / `132` incl. live `http`+`crypto`+`wasm`, `0` warnings): audit regressions, CLI robustness, `superpowers_tests`, phase 3/4 ergonomics & superpowers, `tier1_networking_tests`, `phase_n2_networking_tests`, `phase_n3_networking_tests`, `ws_and_provenance_tests`, `http_client_live_tests`, `crypto_flb_tests`, `wasm_abi_live_tests`, VM perf & contract elision, TCO & Trust Receipts, security hardening, stdlib gaps, LSP, interop, resource envelope/replay, effects/aliased modules, `.flb` bytecode, `docs_sync` |
 | [`registry/index.json`](registry/index.json) | Static registry prototype (1 sample package, `postinstall: false`) |
 
 ---
@@ -204,4 +206,4 @@ res = flow_lang.run(
 
 [SPEC v1.0](docs/SPEC_v1.0.md) · [Getting Started](docs/GETTING_STARTED.md) · [Examples](docs/EXAMPLES.md) · [Story of Flow](docs/FLOW_DOCUMENTARY.md) · [Distribution](docs/DISTRIBUTION.md) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [License (Apache-2.0)](LICENSE)
 
-*Layout: `flow-rs/` (`v1.5.0`, `126` default / `131` incl. live `http`+`crypto`+`wasm` suites, `0` warnings) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*
+*Layout: `flow-rs/` (`v1.5.0`, `127` default / `132` incl. live `http`+`crypto`+`wasm` suites, `0` warnings) · `flow-py/` (PyO3 bindings) · `flow/` (frozen Python v0.5 oracle, `55/55` tests).*

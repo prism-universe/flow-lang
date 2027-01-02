@@ -3,6 +3,16 @@
 All notable changes to **Flow (`flow-lang`)** are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Added
+- **CLI polish (`flow-rs/src/cli/`):**
+  - Added dedicated `Networking & Security` help group (`serve`, `replay-http`, `trace`, `keygen`) and `Global flags:` section in `flow --help`, plus descriptions for every flag (incl. `webhook` / `edge-proxy` in `--template=`).
+  - Zero-dependency ANSI color styling (`output.rs`, `ColorMode::enabled()` honoring `--color=auto|always|never` and `NO_COLOR`).
+  - Space-separated flag parsing (`--port 8080`, `--out out.flb`) alongside `--flag=val`, plus global `-q`/`--quiet` and `-v`/`--verbose` flags.
+  - Compact `READY` startup banner in `flow serve`; `SIGNED` / `UNSIGNED` / `PRESENT (unverified)` badges and `-v` per-contract `[PROVEN]`/`[RUNTIME]` list in `flow verify`.
+  - Upgraded `flow repl` with multi-line `{`/`(`/`[` balance and `:help`, `:type`, `:load`, `:reset`, `:clear`, `:q` commands.
+  - Smart `flow replay-http` defaults (auto-discovers sibling `<id>.trace.json`, reads sibling `flow.toml` policy, `-v` prints trace note).
+  - `flow doctor` now scans top-level and `src/` `.fl` files for `missing_features` and prints slim-vs-full install hints.
+- **Tests:** Added `test_cli_polish_help_colors_space_flags_repl_and_doctor` in `cli_robustness_tests.rs` (**127 default / 132 incl. live `http`+`crypto`+`wasm` suites, 0 warnings**).
 
 ## [1.5.0] — 2027-01-03
 ### Added
@@ -185,7 +195,10 @@ All notable changes to **Flow (`flow-lang`)** are documented here. Format follow
 - Initial Rust port (`flow-rs/`) with flat-stack `Copy`-opcode VM, `--max-steps` fuel limit (`R007`), `flow init`/`fmt`/`test`/`repl`/`inspect`/`add`, `extern "cmd:..."`, `std/map`, deny-by-default sandboxing, and cross-platform installers.
 - Frozen Python v0.5 reference oracle (`flow/`, `55/55` tests).
 
-[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/prism-universe/flow-lang/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/prism-universe/flow-lang/compare/v1.4.8...v1.5.0
+[1.4.8]: https://github.com/prism-universe/flow-lang/compare/v1.4.5...v1.4.8
+[1.4.5]: https://github.com/prism-universe/flow-lang/compare/v1.4.0...v1.4.5
 [1.4.0]: https://github.com/prism-universe/flow-lang/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/prism-universe/flow-lang/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/prism-universe/flow-lang/compare/v1.1.1...v1.2.0
