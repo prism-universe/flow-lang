@@ -200,12 +200,36 @@ pub fn emit_json_schema(program: &Program, checker: &TypeChecker) -> String {
     for item in &program.items {
         match item {
             TopItem::Type(td) => {
+                let bounds = crate::contracts::extract_record_field_bounds(&td.invariants);
                 let mut fnames: Vec<&String> = checker.record_fields[&td.name].keys().collect();
                 fnames.sort();
                 let req: Vec<String> = fnames.iter().map(|n| json_escape(n)).collect();
                 let props: Vec<String> = fnames
                     .iter()
-                    .map(|n| format!("{}:{}", json_escape(n), ty_to_json_schema(&checker.record_fields[&td.name][*n])))
+                    .map(|n| {
+                        let base = ty_to_json_schema(&checker.record_fields[&td.name][*n]);
+                        let enriched = if matches!(checker.record_fields[&td.name][*n], FlowType::Int) {
+                            if let Some(rng) = bounds.get(*n) {
+                                let mut extra = String::new();
+                                if let Some(lo) = rng.min {
+                                    extra.push_str(&format!(",\"minimum\":{}", lo));
+                                }
+                                if let Some(hi) = rng.max {
+                                    extra.push_str(&format!(",\"maximum\":{}", hi));
+                                }
+                                if !extra.is_empty() && base.ends_with('}') {
+                                    format!("{}{}}}", &base[..base.len() - 1], extra)
+                                } else {
+                                    base
+                                }
+                            } else {
+                                base
+                            }
+                        } else {
+                            base
+                        };
+                        format!("{}:{}", json_escape(n), enriched)
+                    })
                     .collect();
                 defs.push(format!(
                     "    {}: {{\"type\":\"object\",\"additionalProperties\":false,\"required\":[{}],\"properties\":{{{}}}}}",

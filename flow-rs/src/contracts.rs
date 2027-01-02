@@ -247,7 +247,19 @@ pub fn eval_range_block(block: &Block, parent: &HashMap<String, IntRange>) -> In
                 env.insert(l.name.clone(), r);
                 last = IntRange::top();
             }
-            BlockItem::Expr(e) => last = eval_range_expr(e, &env),
+            BlockItem::Assign { name, value, .. } => {
+                let r = eval_range_expr(value, &env);
+                env.insert(name.clone(), r);
+                last = IntRange::top();
+            }
+            BlockItem::Expr(e) => {
+                last = eval_range_expr(e, &env);
+                let mut mutated = HashSet::new();
+                collect_assigned_vars_expr(e, &mut mutated);
+                for mv in mutated {
+                    env.insert(mv, IntRange::top());
+                }
+            }
         }
     }
     last
@@ -470,7 +482,7 @@ pub fn try_eval_static(expr: &Expr, env: &HashMap<String, StaticVal>) -> StaticV
             }
             StaticVal::List(vals)
         }
-        Expr::RecordLit { fields, .. } => {
+        Expr::RecordLit { base: None, fields, .. } => {
             let mut map = HashMap::new();
             for f in fields {
                 let v = try_eval_static(&f.value, env);
@@ -580,7 +592,23 @@ pub fn try_eval_block(block: &Block, parent: &HashMap<String, StaticVal>) -> Sta
                 }
                 last = StaticVal::Unknown;
             }
-            BlockItem::Expr(e) => last = try_eval_static(e, &env),
+            BlockItem::Assign { name, value, .. } => {
+                let v = try_eval_static(value, &env);
+                if v != StaticVal::Unknown {
+                    env.insert(name.clone(), v);
+                } else {
+                    env.remove(name);
+                }
+                last = StaticVal::Unknown;
+            }
+            BlockItem::Expr(e) => {
+                last = try_eval_static(e, &env);
+                let mut mutated = HashSet::new();
+                collect_assigned_vars_expr(e, &mut mutated);
+                for mv in mutated {
+                    env.remove(&mv);
+                }
+            }
         }
     }
     last
@@ -796,6 +824,10 @@ fn collect_free_idents(expr: &Expr, out: &mut HashSet<String>) {
             for it in &then_block.items {
                 match it {
                     BlockItem::Let(l) => collect_free_idents(&l.value, out),
+                    BlockItem::Assign { name, value, .. } => {
+                        out.insert(name.clone());
+                        collect_free_idents(value, out);
+                    }
                     BlockItem::Expr(e) => collect_free_idents(e, out),
                 }
             }
@@ -805,6 +837,10 @@ fn collect_free_idents(expr: &Expr, out: &mut HashSet<String>) {
                         for it in &b.items {
                             match it {
                                 BlockItem::Let(l) => collect_free_idents(&l.value, out),
+                                BlockItem::Assign { name, value, .. } => {
+                                    out.insert(name.clone());
+                                    collect_free_idents(value, out);
+                                }
                                 BlockItem::Expr(e) => collect_free_idents(e, out),
                             }
                         }
@@ -848,6 +884,7 @@ fn prove_expr_postcondition(
             ArmBody::Expr(e) => prove_expr_postcondition(ensure_expr, ensure_vars, e, r_env, rel),
         }),
         Expr::Block(b) => prove_block_postcondition(ensure_expr, ensure_vars, b, r_env, rel),
+        Expr::For { .. } | Expr::Loop { .. } | Expr::Break { .. } | Expr::Continue { .. } => false,
         other => {
             let mut er = r_env.clone();
             let mut erel = rel.clone();
@@ -891,9 +928,36 @@ fn prove_block_postcondition(
                     return false;
                 }
             }
+            BlockItem::Assign { name, value, .. } => {
+                if ensure_vars.contains(name) {
+                    return false;
+                }
+                let vr = eval_range_expr(value, &cur_r);
+                cur_r.remove(name);
+                cur_rel.remove_var(name);
+                cur_r.insert(name.clone(), vr);
+                if let Expr::Ident { name: rhs, .. } = value {
+                    if rhs != name {
+                        cur_rel.add(name, "==", rhs);
+                    }
+                }
+                if is_last {
+                    return false;
+                }
+            }
             BlockItem::Expr(e) => {
                 if is_last {
                     return prove_expr_postcondition(ensure_expr, ensure_vars, e, &cur_r, &cur_rel);
+                }
+                // Soundly bail out on statements containing loops or mutations in non-final position.
+                let mut mutated = HashSet::new();
+                collect_assigned_vars_expr(e, &mut mutated);
+                for mv in mutated {
+                    if ensure_vars.contains(&mv) {
+                        return false;
+                    }
+                    cur_r.insert(mv.clone(), IntRange::top());
+                    cur_rel.remove_var(&mv);
                 }
             }
         }
@@ -1167,7 +1231,19 @@ fn scan_overflow_block(
                 let r = eval_range_expr(&l.value, &cur);
                 cur.insert(l.name.clone(), r);
             }
-            BlockItem::Expr(e) => scan_overflow_expr(fn_name, e, &cur, out),
+            BlockItem::Assign { name, value, .. } => {
+                scan_overflow_expr(fn_name, value, &cur, out);
+                let r = eval_range_expr(value, &cur);
+                cur.insert(name.clone(), r);
+            }
+            BlockItem::Expr(e) => {
+                scan_overflow_expr(fn_name, e, &cur, out);
+                let mut mutated = HashSet::new();
+                collect_assigned_vars_expr(e, &mut mutated);
+                for mv in mutated {
+                    cur.insert(mv, IntRange::top());
+                }
+            }
         }
     }
 }
@@ -1195,4 +1271,155 @@ pub fn collect_overflow_warnings(program: &Program) -> Vec<ContractWarning> {
         }
     }
     warnings
+}
+
+/// Collects every variable assigned (`x = ...`) anywhere inside a block (excluding inner lambdas).
+pub fn collect_assigned_vars_block(block: &Block, out: &mut HashSet<String>) {
+    for item in &block.items {
+        match item {
+            BlockItem::Let(l) => collect_assigned_vars_expr(&l.value, out),
+            BlockItem::Assign { name, value, .. } => {
+                out.insert(name.clone());
+                collect_assigned_vars_expr(value, out);
+            }
+            BlockItem::Expr(e) => collect_assigned_vars_expr(e, out),
+        }
+    }
+}
+
+/// Collects every variable assigned (`x = ...`) anywhere inside an expression (excluding inner lambdas).
+pub fn collect_assigned_vars_expr(expr: &Expr, out: &mut HashSet<String>) {
+    match expr {
+        Expr::Block(b) => collect_assigned_vars_block(b, out),
+        Expr::If { cond, then_block, else_branch, .. } => {
+            collect_assigned_vars_expr(cond, out);
+            collect_assigned_vars_block(then_block, out);
+            match else_branch {
+                Some(ElseBranch::Block(b)) => collect_assigned_vars_block(b, out),
+                Some(ElseBranch::If(e)) => collect_assigned_vars_expr(e, out),
+                None => {}
+            }
+        }
+        Expr::For { iter, body, .. } => {
+            collect_assigned_vars_expr(iter, out);
+            collect_assigned_vars_block(body, out);
+        }
+        Expr::Loop { max_iters, body, else_branch, .. } => {
+            collect_assigned_vars_expr(max_iters, out);
+            collect_assigned_vars_block(body, out);
+            if let Some(eb) = else_branch {
+                collect_assigned_vars_block(eb, out);
+            }
+        }
+        Expr::Match { subject, arms, .. } => {
+            collect_assigned_vars_expr(subject, out);
+            for arm in arms {
+                match &arm.body {
+                    ArmBody::Block(b) => collect_assigned_vars_block(b, out),
+                    ArmBody::Expr(e) => collect_assigned_vars_expr(e, out),
+                }
+            }
+        }
+        Expr::Binary { left, right, .. } | Expr::Pipe { left, target: right, .. } => {
+            collect_assigned_vars_expr(left, out);
+            collect_assigned_vars_expr(right, out);
+        }
+        Expr::Unary { operand, .. } | Expr::Try { expr: operand, .. } | Expr::Field { target: operand, .. } => {
+            collect_assigned_vars_expr(operand, out);
+        }
+        Expr::Index { target, index, .. } => {
+            collect_assigned_vars_expr(target, out);
+            collect_assigned_vars_expr(index, out);
+        }
+        Expr::Call { callee, args, .. } => {
+            collect_assigned_vars_expr(callee, out);
+            for a in args {
+                collect_assigned_vars_expr(a, out);
+            }
+        }
+        Expr::List { elements, .. } => {
+            for e in elements {
+                collect_assigned_vars_expr(e, out);
+            }
+        }
+        Expr::RecordLit { base, fields, .. } => {
+            if let Some(b) = base {
+                collect_assigned_vars_expr(b, out);
+            }
+            for f in fields {
+                collect_assigned_vars_expr(&f.value, out);
+            }
+        }
+        Expr::Break { value: Some(v), .. } => collect_assigned_vars_expr(v, out),
+        // Lambdas cannot capture mutable variables (`T021`), so assignments inside them are strictly local.
+        _ => {}
+    }
+}
+
+/// Checks record `require` invariants statically against a record literal's provided field values.
+/// Returns `Err(C003)` if any invariant is statically proven false.
+/// Returns `Ok(proven)` where `proven[i]` is true iff invariant `i` is statically proven true (elidable!).
+pub fn verify_record_invariants_static(
+    type_name: &str,
+    invariants: &[Contract],
+    field_exprs: &HashMap<String, &Expr>,
+    static_env: &HashMap<String, StaticVal>,
+    range_env: &HashMap<String, IntRange>,
+    span: &SourceSpan,
+) -> Result<Vec<bool>, FlowError> {
+    let mut senv = HashMap::new();
+    let mut renv = HashMap::new();
+    let mut rel = RelEnv::default();
+    for (fname, fexpr) in field_exprs {
+        let sv = try_eval_static(fexpr, static_env);
+        if sv != StaticVal::Unknown {
+            senv.insert(fname.clone(), sv);
+        }
+        renv.insert(fname.clone(), eval_range_expr(fexpr, range_env));
+    }
+    // Note: simple single-var relational facts across fields aren't needed unless both are direct idents.
+    let mut proven = Vec::with_capacity(invariants.len());
+    for inv in invariants {
+        match try_eval_static(&inv.expr, &senv) {
+            StaticVal::Bool(false) => {
+                return Err(FlowError::new(
+                    "ContractViolation",
+                    "C003",
+                    format!("Static invariant violation while constructing record '{}'", type_name),
+                    Some(span.clone()),
+                )
+                .with_hint(format!("Invariant defined at {}:{} is statically false.", inv.span.file, inv.span.line)));
+            }
+            StaticVal::Bool(true) => {
+                proven.push(true);
+                continue;
+            }
+            _ => {}
+        }
+        match prove_bool_rel(&inv.expr, &renv, &rel) {
+            Some(false) => {
+                return Err(FlowError::new(
+                    "ContractViolation",
+                    "C003",
+                    format!("Static invariant violation while constructing record '{}'", type_name),
+                    Some(span.clone()),
+                )
+                .with_hint(format!("Invariant defined at {}:{} is statically false.", inv.span.file, inv.span.line)));
+            }
+            Some(true) => proven.push(true),
+            None => proven.push(false),
+        }
+        let _ = &mut rel;
+    }
+    Ok(proven)
+}
+
+/// Extracts simple `field >= C` / `field > C` / `field <= C` / `field < C` integer bounds
+/// from record invariants (used by `bind.rs` JSON Schema `minimum`/`maximum` and `fuzzer.rs`).
+pub fn extract_record_field_bounds(invariants: &[Contract]) -> HashMap<String, IntRange> {
+    let mut env = HashMap::new();
+    for inv in invariants {
+        narrow_env(&inv.expr, true, &mut env);
+    }
+    env
 }

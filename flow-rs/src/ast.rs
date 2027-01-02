@@ -57,6 +57,7 @@ pub struct TypeDecl {
     pub name: String,
     pub type_params: Vec<String>,
     pub fields: Vec<FieldDef>,
+    pub invariants: Vec<Contract>,
     pub span: SourceSpan,
 }
 
@@ -106,6 +107,7 @@ pub struct TestDecl {
 #[derive(Debug, Clone)]
 pub struct LetDecl {
     pub name: String,
+    pub is_mut: bool,
     pub type_ann: Option<TypeNode>,
     pub value: Expr,
     pub span: SourceSpan,
@@ -114,6 +116,7 @@ pub struct LetDecl {
 #[derive(Debug, Clone)]
 pub enum BlockItem {
     Let(LetDecl),
+    Assign { name: String, value: Expr, span: SourceSpan },
     Expr(Expr),
 }
 
@@ -211,7 +214,7 @@ pub enum Expr {
     Unit { span: SourceSpan },
     Ident { name: String, span: SourceSpan },
     List { elements: Vec<Expr>, span: SourceSpan },
-    RecordLit { type_name: String, fields: Vec<RecordFieldInit>, span: SourceSpan },
+    RecordLit { type_name: String, base: Option<Box<Expr>>, fields: Vec<RecordFieldInit>, span: SourceSpan },
     Unary { op: String, operand: Box<Expr>, span: SourceSpan },
     Binary { op: String, left: Box<Expr>, right: Box<Expr>, span: SourceSpan },
     Pipe { left: Box<Expr>, target: Box<Expr>, span: SourceSpan },
@@ -220,6 +223,10 @@ pub enum Expr {
     Field { target: Box<Expr>, field: String, span: SourceSpan },
     Try { expr: Box<Expr>, span: SourceSpan },
     If { cond: Box<Expr>, then_block: Block, else_branch: Option<ElseBranch>, span: SourceSpan },
+    For { var: String, iter: Box<Expr>, body: Block, span: SourceSpan },
+    Loop { max_iters: Box<Expr>, body: Block, else_branch: Option<Block>, span: SourceSpan },
+    Break { value: Option<Box<Expr>>, span: SourceSpan },
+    Continue { span: SourceSpan },
     Match { subject: Box<Expr>, arms: Vec<MatchArm>, span: SourceSpan },
     Lambda { params: Vec<LambdaParam>, ret_type: Option<TypeNode>, body: Box<ArmBody>, span: SourceSpan },
     Block(Block),
@@ -244,6 +251,10 @@ impl Expr {
             | Expr::Field { span, .. }
             | Expr::Try { span, .. }
             | Expr::If { span, .. }
+            | Expr::For { span, .. }
+            | Expr::Loop { span, .. }
+            | Expr::Break { span, .. }
+            | Expr::Continue { span }
             | Expr::Match { span, .. }
             | Expr::Lambda { span, .. } => span,
             Expr::Block(b) => &b.span,

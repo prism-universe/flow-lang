@@ -284,6 +284,7 @@ fn run_repl() -> ExitCode {
             let tid = compute_result_tid(&checker);
             let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
                 .with_proofs(&checker.contract_proofs)
+                .with_proven_record_invariants(&checker.proven_record_invariants)
                 .compile(&prog);
             let mut out = io::stdout();
             let mut vm = FlowVM::new(CapabilityPolicy::deny_all(), &mut out);
@@ -902,6 +903,7 @@ pub fn run() -> ExitCode {
                 let result_tid = compute_result_tid(&checker);
                 let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
                     .with_proofs(&checker.contract_proofs)
+                    .with_proven_record_invariants(&checker.proven_record_invariants)
                     .compile(&program);
                 let out_file = args.out_path.clone().unwrap_or_else(|| {
                     let p = std::path::Path::new(&file_path);
@@ -936,6 +938,7 @@ pub fn run() -> ExitCode {
             "dis" => {
                 let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
                     .with_proofs(&checker.contract_proofs)
+                    .with_proven_record_invariants(&checker.proven_record_invariants)
                     .compile(&program);
                 println!("{}", disassemble(&module.main_code, 0));
             }
@@ -957,15 +960,18 @@ pub fn run() -> ExitCode {
                 }
                 let result_tid = compute_result_tid(&checker);
                 let rec_fields = checker.record_fields.clone();
+                let rec_invs = checker.record_invariants.clone();
                 let cfg = load_flow_toml(&file_path);
                 let module = BytecodeCompiler::new(checker.variant_infos, checker.record_fields)
                     .with_proofs(&checker.contract_proofs)
+                    .with_proven_record_invariants(&checker.proven_record_invariants)
                     .compile(&program);
                 let (policy, max_steps) = build_policy_and_steps(&args, &file_path);
                 let mut out = io::stdout();
                 let mut vm = FlowVM::new(policy, &mut out);
                 vm.result_type_id = result_tid;
                 vm.record_fields = rec_fields.clone();
+                vm.record_invariants = rec_invs;
                 for (name, spec) in checker.extern_specs {
                     let ext_cfg = cfg.as_ref().and_then(|c| c.externs.get(&name));
                     let argv_override = ext_cfg.and_then(|e| if e.cmd.is_empty() { None } else { Some(e.cmd.clone()) });

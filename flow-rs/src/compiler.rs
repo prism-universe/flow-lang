@@ -82,6 +82,14 @@ impl FnState {
     }
 }
 
+#[derive(Debug)]
+struct LoopTarget {
+    continue_ip: usize,
+    continue_patches: Vec<usize>,
+    break_patches: Vec<usize>,
+    result_slot: Option<usize>,
+}
+
 pub struct BytecodeCompiler {
     global_names: Vec<String>,
     global_slots: HashMap<String, usize>,
@@ -93,7 +101,10 @@ pub struct BytecodeCompiler {
     record_field_names: HashMap<String, Vec<String>>,
     record_field_indices: HashMap<String, HashMap<String, u16>>,
     record_field_types: HashMap<String, HashMap<String, FlowType>>,
+    record_invariants: HashMap<String, Vec<Contract>>,
+    proven_record_invariants: HashMap<(String, usize, usize), Vec<bool>>,
     proven_ensures: HashSet<(String, usize)>,
+    loop_stack: Vec<LoopTarget>,
     frames: Vec<FnState>,
 }
 
@@ -142,7 +153,10 @@ impl BytecodeCompiler {
             record_field_names,
             record_field_indices,
             record_field_types: record_fields,
+            record_invariants: HashMap::new(),
+            proven_record_invariants: HashMap::new(),
             proven_ensures: HashSet::new(),
+            loop_stack: Vec::new(),
             frames: Vec::new(),
         };
         for name in ALL_BUILTIN_NAMES {
@@ -163,6 +177,14 @@ impl BytecodeCompiler {
                 *idx += 1;
             }
         }
+        self
+    }
+
+    pub fn with_proven_record_invariants(
+        mut self,
+        proven: &HashMap<(String, usize, usize), Vec<bool>>,
+    ) -> Self {
+        self.proven_record_invariants = proven.clone();
         self
     }
 
@@ -231,6 +253,9 @@ impl BytecodeCompiler {
         let mut num_fns = 0usize;
         for item in &program.items {
             match item {
+                TopItem::Type(td) if !td.invariants.is_empty() => {
+                    self.record_invariants.insert(td.name.clone(), td.invariants.clone());
+                }
                 TopItem::Fn(f) => {
                     let s = self.alloc_global(&f.name);
                     fn_slot_map.insert(f.name.clone(), s);
@@ -547,6 +572,20 @@ impl BytecodeCompiler {
                             self.cur().code.emit(OpCode::LoadUnit, &l.span);
                         }
                     }
+                    BlockItem::Assign { name, value, span } => {
+                        self.compile_expr(value, var_types, fn_rets);
+                        if let Some((true, slot)) = self.resolve_top(name) {
+                            self.cur().code.emit(OpCode::StoreLocal(slot as u16), span);
+                        } else {
+                            panic!("Unresolved mutable local during compilation: {}", name);
+                        }
+                        if let Some(rn) = self.expr_rec_type(value, var_types, fn_rets) {
+                            var_types.insert(name.clone(), rn);
+                        }
+                        if is_last {
+                            self.cur().code.emit(OpCode::LoadUnit, span);
+                        }
+                    }
                     BlockItem::Expr(e) => {
                         if is_last {
                             self.compile_expr_tail(e, var_types, fn_rets, tail_self);
@@ -721,7 +760,9 @@ impl BytecodeCompiler {
             }
             Expr::Block(b) => self.compile_block(b, var_types, fn_rets),
             Expr::Lambda { params, body, span, .. } => {
+                let saved_loops = std::mem::take(&mut self.loop_stack);
                 let lcode = self.compile_lambda(params, body, span, var_types, fn_rets);
+                self.loop_stack = saved_loops;
                 let ci = self.cur().code.add_const(Constant::Code(lcode));
                 self.cur().code.emit(OpCode::MakeClosure(ci), span);
             }
@@ -731,22 +772,110 @@ impl BytecodeCompiler {
                 }
                 self.cur().code.emit(OpCode::BuildList(elements.len() as u32), span);
             }
-            Expr::RecordLit { type_name, fields, span } => {
+            Expr::For { var, iter, body, span } => {
+                self.compile_for(var, iter, body, span, var_types, fn_rets);
+            }
+            Expr::Loop { max_iters, body, else_branch, span } => {
+                self.compile_loop(max_iters, body, else_branch.as_ref(), span, var_types, fn_rets);
+            }
+            Expr::Break { value, span } => {
+                let target_res = self.loop_stack.last().and_then(|t| t.result_slot);
+                if let Some(v) = value {
+                    self.compile_expr(v, var_types, fn_rets);
+                    if let Some(rslot) = target_res {
+                        self.cur().code.emit(OpCode::StoreLocal(rslot as u16), span);
+                    } else {
+                        self.cur().code.emit(OpCode::Pop, span);
+                    }
+                }
+                let j = self.cur().code.emit(OpCode::Jump(0), span);
+                self.loop_stack.last_mut().unwrap().break_patches.push(j);
+                self.cur().code.emit(OpCode::LoadUnit, span);
+            }
+            Expr::Continue { span } => {
+                let cip = self.loop_stack.last().unwrap().continue_ip;
+                if cip == usize::MAX {
+                    let j = self.cur().code.emit(OpCode::Jump(0), span);
+                    self.loop_stack.last_mut().unwrap().continue_patches.push(j);
+                } else {
+                    self.cur().code.emit(OpCode::Jump(cip as u32), span);
+                }
+                self.cur().code.emit(OpCode::LoadUnit, span);
+            }
+            Expr::RecordLit { type_name, base, fields, span } => {
                 let rid = self.record_ids[type_name];
                 let canon_names = self.record_field_names[type_name].clone();
                 let idx_map = self.record_field_indices[type_name].clone();
-                let mut order = Vec::with_capacity(fields.len());
-                for f in fields {
-                    order.push(idx_map[&f.name]);
-                    self.compile_expr(&f.value, var_types, fn_rets);
-                }
+                let order = if let Some(bexpr) = base {
+                    self.compile_expr(bexpr, var_types, fn_rets);
+                    let base_slot = self.cur().alloc_local();
+                    self.cur().code.emit(OpCode::StoreLocal(base_slot as u16), span);
+                    let mut overrides: HashMap<&str, &Expr> = HashMap::new();
+                    for f in fields {
+                        overrides.insert(f.name.as_str(), &f.value);
+                    }
+                    let mut ord = Vec::with_capacity(canon_names.len());
+                    for (fi, fname) in canon_names.iter().enumerate() {
+                        ord.push(fi as u16);
+                        if let Some(ov_expr) = overrides.get(fname.as_str()) {
+                            self.compile_expr(ov_expr, var_types, fn_rets);
+                        } else {
+                            self.cur().code.emit(OpCode::LoadLocal(base_slot as u16), span);
+                            self.cur().code.emit(OpCode::GetField(fi as u16), span);
+                        }
+                    }
+                    ord
+                } else {
+                    let mut ord = Vec::with_capacity(fields.len());
+                    for f in fields {
+                        ord.push(idx_map[&f.name]);
+                        self.compile_expr(&f.value, var_types, fn_rets);
+                    }
+                    ord
+                };
                 let rm = self.cur().code.add_record_meta(RecordMeta {
                     type_id: rid,
                     type_name: type_name.clone(),
                     field_order: order,
-                    field_names: canon_names,
+                    field_names: canon_names.clone(),
                 });
                 self.cur().code.emit(OpCode::BuildRecord(rm), span);
+
+                // Emit runtime invariant checks for any invariants not statically proven.
+                if let Some(invs) = self.record_invariants.get(type_name).cloned() {
+                    let proven_flags = self
+                        .proven_record_invariants
+                        .get(&(span.file.clone(), span.line, span.col))
+                        .cloned();
+                    let need_check = invs.iter().enumerate().any(|(i, _)| {
+                        !proven_flags.as_ref().and_then(|v| v.get(i)).copied().unwrap_or(false)
+                    });
+                    if need_check {
+                        let rec_slot = self.cur().alloc_local();
+                        self.cur().code.emit(OpCode::StoreLocal(rec_slot as u16), span);
+                        self.cur().push_scope();
+                        let mut inv_vars = var_types.clone();
+                        for (fi, fname) in canon_names.iter().enumerate() {
+                            let fs = self.cur().define_local(fname);
+                            self.cur().code.emit(OpCode::LoadLocal(rec_slot as u16), span);
+                            self.cur().code.emit(OpCode::GetField(fi as u16), span);
+                            self.cur().code.emit(OpCode::StoreLocal(fs as u16), span);
+                        }
+                        for (i, inv) in invs.iter().enumerate() {
+                            if proven_flags.as_ref().and_then(|v| v.get(i)).copied().unwrap_or(false) {
+                                continue;
+                            }
+                            self.compile_expr(&inv.expr, &mut inv_vars, fn_rets);
+                            let cm = self.cur().code.add_contract_meta(ContractMeta {
+                                fn_name: format!("type {}", type_name),
+                                span: inv.span.clone(),
+                            });
+                            self.cur().code.emit(OpCode::CheckRequire(cm), &inv.span);
+                        }
+                        self.cur().pop_scope();
+                        self.cur().code.emit(OpCode::LoadLocal(rec_slot as u16), span);
+                    }
+                }
             }
             Expr::Field { target, field, span } => {
                 let fidx = self
@@ -883,6 +1012,207 @@ impl BytecodeCompiler {
             self.compile_expr(a, var_types, fn_rets);
         }
         self.cur().code.emit(OpCode::Call(args.len() as u16), span);
+    }
+
+    fn compile_for(
+        &mut self,
+        var: &str,
+        iter: &Expr,
+        body: &Block,
+        span: &SourceSpan,
+        var_types: &mut HashMap<String, String>,
+        fn_rets: &HashMap<String, String>,
+    ) {
+        // Zero-allocation counter fast path for `for i in range(a, b)` when `range` is unshadowed.
+        let is_range_fast = match iter {
+            Expr::Call { callee, args, .. } => {
+                if let Expr::Ident { name, .. } = callee.as_ref() {
+                    name == "range" && args.len() == 2 && self.resolve_top("range").is_none()
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+
+        if is_range_fast {
+            let Expr::Call { args, .. } = iter else { unreachable!() };
+            self.compile_expr(&args[0], var_types, fn_rets);
+            let idx_slot = self.cur().alloc_local();
+            self.cur().code.emit(OpCode::StoreLocal(idx_slot as u16), span);
+            self.compile_expr(&args[1], var_types, fn_rets);
+            let end_slot = self.cur().alloc_local();
+            self.cur().code.emit(OpCode::StoreLocal(end_slot as u16), span);
+
+            let header_ip = self.cur().code.ops.len();
+            self.cur().code.emit(OpCode::LoadLocal(idx_slot as u16), span);
+            self.cur().code.emit(OpCode::LoadLocal(end_slot as u16), span);
+            self.cur().code.emit(OpCode::Lt, span);
+            let end_patch = self.cur().code.emit(OpCode::JumpIfFalse(0), span);
+
+            self.cur().push_scope();
+            let var_slot = self.cur().define_local(var);
+            self.cur().code.emit(OpCode::LoadLocal(idx_slot as u16), span);
+            self.cur().code.emit(OpCode::StoreLocal(var_slot as u16), span);
+            self.loop_stack.push(LoopTarget {
+                continue_ip: usize::MAX,
+                continue_patches: Vec::new(),
+                break_patches: Vec::new(),
+                result_slot: None,
+            });
+            self.compile_block(body, var_types, fn_rets);
+            self.cur().code.emit(OpCode::Pop, span);
+            let target = self.loop_stack.pop().unwrap();
+            self.cur().pop_scope();
+
+            let cont_ip = self.cur().code.ops.len();
+            for jp in target.continue_patches {
+                self.cur().code.patch_jump(jp, cont_ip);
+            }
+            self.cur().code.emit(OpCode::LoadLocal(idx_slot as u16), span);
+            let one_ci = self.cur().code.add_const(Constant::Int(1));
+            self.cur().code.emit(OpCode::LoadConst(one_ci), span);
+            self.cur().code.emit(OpCode::Add, span);
+            self.cur().code.emit(OpCode::StoreLocal(idx_slot as u16), span);
+            self.cur().code.emit(OpCode::Jump(header_ip as u32), span);
+
+            let end_ip = self.cur().code.ops.len();
+            self.cur().code.patch_jump(end_patch, end_ip);
+            for bp in target.break_patches {
+                self.cur().code.patch_jump(bp, end_ip);
+            }
+            self.cur().code.emit(OpCode::LoadUnit, span);
+            return;
+        }
+
+        // General List<T> iteration.
+        self.compile_expr(iter, var_types, fn_rets);
+        let list_slot = self.cur().alloc_local();
+        self.cur().code.emit(OpCode::StoreLocal(list_slot as u16), span);
+        let len_global = self.global_slots["len"];
+        self.cur().code.emit(OpCode::LoadGlobal(len_global as u32), span);
+        self.cur().code.emit(OpCode::LoadLocal(list_slot as u16), span);
+        self.cur().code.emit(OpCode::Call(1), span);
+        let len_slot = self.cur().alloc_local();
+        self.cur().code.emit(OpCode::StoreLocal(len_slot as u16), span);
+        let idx_slot = self.cur().alloc_local();
+        let zero_ci = self.cur().code.add_const(Constant::Int(0));
+        self.cur().code.emit(OpCode::LoadConst(zero_ci), span);
+        self.cur().code.emit(OpCode::StoreLocal(idx_slot as u16), span);
+
+        let header_ip = self.cur().code.ops.len();
+        self.cur().code.emit(OpCode::LoadLocal(idx_slot as u16), span);
+        self.cur().code.emit(OpCode::LoadLocal(len_slot as u16), span);
+        self.cur().code.emit(OpCode::Lt, span);
+        let end_patch = self.cur().code.emit(OpCode::JumpIfFalse(0), span);
+
+        self.cur().push_scope();
+        let var_slot = self.cur().define_local(var);
+        self.cur().code.emit(OpCode::LoadLocal(list_slot as u16), span);
+        self.cur().code.emit(OpCode::LoadLocal(idx_slot as u16), span);
+        self.cur().code.emit(OpCode::IndexList, span);
+        self.cur().code.emit(OpCode::StoreLocal(var_slot as u16), span);
+        self.loop_stack.push(LoopTarget {
+            continue_ip: usize::MAX,
+            continue_patches: Vec::new(),
+            break_patches: Vec::new(),
+            result_slot: None,
+        });
+        self.compile_block(body, var_types, fn_rets);
+        self.cur().code.emit(OpCode::Pop, span);
+        let target = self.loop_stack.pop().unwrap();
+        self.cur().pop_scope();
+
+        let cont_ip = self.cur().code.ops.len();
+        for jp in target.continue_patches {
+            self.cur().code.patch_jump(jp, cont_ip);
+        }
+        self.cur().code.emit(OpCode::LoadLocal(idx_slot as u16), span);
+        let one_ci = self.cur().code.add_const(Constant::Int(1));
+        self.cur().code.emit(OpCode::LoadConst(one_ci), span);
+        self.cur().code.emit(OpCode::Add, span);
+        self.cur().code.emit(OpCode::StoreLocal(idx_slot as u16), span);
+        self.cur().code.emit(OpCode::Jump(header_ip as u32), span);
+
+        let end_ip = self.cur().code.ops.len();
+        self.cur().code.patch_jump(end_patch, end_ip);
+        for bp in target.break_patches {
+            self.cur().code.patch_jump(bp, end_ip);
+        }
+        self.cur().code.emit(OpCode::LoadUnit, span);
+    }
+
+    fn compile_loop(
+        &mut self,
+        max_iters: &Expr,
+        body: &Block,
+        else_branch: Option<&Block>,
+        span: &SourceSpan,
+        var_types: &mut HashMap<String, String>,
+        fn_rets: &HashMap<String, String>,
+    ) {
+        self.compile_expr(max_iters, var_types, fn_rets);
+        let rem_slot = self.cur().alloc_local();
+        self.cur().code.emit(OpCode::StoreLocal(rem_slot as u16), span);
+        // Reject negative dynamic `loop max` bounds loudly at runtime.
+        self.cur().code.emit(OpCode::LoadLocal(rem_slot as u16), span);
+        let zero_ci = self.cur().code.add_const(Constant::Int(0));
+        self.cur().code.emit(OpCode::LoadConst(zero_ci), span);
+        self.cur().code.emit(OpCode::Gte, span);
+        let cm = self.cur().code.add_contract_meta(ContractMeta {
+            fn_name: "loop max".to_string(),
+            span: max_iters.span().clone(),
+        });
+        self.cur().code.emit(OpCode::CheckRequire(cm), max_iters.span());
+
+        let result_slot = else_branch.map(|_| self.cur().alloc_local());
+
+        let header_ip = self.cur().code.ops.len();
+        self.cur().code.emit(OpCode::LoadLocal(rem_slot as u16), span);
+        let z2 = self.cur().code.add_const(Constant::Int(0));
+        self.cur().code.emit(OpCode::LoadConst(z2), span);
+        self.cur().code.emit(OpCode::Gt, span);
+        let else_patch = self.cur().code.emit(OpCode::JumpIfFalse(0), span);
+
+        // Decrement at iteration entry so `continue` jumps straight to `header_ip` safely.
+        self.cur().code.emit(OpCode::LoadLocal(rem_slot as u16), span);
+        let one_ci = self.cur().code.add_const(Constant::Int(1));
+        self.cur().code.emit(OpCode::LoadConst(one_ci), span);
+        self.cur().code.emit(OpCode::Sub, span);
+        self.cur().code.emit(OpCode::StoreLocal(rem_slot as u16), span);
+
+        self.loop_stack.push(LoopTarget {
+            continue_ip: header_ip,
+            continue_patches: Vec::new(),
+            break_patches: Vec::new(),
+            result_slot,
+        });
+        self.compile_block(body, var_types, fn_rets);
+        self.cur().code.emit(OpCode::Pop, span);
+        let target = self.loop_stack.pop().unwrap();
+        self.cur().code.emit(OpCode::Jump(header_ip as u32), span);
+
+        let else_ip = self.cur().code.ops.len();
+        self.cur().code.patch_jump(else_patch, else_ip);
+        if let Some(eb) = else_branch {
+            self.compile_block(eb, var_types, fn_rets);
+        } else {
+            self.cur().code.emit(OpCode::LoadUnit, span);
+        }
+        let j_after_else = self.cur().code.emit(OpCode::Jump(0), span);
+
+        let break_ip = self.cur().code.ops.len();
+        for bp in target.break_patches {
+            self.cur().code.patch_jump(bp, break_ip);
+        }
+        if let Some(rslot) = result_slot {
+            self.cur().code.emit(OpCode::LoadLocal(rslot as u16), span);
+        } else {
+            self.cur().code.emit(OpCode::LoadUnit, span);
+        }
+
+        let end_ip = self.cur().code.ops.len();
+        self.cur().code.patch_jump(j_after_else, end_ip);
     }
 
     fn compile_match(

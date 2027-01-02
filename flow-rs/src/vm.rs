@@ -171,6 +171,7 @@ pub struct FlowVM<'a> {
     pub extern_specs: HashMap<String, ExternAdapterSpec>,
     pub host_fns: HashMap<String, HostCallback>,
     pub record_fields: HashMap<String, HashMap<String, FlowType>>,
+    pub record_invariants: HashMap<String, Vec<crate::ast::Contract>>,
     pub recorder: Option<TraceRecorder>,
     pub replayer: Option<TraceReplayer>,
     pub virtual_env: Option<VirtualEnv>,
@@ -203,6 +204,7 @@ impl<'a> FlowVM<'a> {
             extern_specs: HashMap::new(),
             host_fns: HashMap::new(),
             record_fields: HashMap::new(),
+            record_invariants: HashMap::new(),
             recorder: None,
             replayer: None,
             virtual_env: None,
@@ -401,6 +403,16 @@ impl<'a> FlowVM<'a> {
                 span,
             )
         };
+        if let Ok(ref val) = res {
+            if let Err(msg) = crate::interop::validate_record_invariants(val, &self.record_invariants) {
+                return Err(FlowError::new(
+                    "ContractViolation",
+                    "C003",
+                    msg,
+                    Some(span.clone()),
+                ));
+            }
+        }
         if let (Ok(ref val), Some(ref mut rec)) = (&res, &mut self.recorder) {
             let is_ok = !matches!(val, Value::Variant { tag: 1, .. });
             rec.record_value("extern", &target, &args_repr, is_ok, val);
@@ -985,6 +997,14 @@ impl<'a> FlowVM<'a> {
                     let Value::Bool(ok) = self.stack.pop().unwrap() else { unreachable!() };
                     if !ok {
                         let cm = &code.contracts[cm_idx as usize];
+                        if cm.fn_name.starts_with("type ") {
+                            return Err(FlowError::new(
+                                "ContractViolation",
+                                "C003",
+                                format!("Record invariant failed in '{}'", cm.fn_name),
+                                Some(cm.span.clone()),
+                            ));
+                        }
                         let loc = self.frames[frame_idx]
                             .call_span
                             .as_ref()

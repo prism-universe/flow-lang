@@ -148,15 +148,18 @@ fn fmt_top_item(item: &TopItem) -> String {
             } else {
                 format!("<{}>", t.type_params.join(", "))
             };
-            if t.fields.is_empty() {
+            if t.fields.is_empty() && t.invariants.is_empty() {
                 format!("type {}{} {{}}", t.name, tp)
             } else {
-                let fs: Vec<String> = t
+                let mut lines: Vec<String> = t
                     .fields
                     .iter()
                     .map(|f| format!("  {}: {}", f.name, fmt_type(&f.type_ann)))
                     .collect();
-                format!("type {}{} {{\n{}\n}}", t.name, tp, fs.join("\n"))
+                for c in &t.invariants {
+                    lines.push(format!("  {} {}", c.kind, fmt_expr(&c.expr, 1)));
+                }
+                format!("type {}{} {{\n{}\n}}", t.name, tp, lines.join("\n"))
             }
         }
         TopItem::Enum(e) => {
@@ -217,11 +220,12 @@ fn fmt_top_item(item: &TopItem) -> String {
 }
 
 fn fmt_let(l: &LetDecl, indent: usize) -> String {
+    let mut_kw = if l.is_mut { "mut " } else { "" };
     let ann = match &l.type_ann {
         Some(t) => format!(": {}", fmt_type(t)),
         None => String::new(),
     };
-    format!("let {}{} = {}", l.name, ann, fmt_expr(&l.value, indent))
+    format!("let {}{}{} = {}", mut_kw, l.name, ann, fmt_expr(&l.value, indent))
 }
 
 fn fmt_type(ty: &TypeNode) -> String {
@@ -252,6 +256,7 @@ fn fmt_block(b: &Block, indent: usize) -> String {
         .iter()
         .map(|it| match it {
             BlockItem::Let(l) => format!("{}{}", inner_pad, fmt_let(l, indent + 1)),
+            BlockItem::Assign { name, value, .. } => format!("{}{} = {}", inner_pad, name, fmt_expr(value, indent + 1)),
             BlockItem::Expr(e) => format!("{}{}", inner_pad, fmt_expr(e, indent + 1)),
         })
         .collect();
@@ -276,12 +281,18 @@ fn fmt_expr(expr: &Expr, indent: usize) -> String {
             let ps: Vec<String> = elements.iter().map(|e| fmt_expr(e, indent)).collect();
             format!("[{}]", ps.join(", "))
         }
-        Expr::RecordLit { type_name, fields, .. } => {
-            if fields.is_empty() {
+        Expr::RecordLit { type_name, base, fields, .. } => {
+            let mut parts = Vec::new();
+            if let Some(b) = base {
+                parts.push(format!("..{}", fmt_expr(b, indent)));
+            }
+            for f in fields {
+                parts.push(format!("{}: {}", f.name, fmt_expr(&f.value, indent)));
+            }
+            if parts.is_empty() {
                 format!("{} {{}}", type_name)
             } else {
-                let ps: Vec<String> = fields.iter().map(|f| format!("{}: {}", f.name, fmt_expr(&f.value, indent))).collect();
-                format!("{} {{ {} }}", type_name, ps.join(", "))
+                format!("{} {{ {} }}", type_name, parts.join(", "))
             }
         }
         Expr::Unary { op, operand, .. } => format!("{}{}", op, fmt_expr(operand, indent)),
@@ -305,6 +316,22 @@ fn fmt_expr(expr: &Expr, indent: usize) -> String {
             }
             s
         }
+        Expr::For { var, iter, body, .. } => {
+            format!("for {} in {} {}", var, fmt_expr(iter, indent), fmt_block(body, indent))
+        }
+        Expr::Loop { max_iters, body, else_branch, .. } => {
+            let mut s = format!("loop max {} {}", fmt_expr(max_iters, indent), fmt_block(body, indent));
+            if let Some(eb) = else_branch {
+                s.push_str(" else ");
+                s.push_str(&fmt_block(eb, indent));
+            }
+            s
+        }
+        Expr::Break { value, .. } => match value {
+            Some(v) => format!("break {}", fmt_expr(v, indent)),
+            None => "break".to_string(),
+        },
+        Expr::Continue { .. } => "continue".to_string(),
         Expr::Match { subject, arms, .. } => {
             let apad = "  ".repeat(indent + 1);
             let cpad = "  ".repeat(indent);

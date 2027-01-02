@@ -129,7 +129,6 @@ impl Lexer {
             ']' => Some(TokenKind::RBracket),
             ',' => Some(TokenKind::Comma),
             ':' => Some(TokenKind::Colon),
-            '.' => Some(TokenKind::Dot),
             '?' => Some(TokenKind::Question),
             '+' => Some(TokenKind::Plus),
             '*' => Some(TokenKind::Star),
@@ -157,6 +156,7 @@ impl Lexer {
             ('!', '=') => Some((TokenKind::Neq, "!=")),
             ('<', '=') => Some((TokenKind::Lte, "<=")),
             ('>', '=') => Some((TokenKind::Gte, ">=")),
+            ('.', '.') => Some((TokenKind::DotDot, "..")),
             _ => None,
         };
         if let Some((kind, lex)) = two {
@@ -178,6 +178,7 @@ impl Lexer {
             '-' => Some(TokenKind::Minus),
             '/' => Some(TokenKind::Slash),
             '!' => Some(TokenKind::Bang),
+            '.' => Some(TokenKind::Dot),
             _ => None,
         };
         if let Some(kind) = one {

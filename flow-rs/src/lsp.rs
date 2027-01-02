@@ -693,8 +693,9 @@ fn ranges_overlap(a: (usize, usize, usize, usize), b: (usize, usize, usize, usiz
 // ==================== Completion, Signature Help, Rename & Semantic Tokens ====================
 
 const FLOW_KEYWORDS: &[&str] = &[
-    "fn", "let", "type", "enum", "extern", "match", "test", "import",
-    "require", "ensure", "if", "else", "true", "false", "result",
+    "fn", "let", "mut", "type", "enum", "extern", "match", "test", "import",
+    "require", "ensure", "if", "else", "for", "in", "loop", "max", "break", "continue",
+    "true", "false", "result",
 ];
 
 const BUILTIN_TYPES: &[&str] = &["Int", "Float", "String", "Bool", "Unit", "List", "Map", "Result"];

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "flow_version": "1.4.0",
-  "generated_from": {"builtins": 137, "modules": 25, "error_codes": 46},
+  "generated_from": {"builtins": 137, "modules": 25, "error_codes": 50},
   "modules": [
     {"id":"core","feature":null,"wasm_status":"ok","capabilities":[],"builtins":["print","str","len","len_str","range","push","concat","map","filter","reduce","assert"]},
     {"id":"std/fs","feature":null,"wasm_status":"denied","capabilities":["fs.read","fs.write"],"builtins":["read_file","write_file","exists","list_dir","mkdir_all","remove_file"]},
@@ -291,6 +291,14 @@
     "why": "A function's return value violated its `ensure` clause (proven false at compile time or detected on return at runtime).",
     "fix": "Fix the function body so every return path satisfies `ensure`, or tighten `require`.",
     "snippet": "fn bad(n: Int) -> Int\n  ensure result >= 0\n{\n  -1\n}\nbad(5)"
+  },
+  {
+    "code": "C003",
+    "kind": "ContractViolation",
+    "title": "Record invariant failed",
+    "why": "Constructing or updating a record violated a `require` invariant declared on its `type`.",
+    "fix": "Validate field values before construction or update, or adjust the type's `require` invariant.",
+    "snippet": "type Port {\n  value: Int\n  require value >= 1 && value <= 65535\n}\nlet p = Port { value: 0 }"
   },
   {
     "code": "E001",
@@ -635,6 +643,30 @@
     "why": "Function values cannot be passed to or returned from `extern fn` declarations to avoid re-entrant FFI state bugs.",
     "fix": "Pass serializable data (`Int`, `Float`, `String`, `Bool`, `List`, records, `Result`) across `extern fn`.",
     "snippet": "extern \"cmd:python w.py\" fn bad(f: (Int) -> Int) -> Int"
+  },
+  {
+    "code": "T020",
+    "kind": "TypeError",
+    "title": "Invalid assignment to immutable binding",
+    "why": "Reassignment (`=`) targeted an immutable `let` binding, a top-level variable, a record field, or a list element.",
+    "fix": "Use local `let mut` inside a function for value reassignment, or record copy-on-update `Type { ..base, field: val }`.",
+    "snippet": "fn f() -> Int {\n  let x = 1\n  x = 2\n  x\n}"
+  },
+  {
+    "code": "T021",
+    "kind": "TypeError",
+    "title": "Closure cannot capture mutable variable",
+    "why": "Closures in Flow are pure snapshots and cannot capture or mutate an enclosing `let mut` local.",
+    "fix": "Copy the current value into an immutable `let` binding before referencing it in a closure.",
+    "snippet": "fn f() -> Int {\n  let mut x = 1\n  let c = || => x + 1\n  c()\n}"
+  },
+  {
+    "code": "T022",
+    "kind": "TypeError",
+    "title": "Invalid break or continue",
+    "why": "`break`/`continue` appeared outside a loop (or inside a lambda), or a `break <value>` did not match the `loop max ... else` type.",
+    "fix": "Keep `break`/`continue` directly inside `for`/`loop max`, and add an `else { ... }` branch matching every `break <value>` type.",
+    "snippet": "let x = loop max 3 {\n  break \"hi\"\n} else {\n  0\n}"
   },
   {
     "code": "T999",

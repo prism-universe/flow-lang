@@ -387,6 +387,7 @@ pub fn collect_capability_details(program: &Program) -> (Vec<String>, Vec<String
         for item in &block.items {
             match item {
                 BlockItem::Let(l) => visit_expr(&l.value, mark, caps, ffi),
+                BlockItem::Assign { value, .. } => visit_expr(value, mark, caps, ffi),
                 BlockItem::Expr(e) => visit_expr(e, mark, caps, ffi),
             }
         }
@@ -453,11 +454,26 @@ pub fn collect_capability_details(program: &Program) -> (Vec<String>, Vec<String
                     visit_expr(el, mark, caps, ffi);
                 }
             }
-            Expr::RecordLit { fields, .. } => {
+            Expr::RecordLit { base, fields, .. } => {
+                if let Some(b) = base {
+                    visit_expr(b, mark, caps, ffi);
+                }
                 for f in fields {
                     visit_expr(&f.value, mark, caps, ffi);
                 }
             }
+            Expr::For { iter, body, .. } => {
+                visit_expr(iter, mark, caps, ffi);
+                visit_block(body, mark, caps, ffi);
+            }
+            Expr::Loop { max_iters, body, else_branch, .. } => {
+                visit_expr(max_iters, mark, caps, ffi);
+                visit_block(body, mark, caps, ffi);
+                if let Some(eb) = else_branch {
+                    visit_block(eb, mark, caps, ffi);
+                }
+            }
+            Expr::Break { value: Some(v), .. } => visit_expr(v, mark, caps, ffi),
             Expr::Field { target, .. } => visit_expr(target, mark, caps, ffi),
             Expr::Index { target, index, .. } => {
                 visit_expr(target, mark, caps, ffi);

@@ -699,3 +699,60 @@ pub fn call_extern(
         Err(e) => fail(format!("Extern '{}' return type error: {}", spec.name, e)),
     }
 }
+
+/// Validates record `require` invariants recursively on values decoded across an `extern` boundary.
+pub fn validate_record_invariants(
+    val: &Value,
+    invariants: &HashMap<String, Vec<crate::ast::Contract>>,
+) -> Result<(), String> {
+    if invariants.is_empty() {
+        return Ok(());
+    }
+    match val {
+        Value::Record(r) => {
+            if let Some(invs) = invariants.get(r.type_name.as_ref()) {
+                let mut env = HashMap::new();
+                for (fname, fval) in r.field_names.iter().zip(r.fields.iter()) {
+                    let sv = match fval {
+                        Value::Int(i) => crate::contracts::StaticVal::Int(*i),
+                        Value::Float(f) => crate::contracts::StaticVal::Float(*f),
+                        Value::Bool(b) => crate::contracts::StaticVal::Bool(*b),
+                        Value::Str(s) => crate::contracts::StaticVal::Str(s.clone()),
+                        _ => crate::contracts::StaticVal::Unknown,
+                    };
+                    if sv != crate::contracts::StaticVal::Unknown {
+                        env.insert(fname.clone(), sv);
+                    }
+                }
+                for inv in invs {
+                    if let crate::contracts::StaticVal::Bool(false) =
+                        crate::contracts::try_eval_static(&inv.expr, &env)
+                    {
+                        return Err(format!(
+                            "Record invariant failed on extern return for 'type {}'",
+                            r.type_name
+                        ));
+                    }
+                }
+            }
+            for fval in &r.fields {
+                validate_record_invariants(fval, invariants)?;
+            }
+            Ok(())
+        }
+        Value::List(xs) => {
+            for x in xs {
+                validate_record_invariants(x, invariants)?;
+            }
+            Ok(())
+        }
+        Value::Map(m) => {
+            for v in m.values() {
+                validate_record_invariants(v, invariants)?;
+            }
+            Ok(())
+        }
+        Value::Variant { payload, .. } => validate_record_invariants(payload, invariants),
+        _ => Ok(()),
+    }
+}

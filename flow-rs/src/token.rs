@@ -25,6 +25,12 @@ pub enum TokenKind {
     Else,
     True,
     False,
+    Mut,
+    For,
+    In,
+    Loop,
+    Break,
+    Continue,
 
     // Delimiters
     LParen,
@@ -36,6 +42,7 @@ pub enum TokenKind {
     Comma,
     Colon,
     Dot,
+    DotDot,
     Question,
 
     // Operators
@@ -78,6 +85,12 @@ pub fn lookup_keyword(word: &str) -> Option<TokenKind> {
         "else" => Some(TokenKind::Else),
         "true" => Some(TokenKind::True),
         "false" => Some(TokenKind::False),
+        "mut" => Some(TokenKind::Mut),
+        "for" => Some(TokenKind::For),
+        "in" => Some(TokenKind::In),
+        "loop" => Some(TokenKind::Loop),
+        "break" => Some(TokenKind::Break),
+        "continue" => Some(TokenKind::Continue),
         _ => None,
     }
 }

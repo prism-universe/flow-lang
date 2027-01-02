@@ -174,7 +174,25 @@ impl Parser {
         let type_params = self.parse_optional_type_params("type")?;
         self.expect(TokenKind::LBrace, "Expected '{' after type name", None)?;
         let mut fields = Vec::new();
+        let mut invariants = Vec::new();
         while !self.check(TokenKind::RBrace) && !self.check(TokenKind::Eof) {
+            if self.check(TokenKind::Require) {
+                let rkw = self.advance();
+                let cond = self.parse_expr_no_record()?;
+                let cspan = rkw.span.merge(cond.span());
+                invariants.push(Contract { kind: rkw.lexeme, expr: cond, span: cspan });
+                continue;
+            }
+            if !invariants.is_empty() {
+                let tok = self.peek(0).clone();
+                return Err(FlowError::new(
+                    "ParseError",
+                    "P001",
+                    format!("Expected 'require' invariant or '}}' after invariants (found {:?})", tok.lexeme),
+                    Some(tok.span),
+                )
+                .with_hint("Place all record fields before 'require' invariant clauses."));
+            }
             let fname = self.expect(TokenKind::Ident, "Expected field name in type declaration", None)?;
             self.expect(TokenKind::Colon, "Expected ':' after field name", None)?;
             let ftype = self.parse_type()?;
@@ -198,6 +216,7 @@ impl Parser {
             name: name.lexeme,
             type_params,
             fields,
+            invariants,
             span: kw.span.merge(&rbrace.span),
         })
     }
@@ -342,6 +361,7 @@ impl Parser {
 
     fn parse_let_decl(&mut self) -> Result<LetDecl, FlowError> {
         let kw = self.expect(TokenKind::Let, "Expected 'let'", None)?;
+        let is_mut = self.match_tok(TokenKind::Mut).is_some();
         let name = self.expect(TokenKind::Ident, "Expected variable name after 'let'", None)?;
         let type_ann = if self.match_tok(TokenKind::Colon).is_some() {
             Some(self.parse_type()?)
@@ -352,6 +372,7 @@ impl Parser {
         let value = self.parse_expr()?;
         Ok(LetDecl {
             name: name.lexeme,
+            is_mut,
             type_ann,
             span: kw.span.merge(value.span()),
             value,
@@ -379,8 +400,33 @@ impl Parser {
                 }
                 if self.check(TokenKind::Let) {
                     items.push(BlockItem::Let(self.parse_let_decl()?));
+                } else if self.check(TokenKind::Ident) && self.peek(1).kind == TokenKind::Assign {
+                    let target = self.advance();
+                    self.advance(); // '='
+                    let value = self.parse_expr()?;
+                    let span = target.span.merge(value.span());
+                    items.push(BlockItem::Assign { name: target.lexeme, value, span });
                 } else {
-                    items.push(BlockItem::Expr(self.parse_expr()?));
+                    let expr = self.parse_expr()?;
+                    if self.check(TokenKind::Assign) && !self.peek(0).has_newline_before {
+                        let eq_tok = self.advance();
+                        let hint = match &expr {
+                            Expr::Field { field, .. } => format!(
+                                "Records are immutable; use copy-on-update syntax: Type {{ ..base, {}: new_val }}",
+                                field
+                            ),
+                            Expr::Index { .. } => "Lists are immutable; build a new list or pass updated values.".to_string(),
+                            _ => "Only local `let mut` variables can be reassigned.".to_string(),
+                        };
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T020",
+                            "Cannot assign to a field, index, or expression",
+                            Some(expr.span().merge(&eq_tok.span)),
+                        )
+                        .with_hint(hint));
+                    }
+                    items.push(BlockItem::Expr(expr));
                 }
             }
             Ok(())
@@ -751,6 +797,25 @@ impl Parser {
                 }
             }
             TokenKind::If => self.parse_if_expr(),
+            TokenKind::For => self.parse_for_expr(),
+            TokenKind::Loop => self.parse_loop_expr(),
+            TokenKind::Break => {
+                let kw = self.advance();
+                let (value, end_span) = if !self.peek(0).has_newline_before
+                    && !matches!(self.peek(0).kind, TokenKind::RBrace | TokenKind::Eof | TokenKind::Comma | TokenKind::RParen | TokenKind::RBracket)
+                {
+                    let v = self.parse_expr()?;
+                    let sp = v.span().clone();
+                    (Some(Box::new(v)), sp)
+                } else {
+                    (None, kw.span.clone())
+                };
+                Ok(Expr::Break { value, span: kw.span.merge(&end_span) })
+            }
+            TokenKind::Continue => {
+                let kw = self.advance();
+                Ok(Expr::Continue { span: kw.span })
+            }
             TokenKind::Match => self.parse_match_expr(),
             TokenKind::LBrace => Ok(Expr::Block(self.parse_block()?)),
             TokenKind::LBracket => {
@@ -848,14 +913,86 @@ impl Parser {
         is_upper && self.peek(1).kind == TokenKind::LBrace
     }
 
+    fn parse_for_expr(&mut self) -> Result<Expr, FlowError> {
+        let kw = self.expect(TokenKind::For, "Expected 'for'", None)?;
+        let var = self.expect(TokenKind::Ident, "Expected loop variable name after 'for'", None)?;
+        self.expect(TokenKind::In, "Expected 'in' after loop variable", None)?;
+        let iter = self.parse_expr_no_record()?;
+        let body = self.parse_block()?;
+        let span = kw.span.merge(&body.span);
+        Ok(Expr::For {
+            var: var.lexeme,
+            iter: Box::new(iter),
+            body,
+            span,
+        })
+    }
+
+    fn parse_loop_expr(&mut self) -> Result<Expr, FlowError> {
+        let kw = self.expect(TokenKind::Loop, "Expected 'loop'", None)?;
+        if !(self.check(TokenKind::Ident) && self.peek(0).lexeme == "max") {
+            let tok = self.peek(0).clone();
+            return Err(FlowError::new(
+                "ParseError",
+                "P002",
+                format!("Expected 'max <N>' after 'loop' (found {:?})", tok.lexeme),
+                Some(tok.span),
+            )
+            .with_hint("Every 'loop' in Flow requires an explicit iteration bound, e.g. 'loop max 5 { ... }'."));
+        }
+        self.advance(); // contextual 'max'
+        let max_iters = self.parse_expr_no_record()?;
+        let body = self.parse_block()?;
+        let mut end_span = body.span.clone();
+        let else_branch = if self.match_tok(TokenKind::Else).is_some() {
+            let eb = self.parse_block()?;
+            end_span = eb.span.clone();
+            Some(eb)
+        } else {
+            None
+        };
+        Ok(Expr::Loop {
+            max_iters: Box::new(max_iters),
+            body,
+            else_branch,
+            span: kw.span.merge(&end_span),
+        })
+    }
+
     fn parse_record_lit(&mut self) -> Result<Expr, FlowError> {
         let name = self.expect(TokenKind::Ident, "Expected record type name", None)?;
         self.expect(TokenKind::LBrace, "Expected '{' in record literal", None)?;
         let saved_depth = self.paren_depth;
         self.paren_depth = 0;
+        let mut base: Option<Box<Expr>> = None;
         let mut fields = Vec::new();
         let res = (|| -> Result<(), FlowError> {
+            if self.match_tok(TokenKind::DotDot).is_some() {
+                let b = self.parse_expr()?;
+                base = Some(Box::new(b));
+                if self.match_tok(TokenKind::Comma).is_none()
+                    && !self.check(TokenKind::RBrace)
+                    && !self.peek(0).has_newline_before
+                {
+                    let tok = self.peek(0).clone();
+                    return Err(FlowError::new(
+                        "ParseError",
+                        "P001",
+                        format!("Expected ',' or newline after '..base' (found {:?})", tok.lexeme),
+                        Some(tok.span),
+                    ));
+                }
+            }
             while !self.check(TokenKind::RBrace) && !self.check(TokenKind::Eof) {
+                if self.check(TokenKind::DotDot) {
+                    let tok = self.peek(0).clone();
+                    return Err(FlowError::new(
+                        "ParseError",
+                        "P001",
+                        "'..base' must be the first item in a record update literal",
+                        Some(tok.span),
+                    ));
+                }
                 let fname = self.expect(TokenKind::Ident, "Expected field name in record literal", None)?;
                 self.expect(TokenKind::Colon, "Expected ':' after field name", None)?;
                 let value = self.parse_expr()?;
@@ -881,6 +1018,7 @@ impl Parser {
         let rb = self.expect(TokenKind::RBrace, "Expected '}' to close record literal", None)?;
         Ok(Expr::RecordLit {
             type_name: name.lexeme,
+            base,
             fields,
             span: name.span.merge(&rb.span),
         })

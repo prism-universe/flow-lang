@@ -36,6 +36,9 @@ fn collect_refs_block(
                 collect_refs_expr(&l.value, externs, user_fns, locals, effects, callees);
                 locals.last_mut().unwrap().insert(l.name.clone());
             }
+            BlockItem::Assign { value, .. } => {
+                collect_refs_expr(value, externs, user_fns, locals, effects, callees);
+            }
             BlockItem::Expr(e) => {
                 collect_refs_expr(e, externs, user_fns, locals, effects, callees);
             }
@@ -106,10 +109,30 @@ fn collect_refs_expr(
                 collect_refs_expr(el, externs, user_fns, locals, effects, callees);
             }
         }
-        Expr::RecordLit { fields, .. } => {
+        Expr::RecordLit { base, fields, .. } => {
+            if let Some(b) = base {
+                collect_refs_expr(b, externs, user_fns, locals, effects, callees);
+            }
             for f in fields {
                 collect_refs_expr(&f.value, externs, user_fns, locals, effects, callees);
             }
+        }
+        Expr::For { var, iter, body, .. } => {
+            collect_refs_expr(iter, externs, user_fns, locals, effects, callees);
+            locals.push(BTreeSet::new());
+            locals.last_mut().unwrap().insert(var.clone());
+            collect_refs_block(body, externs, user_fns, locals, effects, callees);
+            locals.pop();
+        }
+        Expr::Loop { max_iters, body, else_branch, .. } => {
+            collect_refs_expr(max_iters, externs, user_fns, locals, effects, callees);
+            collect_refs_block(body, externs, user_fns, locals, effects, callees);
+            if let Some(eb) = else_branch {
+                collect_refs_block(eb, externs, user_fns, locals, effects, callees);
+            }
+        }
+        Expr::Break { value: Some(v), .. } => {
+            collect_refs_expr(v, externs, user_fns, locals, effects, callees);
         }
         Expr::Block(b) => collect_refs_block(b, externs, user_fns, locals, effects, callees),
         Expr::If { cond, then_block, else_branch, .. } => {

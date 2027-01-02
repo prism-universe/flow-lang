@@ -350,6 +350,14 @@ fn rw_block(
                 rw_expr(&mut l.value, val_map, type_map, var_map, aliases, locals);
                 locals.last_mut().unwrap().insert(l.name.clone());
             }
+            BlockItem::Assign { name, value, .. } => {
+                if !shadowed(name, locals) {
+                    if let Some(m) = val_map.get(name).or_else(|| var_map.get(name)) {
+                        *name = m.clone();
+                    }
+                }
+                rw_expr(value, val_map, type_map, var_map, aliases, locals);
+            }
             BlockItem::Expr(e) => {
                 rw_expr(e, val_map, type_map, var_map, aliases, locals);
             }
@@ -415,13 +423,33 @@ fn rw_expr(
                 rw_expr(el, val_map, type_map, var_map, aliases, locals);
             }
         }
-        Expr::RecordLit { type_name, fields, .. } => {
+        Expr::RecordLit { type_name, base, fields, .. } => {
             if let Some(m) = type_map.get(type_name) {
                 *type_name = m.clone();
+            }
+            if let Some(b) = base {
+                rw_expr(b, val_map, type_map, var_map, aliases, locals);
             }
             for f in fields {
                 rw_expr(&mut f.value, val_map, type_map, var_map, aliases, locals);
             }
+        }
+        Expr::For { var, iter, body, .. } => {
+            rw_expr(iter, val_map, type_map, var_map, aliases, locals);
+            locals.push(HashSet::new());
+            locals.last_mut().unwrap().insert(var.clone());
+            rw_block(body, val_map, type_map, var_map, aliases, locals);
+            locals.pop();
+        }
+        Expr::Loop { max_iters, body, else_branch, .. } => {
+            rw_expr(max_iters, val_map, type_map, var_map, aliases, locals);
+            rw_block(body, val_map, type_map, var_map, aliases, locals);
+            if let Some(eb) = else_branch {
+                rw_block(eb, val_map, type_map, var_map, aliases, locals);
+            }
+        }
+        Expr::Break { value: Some(v), .. } => {
+            rw_expr(v, val_map, type_map, var_map, aliases, locals);
         }
         Expr::Block(b) => rw_block(b, val_map, type_map, var_map, aliases, locals),
         Expr::If { cond, then_block, else_branch, .. } => {

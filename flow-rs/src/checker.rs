@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::contracts::{
-    eval_range_expr, fn_ensure_return_range, narrow_env, try_eval_static,
-    verify_static_call_contracts, verify_static_ensure_contracts, ContractProof, IntRange,
-    StaticVal,
+    collect_assigned_vars_block, eval_range_expr, fn_ensure_return_range, narrow_env,
+    try_eval_static, verify_record_invariants_static, verify_static_call_contracts,
+    verify_static_ensure_contracts, ContractProof, IntRange, StaticVal,
 };
 use crate::error::{FlowError, SourceSpan};
 use crate::stdlib::{builtin_sig, is_core_builtin, std_module_for_builtin, std_module_names};
@@ -64,20 +64,28 @@ pub struct ExternSpec {
 #[derive(Clone)]
 struct TypeEnv {
     scopes: Vec<HashMap<String, FlowType>>,
+    mut_flags: Vec<HashMap<String, bool>>,
 }
 
 impl TypeEnv {
     fn new() -> Self {
-        Self { scopes: vec![HashMap::new()] }
+        Self { scopes: vec![HashMap::new()], mut_flags: vec![HashMap::new()] }
     }
     fn push(&mut self) {
         self.scopes.push(HashMap::new());
+        self.mut_flags.push(HashMap::new());
     }
     fn pop(&mut self) {
         self.scopes.pop();
+        self.mut_flags.pop();
     }
     fn define(&mut self, name: impl Into<String>, ty: FlowType) {
-        self.scopes.last_mut().unwrap().insert(name.into(), ty);
+        self.define_mut(name, ty, false);
+    }
+    fn define_mut(&mut self, name: impl Into<String>, ty: FlowType, is_mut: bool) {
+        let n = name.into();
+        self.scopes.last_mut().unwrap().insert(n.clone(), ty);
+        self.mut_flags.last_mut().unwrap().insert(n, is_mut);
     }
     fn lookup(&self, name: &str) -> Option<&FlowType> {
         for scope in self.scopes.iter().rev() {
@@ -87,6 +95,21 @@ impl TypeEnv {
         }
         None
     }
+    fn lookup_with_meta(&self, name: &str) -> Option<(usize, &FlowType, bool)> {
+        for idx in (0..self.scopes.len()).rev() {
+            if let Some(t) = self.scopes[idx].get(name) {
+                let is_mut = self.mut_flags[idx].get(name).copied().unwrap_or(false);
+                return Some((idx, t, is_mut));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LoopCtx {
+    value_expected: Option<FlowType>,
+    allows_value_break: bool,
 }
 
 fn match_type_vars(pattern: &FlowType, actual: &FlowType, mapping: &mut HashMap<String, FlowType>, span: &SourceSpan) -> Result<(), FlowError> {
@@ -160,6 +183,8 @@ pub struct TypeChecker {
     pub record_types: HashSet<String>,
     pub record_type_params: HashMap<String, Vec<String>>,
     pub record_fields: HashMap<String, HashMap<String, FlowType>>,
+    pub record_invariants: HashMap<String, Vec<Contract>>,
+    pub proven_record_invariants: HashMap<(String, usize, usize), Vec<bool>>,
     pub fn_type_params: HashMap<String, Vec<String>>,
     pub enum_defs: HashMap<String, EnumInfo>,
     pub variant_infos: HashMap<String, VariantInfo>,
@@ -168,6 +193,8 @@ pub struct TypeChecker {
     pub last_expr_type: Option<FlowType>,
     current_fn_ret: Option<FlowType>,
     current_type_params: HashSet<String>,
+    lambda_boundaries: Vec<usize>,
+    loop_stack: Vec<LoopCtx>,
     static_env: HashMap<String, StaticVal>,
     range_env: HashMap<String, IntRange>,
     pub fn_ret_ranges: HashMap<String, IntRange>,
@@ -196,6 +223,8 @@ impl TypeChecker {
             record_types: HashSet::new(),
             record_type_params: HashMap::new(),
             record_fields: HashMap::new(),
+            record_invariants: HashMap::new(),
+            proven_record_invariants: HashMap::new(),
             fn_type_params: HashMap::new(),
             enum_defs,
             variant_infos,
@@ -204,6 +233,8 @@ impl TypeChecker {
             last_expr_type: None,
             current_fn_ret: None,
             current_type_params: HashSet::new(),
+            lambda_boundaries: Vec::new(),
+            loop_stack: Vec::new(),
             static_env: HashMap::new(),
             range_env: HashMap::new(),
             fn_ret_ranges: HashMap::new(),
@@ -315,6 +346,45 @@ impl TypeChecker {
             self.check_direct_record_cycle(&td.name, &mut HashSet::new(), &td.span)?;
         }
 
+        // Pass 1e: type-check record invariants (with all record fields in scope)
+        for td in &type_decls {
+            if td.invariants.is_empty() {
+                continue;
+            }
+            let ftypes = self.record_fields[&td.name].clone();
+            let saved_tp = std::mem::replace(&mut self.current_type_params, td.type_params.iter().cloned().collect());
+            self.env.push();
+            for (fname, fty) in &ftypes {
+                self.env.define(fname, fty.clone());
+            }
+            let inv_res = (|| -> Result<(), FlowError> {
+                for inv in &td.invariants {
+                    let ct = self.check_expr(&inv.expr, Some(&FlowType::Bool))?;
+                    if ct != FlowType::Bool {
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T005",
+                            format!("Record invariant in '{}' must evaluate to Bool, got {}", td.name, ct),
+                            Some(inv.expr.span().clone()),
+                        ));
+                    }
+                    if expr_constructs_record(&inv.expr, &td.name) {
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T017",
+                            format!("Record invariant in '{}' cannot construct '{}'", td.name, td.name),
+                            Some(inv.expr.span().clone()),
+                        ));
+                    }
+                }
+                Ok(())
+            })();
+            self.env.pop();
+            self.current_type_params = saved_tp;
+            inv_res?;
+            self.record_invariants.insert(td.name.clone(), td.invariants.clone());
+        }
+
         // Pass 2: register top-level fn and extern fn signatures
         for item in &program.items {
             match item {
@@ -379,6 +449,15 @@ impl TypeChecker {
                     self.check_block(&t.body, None)?;
                 }
                 TopItem::Let(l) => {
+                    if l.is_mut {
+                        return Err(FlowError::new(
+                            "TypeError",
+                            "T020",
+                            format!("Top-level binding '{}' cannot be declared 'mut'", l.name),
+                            Some(l.span.clone()),
+                        )
+                        .with_hint("Use 'let mut' inside a function or block so module state stays immutable."));
+                    }
                     self.check_let_decl(l)?;
                     self.last_expr_type = Some(FlowType::Unit);
                 }
@@ -633,7 +712,7 @@ impl TypeChecker {
                 return Err(FlowError::new("TypeError", "T002", format!("Cannot bind {} to '{}: {}'", val_ty, decl.name, exp), Some(decl.value.span().clone())));
             }
         }
-        self.env.define(&decl.name, expected.unwrap_or(val_ty));
+        self.env.define_mut(&decl.name, expected.unwrap_or(val_ty), decl.is_mut);
         let sv = try_eval_static(&decl.value, &self.static_env);
         if sv != StaticVal::Unknown {
             self.static_env.insert(decl.name.clone(), sv);
@@ -654,6 +733,63 @@ impl TypeChecker {
         Ok(())
     }
 
+    fn check_assign(&mut self, name: &str, value: &Expr, span: &SourceSpan) -> Result<(), FlowError> {
+        let Some((scope_idx, ty_ref, is_mut)) = self.env.lookup_with_meta(name) else {
+            return Err(FlowError::new(
+                "TypeError",
+                "T007",
+                format!("Undefined identifier '{}'", name),
+                Some(span.clone()),
+            ));
+        };
+        let target_ty = ty_ref.clone();
+        if !is_mut {
+            return Err(FlowError::new(
+                "TypeError",
+                "T020",
+                format!("Cannot reassign immutable variable '{}'", name),
+                Some(span.clone()),
+            )
+            .with_hint(format!("Declare it as 'let mut {} = ...' to allow local reassignment.", name)));
+        }
+        if let Some(&boundary) = self.lambda_boundaries.last() {
+            if scope_idx < boundary {
+                return Err(FlowError::new(
+                    "TypeError",
+                    "T021",
+                    format!("Closure cannot assign to captured mutable variable '{}'", name),
+                    Some(span.clone()),
+                )
+                .with_hint("Pass values explicitly or return the updated value from the closure."));
+            }
+        }
+        let vt = self.check_expr(value, Some(&target_ty))?;
+        if vt != target_ty {
+            return Err(FlowError::new(
+                "TypeError",
+                "T002",
+                format!("Cannot assign {} to '{}: {}'", vt, name, target_ty),
+                Some(value.span().clone()),
+            ));
+        }
+        let sv = try_eval_static(value, &self.static_env);
+        if sv != StaticVal::Unknown {
+            self.static_env.insert(name.to_string(), sv);
+        } else {
+            self.static_env.remove(name);
+        }
+        let rng = eval_range_expr(value, &self.range_env);
+        self.range_env.insert(name.to_string(), rng);
+        Ok(())
+    }
+
+    fn widen_mutated(&mut self, vars: &HashSet<String>) {
+        for v in vars {
+            self.static_env.remove(v);
+            self.range_env.insert(v.clone(), IntRange::top());
+        }
+    }
+
     fn check_block(&mut self, block: &Block, expected: Option<&FlowType>) -> Result<FlowType, FlowError> {
         self.env.push();
         let saved_static = self.static_env.clone();
@@ -666,6 +802,12 @@ impl TypeChecker {
                 match item {
                     BlockItem::Let(l) => {
                         self.check_let_decl(l)?;
+                        if is_last {
+                            last = FlowType::Unit;
+                        }
+                    }
+                    BlockItem::Assign { name, value, span } => {
+                        self.check_assign(name, value, span)?;
                         if is_last {
                             last = FlowType::Unit;
                         }
@@ -683,6 +825,13 @@ impl TypeChecker {
         self.env.pop();
         self.static_env = saved_static;
         self.range_env = saved_ranges;
+        let mut mutated = HashSet::new();
+        collect_assigned_vars_block(block, &mut mutated);
+        let outer_mutated: HashSet<String> = mutated
+            .into_iter()
+            .filter(|v| self.env.lookup(v).is_some())
+            .collect();
+        self.widen_mutated(&outer_mutated);
         res
     }
 
@@ -694,7 +843,20 @@ impl TypeChecker {
             Expr::Bool { .. } => Ok(FlowType::Bool),
             Expr::Unit { .. } => Ok(FlowType::Unit),
             Expr::Ident { name, span } => {
-                if let Some(t) = self.env.lookup(name) {
+                if let Some((scope_idx, t, is_mut)) = self.env.lookup_with_meta(name) {
+                    if is_mut {
+                        if let Some(&boundary) = self.lambda_boundaries.last() {
+                            if scope_idx < boundary {
+                                return Err(FlowError::new(
+                                    "TypeError",
+                                    "T021",
+                                    format!("Closure cannot capture mutable variable '{}'", name),
+                                    Some(span.clone()),
+                                )
+                                .with_hint("Copy into an immutable `let` binding before capturing it in a closure."));
+                            }
+                        }
+                    }
                     if self.fn_type_params.get(name).map(|v| !v.is_empty()).unwrap_or(false) {
                         return Err(FlowError::new(
                             "TypeError",
@@ -825,7 +987,142 @@ impl TypeChecker {
                 }
                 other => self.check_call(other, &[left.as_ref()], span, expected),
             },
-            Expr::RecordLit { type_name, fields, span } => self.check_record_lit(type_name, fields, expected, span),
+            Expr::For { var, iter, body, span } => {
+                let it = self.check_expr(iter, None)?;
+                let FlowType::List(el_ty) = it else {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T002",
+                        format!("'for' loop requires a List<T> iterable, got {}", it),
+                        Some(iter.span().clone()),
+                    ));
+                };
+                let mut mutated = HashSet::new();
+                collect_assigned_vars_block(body, &mut mutated);
+                self.widen_mutated(&mutated);
+                self.loop_stack.push(LoopCtx { value_expected: None, allows_value_break: false });
+                self.env.push();
+                self.env.define(var, *el_ty);
+                let body_res = self.check_block(body, None);
+                self.env.pop();
+                self.loop_stack.pop();
+                self.widen_mutated(&mutated);
+                let _ = span;
+                body_res?;
+                Ok(FlowType::Unit)
+            }
+            Expr::Loop { max_iters, body, else_branch, span } => {
+                let mt = self.check_expr(max_iters, Some(&FlowType::Int))?;
+                if mt != FlowType::Int {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T002",
+                        format!("'loop max' bound must be Int, got {}", mt),
+                        Some(max_iters.span().clone()),
+                    ));
+                }
+                if let StaticVal::Int(n) = try_eval_static(max_iters, &self.static_env) {
+                    if n < 0 {
+                        return Err(FlowError::new(
+                            "ContractViolation",
+                            "C001",
+                            format!("'loop max' bound must be >= 0, got {}", n),
+                            Some(max_iters.span().clone()),
+                        ));
+                    }
+                }
+                let mut mutated = HashSet::new();
+                collect_assigned_vars_block(body, &mut mutated);
+                if let Some(eb) = else_branch {
+                    collect_assigned_vars_block(eb, &mut mutated);
+                }
+                self.widen_mutated(&mutated);
+                if let Some(eb) = else_branch {
+                    let else_ty = self.check_block(eb, expected)?;
+                    self.widen_mutated(&mutated);
+                    self.loop_stack.push(LoopCtx {
+                        value_expected: Some(else_ty.clone()),
+                        allows_value_break: true,
+                    });
+                    let body_res = self.check_block(body, None);
+                    self.loop_stack.pop();
+                    self.widen_mutated(&mutated);
+                    body_res?;
+                    Ok(else_ty)
+                } else {
+                    self.loop_stack.push(LoopCtx {
+                        value_expected: None,
+                        allows_value_break: false,
+                    });
+                    let body_res = self.check_block(body, None);
+                    self.loop_stack.pop();
+                    self.widen_mutated(&mutated);
+                    body_res?;
+                    let _ = span;
+                    Ok(FlowType::Unit)
+                }
+            }
+            Expr::Break { value, span } => {
+                let Some(ctx) = self.loop_stack.last().cloned() else {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T022",
+                        "'break' can only be used inside a 'for' or 'loop max' body",
+                        Some(span.clone()),
+                    ));
+                };
+                match (value, ctx.allows_value_break) {
+                    (Some(v), false) => {
+                        let vt = self.check_expr(v, None)?;
+                        if vt != FlowType::Unit {
+                            return Err(FlowError::new(
+                                "TypeError",
+                                "T022",
+                                "Cannot break with a value from a 'for' loop or a 'loop' without an 'else' branch",
+                                Some(span.clone()),
+                            )
+                            .with_hint("Add an 'else { ... }' branch to 'loop max N' for when iterations are exhausted."));
+                        }
+                    }
+                    (Some(v), true) => {
+                        let exp = ctx.value_expected.as_ref().unwrap();
+                        let vt = self.check_expr(v, Some(exp))?;
+                        if &vt != exp {
+                            return Err(FlowError::new(
+                                "TypeError",
+                                "T022",
+                                format!("'break' value type mismatch: expected {} (matching 'else'), got {}", exp, vt),
+                                Some(v.span().clone()),
+                            ));
+                        }
+                    }
+                    (None, true) => {
+                        let exp = ctx.value_expected.as_ref().unwrap();
+                        if *exp != FlowType::Unit {
+                            return Err(FlowError::new(
+                                "TypeError",
+                                "T022",
+                                format!("Loop with 'else' returning {} requires 'break <value>'", exp),
+                                Some(span.clone()),
+                            ));
+                        }
+                    }
+                    (None, false) => {}
+                }
+                Ok(FlowType::Unit)
+            }
+            Expr::Continue { span } => {
+                if self.loop_stack.is_empty() {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T022",
+                        "'continue' can only be used inside a 'for' or 'loop max' body",
+                        Some(span.clone()),
+                    ));
+                }
+                Ok(FlowType::Unit)
+            }
+            Expr::RecordLit { type_name, base, fields, span } => self.check_record_lit(type_name, base.as_deref(), fields, expected, span),
             Expr::Field { target, field, span } => {
                 let tt = self.check_expr(target, None)?;
                 match tt {
@@ -976,11 +1273,15 @@ impl TypeChecker {
             exp_fn.and_then(|(_, er)| if er.has_unresolved_var() { None } else { Some(er.clone()) })
         };
         let saved_fn_ret = self.current_fn_ret.take();
+        let saved_loops = std::mem::take(&mut self.loop_stack);
+        self.lambda_boundaries.push(self.env.scopes.len() - 1);
         self.current_fn_ret = exp_ret.clone();
         let body_res = match body {
             ArmBody::Block(b) => self.check_block(b, exp_ret.as_ref()),
             ArmBody::Expr(e) => self.check_expr(e, exp_ret.as_ref()),
         };
+        self.lambda_boundaries.pop();
+        self.loop_stack = saved_loops;
         self.current_fn_ret = saved_fn_ret;
         self.env.pop();
         let body_ty = body_res?;
@@ -1160,13 +1461,39 @@ impl TypeChecker {
         Ok(out)
     }
 
-    fn check_record_lit(&mut self, type_name: &str, fields: &[RecordFieldInit], expected: Option<&FlowType>, span: &SourceSpan) -> Result<FlowType, FlowError> {
+    fn check_record_lit(
+        &mut self,
+        type_name: &str,
+        base: Option<&Expr>,
+        fields: &[RecordFieldInit],
+        expected: Option<&FlowType>,
+        span: &SourceSpan,
+    ) -> Result<FlowType, FlowError> {
         if !self.record_types.contains(type_name) {
             return Err(FlowError::new("TypeError", "T001", format!("Unknown record type {:?}", type_name), Some(span.clone())));
         }
         let fmap = self.record_fields[type_name].clone();
         let tparams = self.record_type_params.get(type_name).cloned().unwrap_or_default();
-        if tparams.is_empty() {
+        let mut base_type_args: Option<Vec<FlowType>> = None;
+        if let Some(bexpr) = base {
+            let bty = self.check_expr(bexpr, expected)?;
+            match bty {
+                FlowType::Record(ref rn) if rn == type_name && tparams.is_empty() => {}
+                FlowType::RecordInst { ref name, ref type_args } if name == type_name => {
+                    base_type_args = Some(type_args.clone());
+                }
+                other => {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T002",
+                        format!("Record update '..base' for '{}' expects type {}, got {}", type_name, type_name, other),
+                        Some(bexpr.span().clone()),
+                    ));
+                }
+            }
+        }
+
+        let result_ty = if tparams.is_empty() {
             let mut seen = HashSet::new();
             for f in fields {
                 if !seen.insert(f.name.clone()) {
@@ -1180,55 +1507,81 @@ impl TypeChecker {
                     return Err(FlowError::new("TypeError", "T002", format!("Field '{}' expects {}, got {}", f.name, expected_ty, vt), Some(f.value.span().clone())));
                 }
             }
-            let missing: Vec<&String> = fmap.keys().filter(|k| !seen.contains(*k)).collect();
-            if !missing.is_empty() {
-                let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
-                return Err(FlowError::new("TypeError", "T016", format!("Missing field(s) {} in '{}' literal", names.join(", "), type_name), Some(span.clone())));
+            if base.is_none() {
+                let missing: Vec<&String> = fmap.keys().filter(|k| !seen.contains(*k)).collect();
+                if !missing.is_empty() {
+                    let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+                    return Err(FlowError::new("TypeError", "T016", format!("Missing field(s) {} in '{}' literal", names.join(", "), type_name), Some(span.clone())));
+                }
             }
-            return Ok(FlowType::Record(type_name.to_string()));
-        }
-
-        let mut mapping = HashMap::new();
-        if let Some(FlowType::RecordInst { name: ename, type_args }) = expected {
-            if ename == type_name {
-                for (tp, ta) in tparams.iter().zip(type_args.iter()) {
-                    if !ta.has_unresolved_var() {
-                        mapping.insert(tp.clone(), ta.clone());
+            FlowType::Record(type_name.to_string())
+        } else {
+            let mut mapping = HashMap::new();
+            if let Some(ref bargs) = base_type_args {
+                for (tp, ta) in tparams.iter().zip(bargs.iter()) {
+                    mapping.insert(tp.clone(), ta.clone());
+                }
+            } else if let Some(FlowType::RecordInst { name: ename, type_args }) = expected {
+                if ename == type_name {
+                    for (tp, ta) in tparams.iter().zip(type_args.iter()) {
+                        if !ta.has_unresolved_var() {
+                            mapping.insert(tp.clone(), ta.clone());
+                        }
                     }
                 }
             }
-        }
-        let mut seen = HashSet::new();
-        for f in fields {
-            if !seen.insert(f.name.clone()) {
-                return Err(FlowError::new("TypeError", "T004", format!("Duplicate field {:?} in '{}' literal", f.name, type_name), Some(f.span.clone())));
+            let mut seen = HashSet::new();
+            for f in fields {
+                if !seen.insert(f.name.clone()) {
+                    return Err(FlowError::new("TypeError", "T004", format!("Duplicate field {:?} in '{}' literal", f.name, type_name), Some(f.span.clone())));
+                }
+                let Some(field_pat) = fmap.get(&f.name) else {
+                    return Err(FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", type_name, f.name), Some(f.span.clone())));
+                };
+                let exp_ft = field_pat.substitute(&mapping);
+                let vt = self.check_expr(&f.value, Some(&exp_ft))?;
+                match_type_vars(field_pat, &vt, &mut mapping, f.value.span())?;
             }
-            let Some(field_pat) = fmap.get(&f.name) else {
-                return Err(FlowError::new("TypeError", "T015", format!("Type {:?} has no field {:?}", type_name, f.name), Some(f.span.clone())));
-            };
-            let exp_ft = field_pat.substitute(&mapping);
-            let vt = self.check_expr(&f.value, Some(&exp_ft))?;
-            match_type_vars(field_pat, &vt, &mut mapping, f.value.span())?;
+            if base.is_none() {
+                let missing: Vec<&String> = fmap.keys().filter(|k| !seen.contains(*k)).collect();
+                if !missing.is_empty() {
+                    let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
+                    return Err(FlowError::new("TypeError", "T016", format!("Missing field(s) {} in '{}' literal", names.join(", "), type_name), Some(span.clone())));
+                }
+            }
+            let mut resolved = Vec::with_capacity(tparams.len());
+            for tp in &tparams {
+                let Some(t) = mapping.get(tp) else {
+                    return Err(FlowError::new(
+                        "TypeError",
+                        "T012",
+                        format!("Cannot infer type parameter '{}' for record '{}<{}>'", tp, type_name, tparams.join(", ")),
+                        Some(span.clone()),
+                    )
+                    .with_hint(format!("Add a {}<...> type annotation.", type_name)));
+                };
+                resolved.push(t.clone());
+            }
+            FlowType::RecordInst { name: type_name.to_string(), type_args: resolved }
+        };
+
+        if let Some(invs) = self.record_invariants.get(type_name) {
+            let mut fexprs: HashMap<String, &Expr> = HashMap::new();
+            for f in fields {
+                fexprs.insert(f.name.clone(), &f.value);
+            }
+            let proven = verify_record_invariants_static(
+                type_name,
+                invs,
+                &fexprs,
+                &self.static_env,
+                &self.range_env,
+                span,
+            )?;
+            self.proven_record_invariants
+                .insert((span.file.clone(), span.line, span.col), proven);
         }
-        let missing: Vec<&String> = fmap.keys().filter(|k| !seen.contains(*k)).collect();
-        if !missing.is_empty() {
-            let names: Vec<&str> = missing.iter().map(|s| s.as_str()).collect();
-            return Err(FlowError::new("TypeError", "T016", format!("Missing field(s) {} in '{}' literal", names.join(", "), type_name), Some(span.clone())));
-        }
-        let mut resolved = Vec::with_capacity(tparams.len());
-        for tp in &tparams {
-            let Some(t) = mapping.get(tp) else {
-                return Err(FlowError::new(
-                    "TypeError",
-                    "T012",
-                    format!("Cannot infer type parameter '{}' for record '{}<{}>'", tp, type_name, tparams.join(", ")),
-                    Some(span.clone()),
-                )
-                .with_hint(format!("Add a {}<...> type annotation.", type_name)));
-            };
-            resolved.push(t.clone());
-        }
-        Ok(FlowType::RecordInst { name: type_name.to_string(), type_args: resolved })
+        Ok(result_ty)
     }
 
     fn is_unconditional_pat(&self, pat: &Pattern, subj_ty: &FlowType) -> bool {
@@ -1397,5 +1750,58 @@ impl TypeChecker {
                 Ok((cov, false))
             }
         }
+    }
+}
+
+fn expr_constructs_record(expr: &Expr, target_name: &str) -> bool {
+    match expr {
+        Expr::RecordLit { type_name, base, fields, .. } => {
+            if type_name == target_name {
+                return true;
+            }
+            if let Some(b) = base {
+                if expr_constructs_record(b, target_name) {
+                    return true;
+                }
+            }
+            fields.iter().any(|f| expr_constructs_record(&f.value, target_name))
+        }
+        Expr::Binary { left, right, .. } | Expr::Pipe { left, target: right, .. } => {
+            expr_constructs_record(left, target_name) || expr_constructs_record(right, target_name)
+        }
+        Expr::Unary { operand, .. } | Expr::Try { expr: operand, .. } | Expr::Field { target: operand, .. } => {
+            expr_constructs_record(operand, target_name)
+        }
+        Expr::Index { target, index, .. } => {
+            expr_constructs_record(target, target_name) || expr_constructs_record(index, target_name)
+        }
+        Expr::Call { callee, args, .. } => {
+            expr_constructs_record(callee, target_name)
+                || args.iter().any(|a| expr_constructs_record(a, target_name))
+        }
+        Expr::List { elements, .. } => elements.iter().any(|e| expr_constructs_record(e, target_name)),
+        Expr::Block(b) => b.items.iter().any(|it| match it {
+            BlockItem::Let(l) => expr_constructs_record(&l.value, target_name),
+            BlockItem::Assign { value, .. } => expr_constructs_record(value, target_name),
+            BlockItem::Expr(e) => expr_constructs_record(e, target_name),
+        }),
+        Expr::If { cond, then_block, else_branch, .. } => {
+            expr_constructs_record(cond, target_name)
+                || then_block.items.iter().any(|it| match it {
+                    BlockItem::Let(l) => expr_constructs_record(&l.value, target_name),
+                    BlockItem::Assign { value, .. } => expr_constructs_record(value, target_name),
+                    BlockItem::Expr(e) => expr_constructs_record(e, target_name),
+                })
+                || match else_branch {
+                    Some(ElseBranch::Block(b)) => b.items.iter().any(|it| match it {
+                        BlockItem::Let(l) => expr_constructs_record(&l.value, target_name),
+                        BlockItem::Assign { value, .. } => expr_constructs_record(value, target_name),
+                        BlockItem::Expr(e) => expr_constructs_record(e, target_name),
+                    }),
+                    Some(ElseBranch::If(e)) => expr_constructs_record(e, target_name),
+                    None => false,
+                }
+        }
+        _ => false,
     }
 }
